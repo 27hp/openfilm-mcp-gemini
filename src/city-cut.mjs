@@ -227,6 +227,7 @@ export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, p
       if (existingId && hasLiveAssistantOwner(copy)) {
         throw Error('此副本已经打开，请回到原连接助手。');
       }
+      if (existingId) rmSync(ownerFileOf(copy), { force: true });
       current = {copy};
       try {
         writeFileSync(ownerFileOf(copy), JSON.stringify({ pid: process.pid, startedAt: processStartedAt(process.pid) ?? Date.now(), ownerNonce: randomUUID() }), { flag: 'wx' });
