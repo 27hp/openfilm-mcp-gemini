@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { isVerifiedNgrokBinary, ngrokBinaryPath, ngrokOrigin, openNgrokCredentialDialog, redirectCache, verifyMacCodesignNgrok, waitForNgrok } from '../src/ngrok.mjs';
+import { isVerifiedNgrokBinary, ngrokBinaryPath, ngrokOrigin, openNgrokCredentialDialog, redirectCache, saveNgrokDomain, savedNgrokDomain, validateNgrokDomain, verifyMacCodesignNgrok, waitForNgrok } from '../src/ngrok.mjs';
 import {
   ensureGrantMasterKey,
   forgetStoredGrantKey,
@@ -16,6 +16,16 @@ import { controller, serve, resumeConnection } from '../src/gemini-assistant.mjs
 const origin = 'https://stable-demo.ngrok-free.dev';
 const redirect = 'https://oauth-redirect.googleusercontent.com/r/demo';
 const fake = () => Object.assign(new EventEmitter(), {stdout:new PassThrough(),stderr:new PassThrough()});
+
+test('fixed ngrok domain is validated and remembered without storing credentials', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ngrok-domain-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.equal(validateNgrokDomain(' My-Stable.ngrok-free.dev '), 'my-stable.ngrok-free.dev');
+  assert.equal(validateNgrokDomain('https://my-stable.ngrok-free.dev'), null);
+  assert.equal(validateNgrokDomain('my-stable.example.com'), null);
+  assert.equal(saveNgrokDomain('My-Stable.ngrok-free.dev', dir), 'my-stable.ngrok-free.dev');
+  assert.equal(savedNgrokDomain(dir), 'my-stable.ngrok-free.dev');
+});
 
 test('native ngrok setup starts with no credential input and distinguishes save, cancellation and failure', async () => {
   const root = join(tmpdir(), 'native ngrok fixture');

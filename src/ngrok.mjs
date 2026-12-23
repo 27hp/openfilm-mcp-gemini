@@ -116,6 +116,27 @@ function settings() {
   return workbenchSettingsDir();
 }
 
+const NGROK_DOMAIN_FILE = 'ngrok.domain';
+export function validateNgrokDomain(value) {
+  const domain = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ngrok-free\.dev$/.test(domain) ? domain : null;
+}
+export function savedNgrokDomain(dir = settings()) {
+  try { return validateNgrokDomain(readFileSync(join(dir, NGROK_DOMAIN_FILE), 'utf8')); } catch { return null; }
+}
+export function saveNgrokDomain(value, dir = settings()) {
+  const domain = validateNgrokDomain(value);
+  if (!domain) throw Error('ngrok 固定域名格式无效。');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const path = assertInsideWorkbench({ data: dir }, join(dir, NGROK_DOMAIN_FILE));
+  const temp = `${path}.${randomUUID()}`;
+  try {
+    writeFileSync(temp, domain, { flag: 'wx', mode: 0o600 });
+    renameSync(temp, path);
+  } finally { rmSync(temp, { force: true }); }
+  return domain;
+}
+
 function credentialMarkerPath(dir = settings(), platform = process.platform) {
   return join(dir, platform === 'darwin' ? 'ngrok.keychain' : 'ngrok.dpapi');
 }
@@ -152,7 +173,7 @@ export function ngrokOrigin(line) {
   return null;
 }
 
-export function startNgrok(localUrl, configPath) {
+export function startNgrok(localUrl, configPath, { domain = process.env.OPENFILM_NGROK_DOMAIN || savedNgrokDomain() } = {}) {
   if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(localUrl)) throw Error('需要本机回环地址。');
   checkAgent();
   assertInsideWorkbench({data:runtime},configPath);
@@ -160,7 +181,10 @@ export function startNgrok(localUrl, configPath) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     /^(SystemRoot|windir|SystemDrive|LOCALAPPDATA|USERPROFILE|HOME|USER|LOGNAME|PATH|TMP|TEMP|TMPDIR|ProgramData|SSL_CERT_FILE|SSL_CERT_DIR)$/i.test(key)));
   env.NGROK_AUTHTOKEN = localCredential();
-  const child = spawn(exe, ['http',localUrl,'--config',configPath,'--inspect=false','--log=stdout','--log-format=json'],
+  const safeDomain = domain ? validateNgrokDomain(domain) : null;
+  if (domain && !safeDomain) throw Error('ngrok 固定域名格式无效。');
+  const args = ['http', localUrl, ...(safeDomain ? ['--url', `https://${safeDomain}`] : []), '--config',configPath,'--inspect=false','--log=stdout','--log-format=json'];
+  const child = spawn(exe, args,
     {windowsHide:true, cwd:runtime, env, stdio:['ignore','pipe','pipe']});
   delete env.NGROK_AUTHTOKEN;
   return child;

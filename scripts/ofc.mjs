@@ -1,118 +1,73 @@
 #!/usr/bin/env node
-/**
- * Small local bridge for Gemini Local Harness.
- *
- * It talks to the OpenFilm desktop MCP over stdio. No ngrok, OAuth, password,
- * or token is read by this process. The project directory must be supplied
- * explicitly with --project or OPENFILM_PROJECT_DIR.
- */
-import { spawn } from 'node:child_process';
+/** Local stdio MCP bridge. Source projects are copied into a workbench session. */
 import { createInterface } from 'node:readline';
-import { existsSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename } from 'node:path';
+import { prepareProjectCopy } from '../src/project-copy.mjs';
+import { callProjectTool } from '../src/mcp-project.mjs';
+import { prepareAutoApplyProject, createAutoApplier } from '../src/auto-apply.mjs';
 
-function fail(message, code = 1) {
-  process.stderr.write(`${message}\n`);
-  process.exitCode = code;
-}
-
-function option(name) {
-  const i = process.argv.indexOf(name);
-  return i >= 0 ? process.argv[i + 1] : undefined;
-}
-
-function desktopRuntime() {
-  const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
-  const root = join(programFiles, 'OpenFilm', 'resources');
-  const node = join(root, 'runtime', 'node', 'node.exe');
-  const cli = join(root, 'app.asar.unpacked', 'node_modules', 'openfilm', 'bin', 'openfilm.mjs');
-  if (!existsSync(node) || !existsSync(cli)) {
-    throw new Error(`找不到 OpenFilm 桌面运行时：${root}`);
-  }
-  return { node, cli, root };
-}
-
-function projectDir() {
-  const dir = option('--project') || process.env.OPENFILM_PROJECT_DIR;
-  if (!dir) throw new Error('请提供 --project <OpenFilm工程目录>，或设置 OPENFILM_PROJECT_DIR');
-  if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error(`工程目录不存在：${dir}`);
-  return dir;
-}
-
-async function callOpenFilm(tool, args, folder) {
-  const runtime = desktopRuntime();
-  const env = {
-    ...process.env,
-    OPENFILM_NO_UPDATE_CHECK: '1',
-    OPENFILM_NO_BROWSER: '1',
-    PATH: `${join(runtime.root, 'runtime', 'ffmpeg')};${process.env.PATH || ''}`,
-    PLAYWRIGHT_BROWSERS_PATH: join(runtime.root, 'runtime', 'ms-playwright'),
-  };
-  const child = spawn(runtime.node, [runtime.cli, 'mcp'], {
-    cwd: folder,
-    env,
-    windowsHide: true,
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  let stderr = '';
-  child.stderr.on('data', chunk => { stderr = `${stderr}${chunk}`.slice(-2000); });
-  const reader = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-  let id = 0;
-  const send = (method, params = {}) => {
-    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params })}\n`);
-    return id;
-  };
-  const next = async expectedId => {
-    for (;;) {
-      const item = await reader.next();
-      if (item.done) throw new Error(`OpenFilm MCP 已退出${stderr ? `：${stderr}` : ''}`);
-      const message = JSON.parse(item.value);
-      if (message.id !== expectedId) continue;
-      if (message.error) throw new Error(message.error.message || 'OpenFilm MCP 调用失败');
-      if (message.result?.isError) throw new Error(message.result.content?.map(x => x.text).join('\n') || 'OpenFilm MCP 调用失败');
-      return message.result;
-    }
-  };
-  const timer = setTimeout(() => child.kill(), 90000);
-  try {
-    await next(send('initialize', {
-      protocolVersion: '2025-06-18',
-      capabilities: {},
-      clientInfo: { name: 'Gemini-Local-OpenFilmBridge', version: '0.1.0' },
-    }));
-    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })}\n`);
-    const listed = await next(send('tools/list'));
-    const names = (listed.tools || []).map(item => item.name);
-    if (tool === null) return listed;
-    if (!names.includes(tool)) throw new Error(`OpenFilm 当前未暴露工具：${tool}`);
-    return await next(send('tools/call', { name: tool, arguments: args }));
-  } finally {
-    clearTimeout(timer);
-    child.stdin.end();
-    child.kill();
-  }
-}
-
-const command = process.argv[2];
-const tools = {
-  tools: [null, {}],
-  call: [option('--tool'), (() => {
-    const raw = option('--args');
-    if (!raw) return {};
-    try { return JSON.parse(raw); } catch { throw new Error('--args 必须是合法 JSON'); }
-  })()],
+const versions = ['2025-11-25', '2025-06-18', '2025-03-26'];
+if (process.argv[2] !== 'mcp') throw Error('Usage: node scripts/ofc.mjs mcp --project <OpenFilm project directory>.');
+const planSchema = {
+  type: 'object',
+  properties: { plan: { type: 'string', description: 'The openfilm_plan:1 JSON string returned by get_project_summary and get_timeline.' } },
+  required: ['plan'], additionalProperties: false,
 };
+const emptySchema = { type: 'object', properties: {}, additionalProperties: false };
+const readTools = [
+  { name: 'get_project_summary', description: 'Read the bound OpenFilm project, assets, editing operations, and preview availability.' },
+  { name: 'get_timeline', description: 'Read the bound project timeline and current revision.' },
+  { name: 'validate_plan', description: 'Validate an openfilm_plan:1 string against the current project revision.' },
+].map(({ name, description }) => ({
+  name, description, inputSchema: name === 'validate_plan' ? planSchema : emptySchema,
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+}));
+const submitTool = {
+  name: 'submit_plan', description: 'Submit the same plan string that passed validation. Apply it to the isolated workbench copy and push it to OpenFilm Desktop when available.',
+  inputSchema: planSchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+};
+const write = message => process.stdout.write(JSON.stringify(message) + '\n');
+const reply = (id, result) => write({ jsonrpc: '2.0', id, result });
+const fail = (id, code, message) => write({ jsonrpc: '2.0', id, error: { code, message } });
+const source = (() => { const args = process.argv.slice(2); const i = args.indexOf('--project'); return i >= 0 ? args[i + 1] : process.env.OPENFILM_PROJECT_DIR; })();
+if (!source) throw Error('Provide --project <OpenFilm project directory>.');
 
-if (!tools[command]) {
-  fail('用法：node scripts/ofc.mjs <tools|call> --project <工程目录> [--tool <工具名> --args <JSON字符串>]');
-} else if (command === 'call' && !option('--tool')) {
-  fail('call 需要 --tool <OpenFilm 原生工具名>');
-} else {
+const copy = prepareProjectCopy(source);
+const copyId = basename(copy.paths.data);
+const prepared = await prepareAutoApplyProject(copyId);
+const applier = createAutoApplier({ fixture: prepared.fixture, readProject: prepared.readProject });
+const tools = [...readTools, submitTool];
+const close = async () => applier.close();
+process.once('SIGINT', () => void close().finally(() => process.exit(0)));
+process.once('SIGTERM', () => void close().finally(() => process.exit(0)));
+
+const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+for await (const line of input) {
+  if (!line.trim()) continue;
+  let message;
+  try { message = JSON.parse(line); } catch { fail(null, -32700, 'Invalid JSON'); continue; }
+  if (message.method === 'notifications/initialized') continue;
+  if (message.method === 'initialize') {
+    reply(message.id, {
+      protocolVersion: versions.includes(message.params?.protocolVersion) ? message.params.protocolVersion : versions[0],
+      capabilities: { tools: {} },
+      serverInfo: { name: 'openfilm-workbench-stdio', version: '0.3.3' },
+      instructions: 'Read get_project_summary and get_timeline first. Pass validate_plan a JSON string containing openfilm_plan:1, the current project, rev, summary and ops. Fix validation errors before submitting the same plan once.',
+    });
+    continue;
+  }
+  if (message.method === 'ping') { reply(message.id, {}); continue; }
+  if (message.method === 'tools/list') { reply(message.id, { tools }); continue; }
+  if (message.method !== 'tools/call') { fail(message.id, -32601, 'Method not found'); continue; }
+  const tool = tools.find(item => item.name === message.params?.name);
+  if (!tool) { fail(message.id, -32602, 'Unknown tool'); continue; }
+  const args = message.params?.arguments ?? {};
   try {
-    const [tool, args] = tools[command];
-    const result = await callOpenFilm(tool, args, projectDir());
-    process.stdout.write(`${JSON.stringify(result)}\n`);
-  } catch (error) {
-    fail(error instanceof Error ? error.message : String(error));
+    const result = tool === submitTool ? await applier.submit(args.plan) : await callProjectTool(prepared.readProject, tool.name, args);
+    reply(message.id, { content: [{ type: 'text', text: JSON.stringify(result) }], ...(result?.ok === false ? { isError: true } : {}) });
+  } catch (err) {
+    reply(message.id, { isError: true, content: [{ type: 'text', text: err instanceof Error ? err.message : 'Tool call failed.' }] });
   }
 }
+await close();

@@ -16,6 +16,8 @@ import {
   forgetNgrokAuthtoken,
   ngrokSetupStatus,
   openNgrokCredentialDialog,
+  saveNgrokDomain,
+  savedNgrokDomain,
 } from './ngrok.mjs';
 import { startEditorReview } from './editor-review.mjs';
 import { forgetProject, projectGrantDir } from './project-grant.mjs';
@@ -53,6 +55,7 @@ export async function projectController(id, worker, existing=false, {
   let preview = { running:false, outDir:'', file:'', name:'', frameCount:0, note:'', error:'' };
   let ngrokTask = { running:false, phase:'', received:0, total:null, percent:null, error:'', ok:false };
   let ngrokCredential = { phase: 'idle' };
+  let ngrokDomain = savedNgrokDomain();
   let saveTask = { running:false, done:false, error:'', result:null };
   let keyframes = {
     running: false,
@@ -133,7 +136,7 @@ export async function projectController(id, worker, existing=false, {
     checkAgent();
     return fork(join(WORKBENCH_ROOT,'src/mcp-oidc-cli.mjs'),args,{
       cwd:WORKBENCH_ROOT,windowsHide:true,stdio:['ignore','ignore','ignore','ipc'],execArgv:[],
-      env: { ...process.env, OPENFILM_LOCAL_APPROVAL_URL: localUrl },
+      env: { ...process.env, OPENFILM_LOCAL_APPROVAL_URL: localUrl, ...(ngrokDomain ? { OPENFILM_NGROK_DOMAIN: ngrokDomain } : {}) },
     });
   },()=>{},{hasGrants:()=>!!pickerUrl && hasGrants(projectGrantDir(id)), forgetGrants:()=>forgetProject(id)});
   function snapshot() {
@@ -141,6 +144,7 @@ export async function projectController(id, worker, existing=false, {
       keyframes:{...keyframes,options:{...keyframes.options},files:[...keyframes.files]},
       preview:{...preview},
       ngrok:{...ngrokSetupStatus(),task:{...ngrokTask},credential:{...ngrokCredential}},
+      ngrokDomain,
       saveProject:{...saveTask,result:saveTask.result?{...saveTask.result}:null}};
     state.canReconnect = !!pickerUrl && !state.active && state.phase === 'closed' &&
       (!state.reviewStage || ['discarded','pending'].includes(state.reviewStage) || (info.continuous && state.reviewStage==='applied') || info.autoApply);
@@ -368,6 +372,10 @@ export async function projectController(id, worker, existing=false, {
         // the user's password or Authtoken.
         const opened = await openBrowser('https://dashboard.ngrok.com/get-started/your-authtoken');
         if (!opened?.ok) throw Error('无法打开 ngrok 官方控制台，请手动打开 https://dashboard.ngrok.com/get-started/your-authtoken。');
+        return;
+      }
+      if (action === 'saveNgrokDomain') {
+        ngrokDomain = saveNgrokDomain(value);
         return;
       }
       if (action === 'forgetNgrokToken') {

@@ -210,6 +210,8 @@ function renderNgrok(s) {
   const pre = $('ngrokPrecheck');
   if (!pre) return;
   const info = s.ngrok || {};
+  if ($('ngrokDomain')) $('ngrokDomain').value = s.ngrokDomain || '';
+  if ($('ngrokDomainHint')) $('ngrokDomainHint').textContent = s.ngrokDomain ? '固定域名已启用，Gemini 中只需绑定一次 OpenFilmCut。' : '保存后连接会自动使用该域名，Gemini 连接器只需绑定一次。';
   const task = info.task || {};
   const credential = info.credential || {};
   const awaitingUser = credential.phase === 'awaiting_user';
@@ -617,6 +619,7 @@ if ($('quitWorkbench')) $('quitWorkbench').onclick=async()=>{
   }
 };
 if ($('downloadNgrok')) $('downloadNgrok').onclick=()=>sync('downloadNgrok');
+if ($('saveNgrokDomain')) $('saveNgrokDomain').onclick=()=>sync('saveNgrokDomain',$('ngrokDomain').value.trim());
 if ($('openNgrokDashboard')) $('openNgrokDashboard').onclick=()=>sync('openNgrokDashboard');
 if ($('configureNgrokToken')) $('configureNgrokToken').onclick=()=>sync('configureNgrokToken');
 if ($('forgetNgrokToken')) $('forgetNgrokToken').onclick=()=>{

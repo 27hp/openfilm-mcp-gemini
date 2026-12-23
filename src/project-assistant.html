@@ -134,6 +134,7 @@
 <small>请接管浏览器，在官方控制台登录并复制 Authtoken，再粘贴到本机安全输入框。密码只在官方站点输入，Authtoken 只在本机窗口输入。Agent 可以打开入口并查看配置状态。</small>
 <button type="button" id="forgetNgrokToken" hidden>忘记已保存的 Authtoken</button>
 </div>
+<div class="ngrok-step"><label for="ngrokDomain">固定 ngrok 域名（可选）</label><input id="ngrokDomain" autocomplete="off" placeholder="example.ngrok-free.dev"><button type="button" id="saveNgrokDomain">保存域名</button><small id="ngrokDomainHint">保存后连接会自动使用该域名，Gemini 连接器只需绑定一次。</small></div>
 <p role="alert" id="ngrokTaskError" class="wb-alert" hidden></p>
 </div>
 <div class="step1-actions">
