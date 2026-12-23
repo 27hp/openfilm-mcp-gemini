@@ -19,7 +19,7 @@
     <div class="heading"><h2 id="name">尚未选择工程</h2><button id="choose" disabled>浏览文件夹…</button></div>
     <div id="options">
       <div class="line">
-        <input id="folderInput" placeholder="直接粘贴或输入工程文件夹地址（例如 D:\OpenFilm\Projects\我的工程）" autocomplete="off" aria-label="工程文件夹路径">
+        <input id="folderInput" placeholder="直接粘贴或输入工程文件夹地址（Windows 如 D:\OpenFilm\Projects\工程，Mac 如 /Users/.../Movies/OpenFilm/Projects/工程）" autocomplete="off" aria-label="工程文件夹路径">
         <button id="applyPath" disabled>确认路径</button>
       </div>
       <p>可直接粘贴路径（支持带引号路径或 film.html 路径），也可点击右上角「浏览文件夹…」在带地址栏的窗口中选择。</p>
@@ -41,7 +41,7 @@
     <div class="flow-track">
       <div class="flow-node active"><div class="flow-top"><span class="flow-idx">1</span><span>选工程建副本</span></div><div class="flow-desc">粘贴路径或浏览选择 OpenFilm 工程，自动建立独立安全副本（绝不改动原工程）。</div></div>
       <div class="flow-node"><div class="flow-top"><span class="flow-idx">2</span><span>连接 OpenFilmCut</span></div><div class="flow-desc">首次登记连接器并核对授权；勾选记住授权后，30 天内点「继续上次剪辑」秒连。</div></div>
-      <div class="flow-node"><div class="flow-top"><span class="flow-idx">3</span><span>抽关键帧与音频</span></div><div class="flow-desc">一键生成带秒数与波形的拼图/音频（可调最少/最多帧），Ctrl+A 拖入 Gemini 聊天框。</div></div>
+      <div class="flow-node"><div class="flow-top"><span class="flow-idx">3</span><span>抽关键帧与音频</span></div><div class="flow-desc">一键生成带秒数与波形的拼图/音频（可调最少/最多帧），Ctrl+A / Cmd+A 拖入 Gemini 聊天框。</div></div>
       <div class="flow-node"><div class="flow-top"><span class="flow-idx">4</span><span>发指令并点允许</span></div><div class="flow-desc">在 Gemini 输入 @OpenFilmCut 提需求；弹出 submit plan 确认时点「始终允许」。</div></div>
       <div class="flow-node"><div class="flow-top"><span class="flow-idx">5</span><span>直推桌面版精修</span></div><div class="flow-desc">方案通过预检后自动写入副本并刷新 OpenFilm 桌面版，同对话可多轮连续修改。</div></div>
     </div>
@@ -52,7 +52,7 @@
           <b>第一次绑定 @OpenFilmCut 只需 3 步（配好一次，勾选记住后 30 天免重绑）</b>
         </div>
         <div class="fbb-steps">
-          <div class="fbb-step"><b>① 运行一次环境脚本</b><span>首次使用先双击工作台根目录 <code>首次配置运行环境.cmd</code>，自动下载官方签名版 <code>ngrok</code> 并加密保存你在 <code>dashboard.ngrok.com</code> 免费领取的 Authtoken。日常启动请保留弹出的黑色命令行窗口不要关闭。</span></div>
+          <div class="fbb-step"><b>① 运行一次环境脚本</b><span>首次使用先双击工作台根目录 <code>首次配置运行环境.cmd</code>（Mac 双击 <code>首次配置运行环境.command</code>），自动下载官方签名版 <code>ngrok</code> 并通过系统级凭据库（Windows DPAPI / macOS 钥匙串）加密保存你在 <code>dashboard.ngrok.com</code> 免费领取的 Authtoken。日常启动请保留弹出的终端窗口不要关闭。</span></div>
           <div class="fbb-step"><b>② 开启 Gemini 开发者模式</b><span>若网页版 Gemini 连接器页看不到 <code>+ Custom</code>，打开 <code>gemini.google.com/devmode</code> 开启 <b>Developer Mode</b> 开关即可（中英文界面均支持）。</span></div>
           <div class="fbb-step"><b>③ 粘网址点「下一个」自动注册</b><span>选工程进入下一页开启连接后，把 <code>MCP Server URL</code> 粘进 Gemini 点<b>「下一个」</b>即可自动完成安全回调注册（无需填客户端 ID 和回调），最后把 <b>16 位核对码</b>粘回本机批准并保存为 <code>OpenFilmCut</code>。</span></div>
         </div>

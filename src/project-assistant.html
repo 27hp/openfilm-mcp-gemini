@@ -18,7 +18,7 @@
 <div class="flow-track" id="flowSteps">
 <div class="flow-node done" id="flowStep1"><div class="flow-top"><span class="flow-idx">1</span><span>准备独立副本</span></div><div class="flow-desc">已隔离复制工程，原工程全程不受影响。</div></div>
 <div class="flow-node" id="flowStep2"><div class="flow-top"><span class="flow-idx">2</span><span>连接并授权</span></div><div class="flow-desc">开启连接并在 Gemini 关联 @OpenFilmCut（记住后 30 天免重绑）。</div></div>
-<div class="flow-node" id="flowStep3"><div class="flow-top"><span class="flow-idx">3</span><span>抽关键帧与音频</span></div><div class="flow-desc">一键导出标秒拼图/音乐，Ctrl+A 拖入 Gemini 并粘贴附图说明。</div></div>
+<div class="flow-node" id="flowStep3"><div class="flow-top"><span class="flow-idx">3</span><span>抽关键帧与音频</span></div><div class="flow-desc">一键导出标秒拼图/音乐，Ctrl+A / Cmd+A 拖入 Gemini 并粘贴附图说明。</div></div>
 <div class="flow-node" id="flowStep4"><div class="flow-top"><span class="flow-idx">4</span><span>剪辑与点允许</span></div><div class="flow-desc">Gemini 预检通过后，在聊天框 submit plan 提示卡点「始终允许」。</div></div>
 <div class="flow-node" id="flowStep5"><div class="flow-top"><span class="flow-idx">5</span><span>桌面版预览与续改</span></div><div class="flow-desc">自动直推 OpenFilm 桌面版播放；同对话继续说修改意见即可迭代。</div></div>
 </div>
@@ -84,7 +84,7 @@
 <ul class="tut-list">
 <li><b>先粗后精</b>：常规混剪用默认 <b>6～12 帧</b> 即可看清全片；需要卡准快切动作时展开「调整抽帧与音频」调到 <b>12～24 帧</b>；想每条视频固定格数，把最少与最多填同一个数（如 <code>12</code> 和 <code>12</code>）。</li>
 <li><b>音频模式</b>：纯画面/看鼓点选默认 <b>拼图带波形</b>（最省附件名额）；有 BGM 要卡副歌高潮选 <b>导出独立音乐 (.mp3)</b>；有口播/台词选 <b>提取全部视频原声与音乐 (.mp3)</b>。</li>
-<li><b>快速上传</b>：点「生成关键帧并打开文件夹」后，在弹出的窗口按 <code>Ctrl+A</code> 全选拖进 Gemini（注意网页版单次最多 10 个附件），再回本页点 <b>「复制附图说明」</b> 粘贴到输入框。</li>
+<li><b>快速上传</b>：点「生成关键帧并打开文件夹」后，在弹出的窗口按 <code>Ctrl+A</code>（Mac 按 <code>Cmd+A</code>）全选拖进 Gemini（注意网页版单次最多 10 个附件），再回本页点 <b>「复制附图说明」</b> 粘贴到输入框。</li>
 </ul>
 </div>
 <div class="tut-box">
@@ -104,7 +104,7 @@
 <ul class="tut-list">
 <li><b>查看与精修</b>：右侧回执显示「已自动应用第 N 轮到副本」后，直接切到 <b>OpenFilm 桌面版</b> 播放检查（也可点右侧「在 OpenFilm 桌面版查看 ↗」唤起）。</li>
 <li><b>多轮对话迭代</b>：不用重开连接，直接在同一个 Gemini 对话继续说 <i>“把开头换成航拍”“第二镜加推进转场”“片尾加印章落版动效”</i>，Gemini 会自动读取最新 <code>rev</code> 连续修改。</li>
-<li><b>撤销与安全</b>：所有操作只改 <code>data\sessions\review-*</code> 独立副本，原工程零改动；想回退上一版可在 OpenFilm 桌面版按 <code>Ctrl+Z</code> 或在「版本历史」一键恢复。</li>
+<li><b>撤销与安全</b>：所有操作只改 <code>data/sessions/review-*</code> 独立副本，原工程零改动；想回退上一版可在 OpenFilm 桌面版按 <code>Ctrl+Z</code>（Mac 按 <code>Cmd+Z</code>）或在「版本历史」一键恢复。</li>
 </ul>
 </div>
 </div>
@@ -120,7 +120,7 @@
 <div class="step1-start" id="step1StartBar" hidden>
 <div class="ngrok-precheck" id="ngrokPrecheck" hidden>
 <b>首次使用提醒：本机尚未检测到已就绪的 ngrok 隧道或 Authtoken</b>
-<span>请先双击工作台根目录的 <code>首次配置运行环境.cmd</code>（自动下载校验官方 <code>ngrok</code>，并弹窗加密保存你在 <a href="https://dashboard.ngrok.com/get-started/your-authtoken" target="_blank" rel="noreferrer">ngrok 控制台 ↗</a> 免费复制的 Authtoken）。配置完成后无需刷新本页，页面会自动检测就绪。</span>
+<span>请先双击工作台根目录的 <code>首次配置运行环境.cmd</code>（Mac 双击 <code>首次配置运行环境.command</code>），自动下载校验官方 <code>ngrok</code>，并弹窗加密保存你在 <a href="https://dashboard.ngrok.com/get-started/your-authtoken" target="_blank" rel="noreferrer">ngrok 控制台 ↗</a> 免费复制的 Authtoken。配置完成后无需刷新本页，页面会自动检测就绪。</span>
 </div>
 <div class="step1-actions">
 <button type="button" class="primary-btn" id="step1ConnectBtn" disabled>立即开启本次连接</button>

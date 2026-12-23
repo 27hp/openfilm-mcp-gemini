@@ -1,14 +1,13 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
-import {assertInsideWorkbench,WORKBENCH_ROOT} from './config.mjs';
+import {assertInsideWorkbench,WORKBENCH_ROOT,workbenchSettingsDir} from './config.mjs';
 import {canResume,forgetGrants} from './remember-grant.mjs';
 import {projectCopyInfo} from './project-copy.mjs';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 function root() {
-  if (process.platform !== 'win32' || !process.env.LOCALAPPDATA) throw Error('需要 Windows 本机账户。');
-  return join(process.env.LOCALAPPDATA,'OpenFilmAIWorkbench','OpenFilmCut',hash(WORKBENCH_ROOT));
+  return join(workbenchSettingsDir(),'OpenFilmCut',hash(WORKBENCH_ROOT));
 }
 function local(name) {
   return assertInsideWorkbench({data:root()},join(root(),name));

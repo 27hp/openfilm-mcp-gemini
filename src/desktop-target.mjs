@@ -3,23 +3,65 @@ import { lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { assertInsideWorkbench, DEFAULT_OPENFILM_DIR, resourcesDir, WORKBENCH_ROOT } from './config.mjs';
+import { assertInsideWorkbench, DEFAULT_OPENFILM_DIR, OPENFILM_DIR, resourcesDir, WORKBENCH_ROOT } from './config.mjs';
 import { health, homeTag, pidAlive, readRun } from './studio.mjs';
 
-const install = dirname(resourcesDir(DEFAULT_OPENFILM_DIR));
-const executable = join(install, 'OpenFilm.exe');
+export function resolveDesktopAppTarget({
+  platform = process.platform,
+  openfilmDir = OPENFILM_DIR || DEFAULT_OPENFILM_DIR,
+  home = homedir(),
+  statFn = (p) => lstatSync(p, { throwIfNoEntry: false }),
+} = {}) {
+  if (platform === 'win32') {
+    const install = dirname(resourcesDir(openfilmDir));
+    const executable = join(install, 'OpenFilm.exe');
+    assertInsideWorkbench({ data: install }, executable);
+    const st = statFn(executable);
+    if (!st || st.isSymbolicLink() || !st.isFile()) return null;
+    return { platform: 'win32', executable, cwd: install };
+  }
+  if (platform === 'darwin') {
+    const derivedBundle = resolve(resourcesDir(openfilmDir), '..', '..');
+    const candidates = [
+      derivedBundle.toLowerCase().endsWith('.app') ? derivedBundle : '',
+      '/Applications/OpenFilm.app',
+      home ? join(home, 'Applications', 'OpenFilm.app') : '',
+    ].filter(Boolean);
+    for (const bundle of candidates) {
+      const st = statFn(bundle);
+      const macosDir = statFn(join(bundle, 'Contents', 'MacOS'));
+      if (st && !st.isSymbolicLink() && st.isDirectory() && macosDir && macosDir.isDirectory()) {
+        return { platform: 'darwin', bundle };
+      }
+    }
+    return null;
+  }
+  return null;
+}
 
 function launchDesktop() {
-  if (process.platform !== 'win32' || process.env.OPENFILM_DESKTOP_HOME) return false;
-  assertInsideWorkbench({ data: install }, executable);
-  if (!lstatSync(executable).isFile()) return false;
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-    /^(APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMW6432|PUBLIC|SYSTEMDRIVE|SYSTEMROOT|TEMP|TMP|USERDOMAIN|USERNAME|USERPROFILE|WINDIR)$/i.test(name)));
-  return new Promise((resolveLaunch) => {
-    const child = spawn(executable, [], { cwd: install, env, detached: true, shell: false, stdio: 'ignore' });
-    child.once('error', () => resolveLaunch(false));
-    child.once('spawn', () => { child.unref(); resolveLaunch(true); });
-  });
+  if (process.env.OPENFILM_DESKTOP_HOME) return false;
+  const target = resolveDesktopAppTarget();
+  if (!target) return false;
+  if (target.platform === 'win32') {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+      /^(APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMW6432|PUBLIC|SYSTEMDRIVE|SYSTEMROOT|TEMP|TMP|USERDOMAIN|USERNAME|USERPROFILE|WINDIR)$/i.test(name)));
+    return new Promise((resolveLaunch) => {
+      const child = spawn(target.executable, [], { cwd: target.cwd, env, detached: true, shell: false, stdio: 'ignore' });
+      child.once('error', () => resolveLaunch(false));
+      child.once('spawn', () => { child.unref(); resolveLaunch(true); });
+    });
+  }
+  if (target.platform === 'darwin') {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+      /^(HOME|USER|LOGNAME|PATH|TMPDIR|LANG|LC_ALL|SHELL|XPC_FLAGS|XPC_SERVICE_NAME|__CF_USER_TEXT_ENCODING)$/i.test(name)));
+    return new Promise((resolveLaunch) => {
+      const child = spawn('/usr/bin/open', ['-a', target.bundle], { env, detached: true, shell: false, stdio: 'ignore' });
+      child.once('error', () => resolveLaunch(false));
+      child.once('spawn', () => { child.unref(); resolveLaunch(true); });
+    });
+  }
+  return false;
 }
 
 function dailyHome() {

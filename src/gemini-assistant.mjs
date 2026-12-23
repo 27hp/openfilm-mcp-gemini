@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { readFileSync, existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { WORKBENCH_ROOT, readOpenfilmVersion, SUPPORTED_OPENFILM_VERSIONS, runtimes } from './config.mjs';
+import { WORKBENCH_ROOT, isSupportedHostPlatform, readOpenfilmVersion, SUPPORTED_OPENFILM_VERSIONS, runtimes } from './config.mjs';
 import { geminiRedirect } from './mcp-oidc.mjs';
 import { createRunStatus } from './mcp-oidc-console.mjs';
 import { trailerOps } from './trailer-check.mjs';
@@ -205,7 +205,7 @@ export function controller(spawnWorker = launch, save = () => {}, storage = {for
     }
     throw new Error('此步骤已完成或尚未就绪。');
   }
-  return { command, snapshot: () => ({ ...state, ngrokReady:hasNgrok(), stored:process.platform==='win32' && storage.hasGrants(), active: !!child }), async close() { stop(); await exited; } };
+  return { command, snapshot: () => ({ ...state, ngrokReady:hasNgrok(), stored:isSupportedHostPlatform() && storage.hasGrants(), active: !!child }), async close() { stop(); await exited; } };
 }
 
 export async function serve(control, listenPort = port, projectPage = false) {

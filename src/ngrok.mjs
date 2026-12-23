@@ -1,17 +1,24 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { assertInsideWorkbench, WORKBENCH_ROOT } from './config.mjs';
+import { assertInsideWorkbench, WORKBENCH_ROOT, workbenchSettingsDir } from './config.mjs';
 import { geminiRedirect } from './mcp-oidc.mjs';
+import {
+  KEYCHAIN_NGROK_ACCOUNT,
+  KEYCHAIN_NGROK_SERVICE,
+  readMacKeychainSecretBuffer,
+} from './platform-secrets.mjs';
 
 const runtime = join(WORKBENCH_ROOT, 'tests', '.tmp', 'ngrok-runtime');
-const exe = join(runtime, 'ngrok.exe');
-// Signed Windows x64 ngrok 3.39.16 / 3.39.17+, verified by pinned SHA-256 or official ngrok, Inc. Authenticode signature.
+export const ngrokBinaryPath = ({ platform = process.platform, runtimeDir = runtime } = {}) =>
+  join(runtimeDir, platform === 'win32' ? 'ngrok.exe' : 'ngrok');
+const exe = ngrokBinaryPath();
+// Signed Windows x64 ngrok 3.39.16 / 3.39.17+, verified by pinned SHA-256 or official ngrok, Inc. code signature.
 const KNOWN_DIGESTS = new Set([
-  '34864cb39e1b7652f1047bcf812630617e2c90066df9fcd67659c6d9ec9bb4b4', // 3.39.16
-  '4b1a4bdc018073281a6980de25fd0cd60b4fb203330ac7a5b5bb99d2310acedc', // 3.39.17
+  '34864cb39e1b7652f1047bcf812630617e2c90066df9fcd67659c6d9ec9bb4b4', // 3.39.16 win32-x64
+  '4b1a4bdc018073281a6980de25fd0cd60b4fb203330ac7a5b5bb99d2310acedc', // 3.39.17 win32-x64
 ]);
 const verifiedDigestCache = new Set(KNOWN_DIGESTS);
 const rejectedDigestCache = new Set();
@@ -44,7 +51,33 @@ function verifyAuthenticodeNgrok(binaryPath) {
   }
 }
 
-export function isVerifiedNgrokBinary(binaryPath = exe, { checkSignature = verifyAuthenticodeNgrok } = {}) {
+export function verifyMacCodesignNgrok(binaryPath, { spawnSyncFn = spawnSync } = {}) {
+  try {
+    const verifyRes = spawnSyncFn('/usr/bin/codesign', ['--verify', '--strict', binaryPath], {
+      timeout: 8000,
+      stdio: 'ignore',
+    });
+    if (!verifyRes || verifyRes.status !== 0) return false;
+    const infoRes = spawnSyncFn('/usr/bin/codesign', ['-dv', '--verbose=2', binaryPath], {
+      timeout: 8000,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (!infoRes || infoRes.status !== 0) return false;
+    const details = `${infoRes.stdout ?? ''}\n${infoRes.stderr ?? ''}`;
+    return /Authority=Developer ID Application:\s*ngrok,?\s*Inc\.?/i.test(details);
+  } catch {
+    return false;
+  }
+}
+
+function defaultVerifyNgrokSignature(binaryPath) {
+  if (process.platform === 'win32') return verifyAuthenticodeNgrok(binaryPath);
+  if (process.platform === 'darwin') return verifyMacCodesignNgrok(binaryPath);
+  return false;
+}
+
+export function isVerifiedNgrokBinary(binaryPath = exe, { checkSignature = defaultVerifyNgrokSignature } = {}) {
   try {
     if (!existsSync(binaryPath)) return false;
     const hash = createHash('sha256').update(readFileSync(binaryPath)).digest('hex');
@@ -62,25 +95,47 @@ export function isVerifiedNgrokBinary(binaryPath = exe, { checkSignature = verif
 }
 
 function settings() {
-  if (process.platform !== 'win32' || !isAbsolute(process.env.LOCALAPPDATA ?? '')) throw Error('需要 Windows 本机用户。');
-  return join(process.env.LOCALAPPDATA, 'OpenFilmAIWorkbench');
+  return workbenchSettingsDir();
+}
+
+function credentialMarkerPath(dir = settings(), platform = process.platform) {
+  return join(dir, platform === 'darwin' ? 'ngrok.keychain' : 'ngrok.dpapi');
+}
+
+function setupScriptHint(platform = process.platform) {
+  return platform === 'darwin' ? '首次配置运行环境.command' : '首次配置运行环境.cmd';
 }
 
 export function hasNgrok() {
-  try { return existsSync(join(settings(), 'ngrok.dpapi')) && isVerifiedNgrokBinary(exe); }
+  try { return existsSync(credentialMarkerPath()) && isVerifiedNgrokBinary(exe); }
   catch { return false; }
 }
 
 export function checkAgent() {
   assertInsideWorkbench({data:runtime},exe);
+  const hint = setupScriptHint();
   if (!isVerifiedNgrokBinary(exe))
-    throw Error('本机缺少已校验的 ngrok，请先双击运行根目录「首次配置运行环境.cmd」。');
-  if (!existsSync(join(settings(), 'ngrok.dpapi'))) throw Error('请先在本机配置 ngrok Authtoken（可双击「首次配置运行环境.cmd」）。');
+    throw Error(`本机缺少已校验的 ngrok，请先双击运行根目录「${hint}」。`);
+  if (!existsSync(credentialMarkerPath()))
+    throw Error(`请先在本机配置 ngrok Authtoken（可双击「${hint}」）。`);
 }
 
-// Receive the Windows user's DPAPI-protected credential through a private pipe.
+// Receive the user's OS-protected credential (Windows DPAPI or macOS Keychain) through a private pipe.
 // Never put it in argv, the parent environment, helper status, config, or diagnostic output.
 function localCredential() {
+  if (process.platform === 'darwin') {
+    let bytes;
+    try {
+      bytes = readMacKeychainSecretBuffer(KEYCHAIN_NGROK_SERVICE, KEYCHAIN_NGROK_ACCOUNT);
+      const token = bytes.toString('ascii').trim();
+      if (!/^[A-Za-z0-9_-]{24,200}$/.test(token)) throw Error();
+      return token;
+    } catch {
+      throw Error('本机 macOS 钥匙串中的 ngrok 凭据不可用，请重新运行「首次配置运行环境.command」。');
+    } finally {
+      bytes?.fill(0);
+    }
+  }
   const command = [
     "$ErrorActionPreference='Stop'",
     "$env:PSModulePath=Join-Path $PSHOME 'Modules'",
@@ -114,7 +169,7 @@ export function startNgrok(localUrl, configPath) {
   assertInsideWorkbench({data:runtime},configPath);
   writeFileSync(configPath, 'version: 3\nagent:\n  web_addr: false\n  update_check: false\n', {flag:'wx'});
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-    /^(SystemRoot|windir|SystemDrive|LOCALAPPDATA|USERPROFILE|TMP|TEMP|ProgramData)$/i.test(key)));
+    /^(SystemRoot|windir|SystemDrive|LOCALAPPDATA|USERPROFILE|HOME|USER|LOGNAME|PATH|TMP|TEMP|TMPDIR|ProgramData|SSL_CERT_FILE|SSL_CERT_DIR)$/i.test(key)));
   env.NGROK_AUTHTOKEN = localCredential();
   const child = spawn(exe, ['http',localUrl,'--config',configPath,'--inspect=false','--log=stdout','--log-format=json'],
     {windowsHide:true, cwd:runtime, env, stdio:['ignore','pipe','pipe']});

@@ -129,7 +129,7 @@ async function quickOrigin(executable, localUrl) {
   await writeFile(configPath, '{}\n', { flag: 'wx' });
   // Own exactly this child, using a dedicated empty configuration and no account credentials.
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-    /^(SystemRoot|windir|SystemDrive|Path|PATHEXT|ComSpec|TMP|TEMP|TMPDIR)$/i.test(name)));
+    /^(SystemRoot|windir|SystemDrive|HOME|USER|LOGNAME|Path|PATHEXT|ComSpec|TMP|TEMP|TMPDIR|SSL_CERT_FILE|SSL_CERT_DIR)$/i.test(name)));
   tunnel = spawn(file, ['tunnel', '--config', configPath, '--no-autoupdate', '--metrics', '127.0.0.1:0', '--url', localUrl], {
     windowsHide: true, cwd: temp, env, stdio: ['ignore', 'pipe', 'pipe'],
   });

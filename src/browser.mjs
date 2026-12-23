@@ -24,6 +24,9 @@ export async function openBrowser(url, { platform = process.platform, spawnFn = 
     candidates.push({ cmd: env.ComSpec || 'cmd.exe', args: ['/d', '/c', 'start', '""', `"${url}"`], opts: { windowsVerbatimArguments: true, windowsHide: true } });
     for (const exe of WINDOWS_BROWSERS.slice(2)) if (exists(exe)) candidates.push({ cmd: exe, args: [url], opts: {} });
   } else if (platform === 'darwin') {
+    if (exists('/Applications/Google Chrome.app')) {
+      candidates.push({ cmd: 'open', args: ['-a', '/Applications/Google Chrome.app', url], opts: {} });
+    }
     candidates.push({ cmd: 'open', args: [url], opts: {} });
   } else {
     candidates.push({ cmd: 'xdg-open', args: [url], opts: {} });

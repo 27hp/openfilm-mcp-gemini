@@ -8,11 +8,57 @@
  * the selected folder. The workbench never installs its plugin into the desktop app.
  */
 import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const WORKBENCH_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-export const DEFAULT_OPENFILM_DIR = 'C:/Program Files/OpenFilm/resources/app.asar.unpacked/node_modules/openfilm';
+
+export function isSupportedHostPlatform(platform = process.platform) {
+  return platform === 'win32' || platform === 'darwin';
+}
+
+export function defaultOpenfilmDir({
+  platform = process.platform,
+  home = homedir(),
+  exists = existsSync,
+  env = process.env,
+} = {}) {
+  if (platform === 'darwin') {
+    const candidates = [
+      '/Applications/OpenFilm.app/Contents/Resources/app.asar.unpacked/node_modules/openfilm',
+      home ? join(home, 'Applications/OpenFilm.app/Contents/Resources/app.asar.unpacked/node_modules/openfilm') : '',
+    ].filter(Boolean);
+    return candidates.find((p) => exists(p)) ?? candidates[0];
+  }
+  if (platform === 'win32') {
+    const candidates = [
+      env.ProgramFiles ? join(env.ProgramFiles, 'OpenFilm/resources/app.asar.unpacked/node_modules/openfilm') : '',
+      'C:/Program Files/OpenFilm/resources/app.asar.unpacked/node_modules/openfilm',
+      env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'Programs/OpenFilm/resources/app.asar.unpacked/node_modules/openfilm') : '',
+    ].filter(Boolean);
+    return candidates.find((p) => exists(p)) ?? 'C:/Program Files/OpenFilm/resources/app.asar.unpacked/node_modules/openfilm';
+  }
+  return '/opt/OpenFilm/resources/app.asar.unpacked/node_modules/openfilm';
+}
+
+export function workbenchSettingsDir({
+  platform = process.platform,
+  env = process.env,
+  home = homedir(),
+} = {}) {
+  if (platform === 'win32') {
+    if (!isAbsolute(env.LOCALAPPDATA ?? '')) throw Error('需要 Windows 本机用户账户。');
+    return join(env.LOCALAPPDATA, 'OpenFilmAIWorkbench');
+  }
+  if (platform === 'darwin') {
+    if (!isAbsolute(home ?? '')) throw Error('需要 macOS 本机用户账户。');
+    return join(home, 'Library', 'Application Support', 'OpenFilmAIWorkbench');
+  }
+  throw Error('需要 Windows 或 macOS 本机用户账户。');
+}
+
+export const DEFAULT_OPENFILM_DIR = defaultOpenfilmDir();
 /** The installed OpenFilm package the workbench was built and tested against (overridable for tests / other installs). */
 export const OPENFILM_DIR = resolve(process.env.OPENFILM_DIR || DEFAULT_OPENFILM_DIR);
 export const SUPPORTED_OPENFILM_VERSIONS = Object.freeze(['0.5.7', '0.5.8']);
@@ -72,22 +118,32 @@ export function assertInsideWorkbench(paths, target, what = '路径') {
   return absolute;
 }
 
-/** Runtime pieces shipped inside the installed OpenFilm (`resources/runtime`). */
-export function runtimes(openfilmDir = OPENFILM_DIR) {
+/** Runtime pieces shipped inside the installed OpenFilm (`resources/runtime` on Windows, `Contents/Resources/runtime` on macOS). */
+export function runtimes(openfilmDir = OPENFILM_DIR, {
+  platform = process.platform,
+  exists = existsSync,
+  isDir = (p) => existsSync(p) && statSync(p).isDirectory(),
+} = {}) {
   const resources = resourcesDir(openfilmDir);
   const runtime = join(resources, 'runtime');
-  const exe = process.platform === 'win32' ? '.exe' : '';
-  const node = join(runtime, 'node', `node${exe}`);
-  const ffmpegDir = join(runtime, 'ffmpeg');
-  const ffmpeg = join(ffmpegDir, `ffmpeg${exe}`);
-  const ffprobe = join(ffmpegDir, `ffprobe${exe}`);
+  const exe = platform === 'win32' ? '.exe' : '';
+  const nodeCandidates = [
+    join(runtime, 'node', `node${exe}`),
+    join(runtime, 'node', 'bin', `node${exe}`),
+  ];
+  const node = nodeCandidates.find((p) => exists(p)) ?? null;
+  const ffmpegCandidates = [
+    join(runtime, 'ffmpeg'),
+    join(runtime, 'ffmpeg', 'bin'),
+  ];
+  const ffmpegDir = ffmpegCandidates.find((dir) => exists(join(dir, `ffmpeg${exe}`)) && exists(join(dir, `ffprobe${exe}`))) ?? null;
   const playwright = join(runtime, 'ms-playwright');
   return {
     resources,
     runtime,
-    node: existsSync(node) ? node : null,
-    ffmpegDir: existsSync(ffmpeg) && existsSync(ffprobe) ? ffmpegDir : null,
-    playwrightDir: existsSync(playwright) && statSync(playwright).isDirectory() ? playwright : null,
+    node,
+    ffmpegDir,
+    playwrightDir: isDir(playwright) ? playwright : null,
   };
 }
 

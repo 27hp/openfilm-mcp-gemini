@@ -5,7 +5,12 @@ import { PassThrough } from 'node:stream';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { isVerifiedNgrokBinary, ngrokOrigin, redirectCache, waitForNgrok } from '../src/ngrok.mjs';
+import { isVerifiedNgrokBinary, ngrokBinaryPath, ngrokOrigin, redirectCache, verifyMacCodesignNgrok, waitForNgrok } from '../src/ngrok.mjs';
+import {
+  ensureGrantMasterKey,
+  forgetStoredGrantKey,
+  hasStoredGrantKey,
+} from '../src/platform-secrets.mjs';
 import { controller, serve, resumeConnection } from '../src/gemini-assistant.mjs';
 
 const origin = 'https://stable-demo.ngrok-free.dev';
@@ -132,4 +137,86 @@ test('isVerifiedNgrokBinary accepts official Authenticode-signed ngrok upgrades 
     false,
   );
   assert.equal(sigCalls, 2);
+});
+
+test('macOS ngrok codesign verification and Keychain grant-key lifecycle never expose secrets on argv', t => {
+  assert.ok(ngrokBinaryPath({ platform: 'darwin', runtimeDir: '/tmp/rt' }).endsWith('ngrok'));
+  assert.ok(ngrokBinaryPath({ platform: 'win32', runtimeDir: 'C:\\rt' }).endsWith('ngrok.exe'));
+
+  // Valid Apple Developer ID signature from ngrok, Inc.
+  assert.equal(
+    verifyMacCodesignNgrok('/tmp/ngrok', {
+      spawnSyncFn: (_cmd, args) => {
+        if (args[0] === '--verify') return { status: 0 };
+        return {
+          status: 0,
+          stdout: '',
+          stderr: 'Executable=/tmp/ngrok\nAuthority=Developer ID Application: ngrok, Inc. (ABCD123456)\nAuthority=Developer ID Certification Authority\n',
+        };
+      },
+    }),
+    true,
+  );
+  // Tampered or signed by an unrelated entity
+  assert.equal(
+    verifyMacCodesignNgrok('/tmp/ngrok', {
+      spawnSyncFn: (_cmd, args) => (args[0] === '--verify' ? { status: 1 } : { status: 0, stderr: 'Authority=Developer ID Application: ngrok, Inc.' }),
+    }),
+    false,
+  );
+  assert.equal(
+    verifyMacCodesignNgrok('/tmp/ngrok', {
+      spawnSyncFn: (_cmd, args) => (args[0] === '--verify' ? { status: 0 } : { status: 0, stderr: 'Authority=Developer ID Application: Other Corp' }),
+    }),
+    false,
+  );
+
+  // macOS Keychain grant master key lifecycle via `/usr/bin/security -i` private stdin pipe
+  const dir = mkdtempSync(join(tmpdir(), 'mac-keychain-grant-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const keychainStore = new Map();
+  const argvLog = [];
+  const mockSecurityExec = (cmd, args, opts = {}) => {
+    assert.equal(cmd, '/usr/bin/security');
+    argvLog.push(args);
+    if (args.length === 1 && args[0] === '-i') {
+      const m = /^add-generic-password -U -a "([^"]+)" -s "([^"]+)" -w "([^"]+)"\n$/.exec(opts.input);
+      assert.ok(m, 'security -i command must pass secret exclusively over stdin');
+      keychainStore.set(`${m[2]}:${m[1]}`, m[3]);
+      return Buffer.alloc(0);
+    }
+    if (args[0] === 'find-generic-password') {
+      const account = args[args.indexOf('-a') + 1];
+      const service = args[args.indexOf('-s') + 1];
+      const secret = keychainStore.get(`${service}:${account}`);
+      if (!secret) throw new Error('item not found');
+      return Buffer.from(`${secret}\n`, 'ascii');
+    }
+    if (args[0] === 'delete-generic-password') {
+      const account = args[args.indexOf('-a') + 1];
+      const service = args[args.indexOf('-s') + 1];
+      keychainStore.delete(`${service}:${account}`);
+      return Buffer.alloc(0);
+    }
+    throw new Error('unexpected security call');
+  };
+
+  assert.equal(hasStoredGrantKey(dir, { platform: 'darwin' }), false);
+  const key1 = ensureGrantMasterKey(dir, { platform: 'darwin', execFn: mockSecurityExec });
+  assert.equal(key1.length, 32);
+  assert.equal(hasStoredGrantKey(dir, { platform: 'darwin' }), true);
+  assert.equal(keychainStore.size, 1);
+
+  // Verify no argv ever contained the 64-char hex secret
+  const storedHex = [...keychainStore.values()][0];
+  assert.equal(argvLog.some((args) => args.some((a) => a.includes(storedHex))), false, 'secret must never appear in argv');
+
+  // Subsequent load returns the exact same 32-byte key
+  const key2 = ensureGrantMasterKey(dir, { platform: 'darwin', execFn: mockSecurityExec });
+  assert.deepEqual(key2, key1);
+
+  // forgetStoredGrantKey deletes both the Keychain item and the local marker
+  forgetStoredGrantKey(dir, { platform: 'darwin', execFn: mockSecurityExec });
+  assert.equal(hasStoredGrantKey(dir, { platform: 'darwin' }), false);
+  assert.equal(keychainStore.size, 0);
 });

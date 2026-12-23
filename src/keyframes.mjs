@@ -60,14 +60,22 @@ export function computeSampleTimes(durationSec, videoStreamSec, fps, count) {
 
 function findOverlayFont() {
   const sysRoot = process.env.SystemRoot || 'C:/Windows';
-  const candidates = [
-    join(sysRoot, 'Fonts', 'consolab.ttf'),
-    join(sysRoot, 'Fonts', 'consola.ttf'),
-    join(sysRoot, 'Fonts', 'segoeuib.ttf'),
-    join(sysRoot, 'Fonts', 'segoeui.ttf'),
-    join(sysRoot, 'Fonts', 'arial.ttf'),
-    join(OPENFILM_DIR, 'library', 'text', 'text', 'files', 'fonts', 'ZCOOLKuaiLe.ttf'),
-  ];
+  const candidates = process.platform === 'darwin'
+    ? [
+      '/System/Library/Fonts/Menlo.ttc',
+      '/System/Library/Fonts/SFNSMono.ttf',
+      '/System/Library/Fonts/Helvetica.ttc',
+      '/System/Library/Fonts/Supplemental/Arial.ttf',
+      join(OPENFILM_DIR, 'library', 'text', 'text', 'files', 'fonts', 'ZCOOLKuaiLe.ttf'),
+    ]
+    : [
+      join(sysRoot, 'Fonts', 'consolab.ttf'),
+      join(sysRoot, 'Fonts', 'consola.ttf'),
+      join(sysRoot, 'Fonts', 'segoeuib.ttf'),
+      join(sysRoot, 'Fonts', 'segoeui.ttf'),
+      join(sysRoot, 'Fonts', 'arial.ttf'),
+      join(OPENFILM_DIR, 'library', 'text', 'text', 'files', 'fonts', 'ZCOOLKuaiLe.ttf'),
+    ];
   return candidates.find((file) => existsSync(file)) ?? null;
 }
 

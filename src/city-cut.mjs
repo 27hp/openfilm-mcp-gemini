@@ -28,6 +28,31 @@ async function chooseFolder(initialDir = '') {
   const startAt = (typeof initialDir === 'string' && initialDir && existsSync(initialDir))
     ? initialDir
     : await defaultProjectsDir();
+  if (process.platform === 'darwin') {
+    const appleScript = [
+      'set startAt to system attribute "OPENFILM_PICK_AT"',
+      'try',
+      '  if startAt is not "" then',
+      '    set picked to choose folder with prompt "OpenFilm - 请选择工程文件夹" default location (POSIX file startAt)',
+      '  else',
+      '    set picked to choose folder with prompt "OpenFilm - 请选择工程文件夹"',
+      '  end if',
+      '  return POSIX path of picked',
+      'on error number -128',
+      '  return ""',
+      'end try',
+    ].join('\n');
+    try {
+      const { stdout } = await run('/usr/bin/osascript', ['-e', appleScript], {
+        encoding: 'utf8',
+        env: { ...process.env, OPENFILM_PICK_AT: startAt },
+      });
+      const trimmed = stdout.trim();
+      return trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed;
+    } catch {
+      return '';
+    }
+  }
   const script = [
     "$ErrorActionPreference='Stop'",
     '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)',
@@ -69,7 +94,7 @@ export function resolveProjectTarget(rawInput) {
     catch { throw Error('无法解析该 file:// 路径，请直接粘贴本地文件夹路径。'); }
   }
   if (!cleaned || !isAbsolute(cleaned)) {
-    throw Error('请输入完整的本地工程文件夹绝对路径（例如 D:\\Projects\\我的工程）。');
+    throw Error('请输入完整的本地工程文件夹绝对路径（例如 D:\\Projects\\我的工程 或 /Users/你的用户名/Movies/OpenFilm/Projects/我的工程）。');
   }
   let target = resolve(cleaned);
   const st = statSync(target, { throwIfNoEntry: false });

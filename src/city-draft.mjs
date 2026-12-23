@@ -12,8 +12,12 @@ const fractions = [0.05, 0.22, 0.40, 0.58, 0.76, 0.93];
 function findOverlayFont() {
   const candidates = [
     join(OPENFILM_DIR, 'library', 'text', 'text', 'files', 'fonts', 'ZCOOLKuaiLe.ttf'),
-    join(process.env.SystemRoot || 'C:/Windows', 'Fonts', 'segoeui.ttf'),
-    join(process.env.SystemRoot || 'C:/Windows', 'Fonts', 'arial.ttf'),
+    ...(process.platform === 'darwin'
+      ? ['/System/Library/Fonts/Helvetica.ttc', '/System/Library/Fonts/Supplemental/Arial.ttf']
+      : [
+        join(process.env.SystemRoot || 'C:/Windows', 'Fonts', 'segoeui.ttf'),
+        join(process.env.SystemRoot || 'C:/Windows', 'Fonts', 'arial.ttf'),
+      ]),
   ];
   return candidates.find((file) => existsSync(file)) ?? null;
 }

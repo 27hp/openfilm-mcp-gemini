@@ -1,4 +1,4 @@
-# OpenFilm AI 剪辑工作台 v0.3.0（网页版 Gemini × OpenFilm 0.5.7 / 0.5.8）
+# OpenFilm AI 剪辑工作台 v0.3.1（网页版 Gemini × OpenFilm 0.5.7 / 0.5.8 · Windows & macOS）
 
 让 **网页版 Gemini** 通过「**原生附件看画面/听节奏 + `@OpenFilmCut` MCP 自动控时间线与编写 HTML/Canvas 代码动效**」双通道，在安全隔离的独立工程副本上完成剪辑，并**免网页审核自动直推本机 OpenFilm 桌面版**实时预览与多轮迭代。
 
@@ -10,29 +10,34 @@
 
 ---
 
-## 快速上手（Windows 10 / 11）
+## 快速上手（Windows 10 / 11 & macOS Apple Silicon / Intel）
 
 ### 前置环境
 
-1. 已安装 **OpenFilm 0.5.7 或 0.5.8** 桌面版（默认 `C:\Program Files\OpenFilm`，工作台直接复用其自带的 Node 与 FFmpeg 运行时）。
+1. 已安装 **OpenFilm 0.5.7 或 0.5.8** 桌面版（Windows 默认 `C:\Program Files\OpenFilm`，macOS 默认 `/Applications/OpenFilm.app`，工作台直接复用其自带的 Node 与 FFmpeg 运行时）。
 2. 已安装 **Node.js**（仅首次运行环境脚本安装 `oidc-provider` 依赖时需要 `npm`）。
-3. 拥有一个免费的 **[ngrok](https://dashboard.ngrok.com/) Authtoken**（每台电脑使用自己的凭据，加密保存在当前 Windows 账户 `%LOCALAPPDATA%\OpenFilmAIWorkbench\ngrok.dpapi`，绝不进入代码仓库）。
-4. 网页版 Gemini 账号已开启自定义连接器入口（将 Google 账号首选语言设为 `English (United States)` 后可访问 `https://gemini.google.com/customize/connectors` 与 `https://gemini.google.com/devmode`）。
+3. 拥有一个免费的 **[ngrok](https://dashboard.ngrok.com/) Authtoken**（每台电脑使用自己的凭据：Windows 加密保存在当前账户 `%LOCALAPPDATA%\OpenFilmAIWorkbench\ngrok.dpapi`，macOS 加密保存在当前登录用户的**系统钥匙串 Keychain**，绝不进入代码仓库）。
+4. 网页版 Gemini 账号已开启自定义连接器入口（打开 `https://gemini.google.com/devmode` 开启 Developer Mode 后可访问 `https://gemini.google.com/customize/connectors`）。
 
 ### 第一步：首次配置环境（仅需运行一次）
 
-克隆仓库或解压发布包后，双击根目录的 **`首次配置运行环境.cmd`**（自动执行 `scripts\setup-env.ps1`）：
+克隆仓库或解压发布包后：
+- **Windows**：双击根目录的 **`首次配置运行环境.cmd`**（自动执行 `scripts\setup-env.ps1`）
+- **macOS**：双击根目录的 **`首次配置运行环境.command`**（自动执行 `scripts/setup-env.sh`；*若首次双击浏览器下载的解压包提示“无法验证开发者”，在 Finder 中按住 `Control` 右键点击该文件 → 选「打开」即可，或在终端运行一次 `xattr -cr .`*）
 
-- 自动检测本机 OpenFilm 安装路径；
-- 自动安装 OAuth 依赖 `oidc-provider@9.16.2` 到 `tests\.tmp\oidc-runtime`；
-- 自动下载并校验官方签名版 Windows x64 `ngrok`（支持 `3.39.16` / `3.39.17+` 哈希与 `ngrok, Inc.` 官方 Authenticode 数字签名双重校验）；
-- 自动弹出本机密码框加密保存你的 `ngrok Authtoken`，并执行 `doctor` 环境自检。
+自动完成以下 4 步：
+- 自动检测本机 OpenFilm 安装路径（Windows `Program Files` / macOS `/Applications/OpenFilm.app`）；
+- 自动安装 OAuth 依赖 `oidc-provider@9.16.2` 到 `tests/.tmp/oidc-runtime`；
+- 自动下载并校验官方签名版 `ngrok`（Windows 核对 `ngrok, Inc.` Authenticode 数字签名，macOS 自动匹配 `arm64`/`amd64` 并核对 Apple Developer ID `codesign` 数字签名）；
+- 自动弹出本机密码框加密保存你的 `ngrok Authtoken`（Windows DPAPI / macOS Keychain），并执行 `doctor` 环境自检。
 
 ### 第二步：选择工程并连接 `@OpenFilmCut`
 
 1. 在 OpenFilm 桌面版中将素材导入工程 `assets/` 并保存。
-2. 双击 **`用 Gemini 剪辑工程.cmd`**：
-   - 可直接在输入框粘贴工程文件夹路径（或 `film.html` 路径），也可点「浏览文件夹…」在带顶部地址栏的窗口中选择；
+2. 启动连接工作台：
+   - **Windows**：双击 **`用 Gemini 剪辑工程.cmd`**
+   - **macOS**：双击 **`用 Gemini 剪辑工程.command`**
+   - 可直接在输入框粘贴工程文件夹路径（或 `film.html` 路径），也可点「浏览文件夹…」在系统窗口（Windows 地址栏窗口 / macOS 原生 Finder）中选择；
    - 若之前勾选过记住授权，直接点顶部的 **「继续上次剪辑」** 即可秒连。
 3. 进入连接工作台后（页面顶部带有实时高亮的 **5 步操作流程图**，第 1 步内置 **自动注册首次绑定向导** 与 `ngrok` 环境自检提醒）：
    - 勾选「记住本工程授权（最长 30 天）」，点击 **「开启本次连接」**（或第 1 步内的「立即开启本次连接」）；
@@ -219,9 +224,10 @@ node --test --test-concurrency=1 tests/editor-review.test.mjs tests/gemini-revie
 
 | 路径 | 内容 |
 |---|---|
-| `首次配置运行环境.cmd` / `scripts\setup-env.ps1` | 一键安装本机 `oidc-provider`、校验 `ngrok` 并配置 DPAPI 凭据 |
-| `用 Gemini 剪辑工程.cmd` | 2.0 主入口：工程选择、独立副本、关键帧/音频抽取、MCP 连接与自动直推桌面版 |
-| `启动工作台.cmd` / `停止工作台.cmd` / `在桌面版打开工程.cmd` | 常规剪贴板模式 Windows 双击入口 |
+| `首次配置运行环境.cmd` / `首次配置运行环境.command` | Windows / macOS 一键安装 `oidc-provider`、校验官方 `ngrok` 并加密保存凭据 |
+| `用 Gemini 剪辑工程.cmd` / `用 Gemini 剪辑工程.command` | 主入口（Windows & macOS）：工程选择、独立副本、关键帧/音频抽取、MCP 连接与自动直推桌面版 |
+| `启动工作台.cmd`（`.command`）/ `停止工作台.cmd`（`.command`） | 常规离线剪贴板模式双击入口（Windows & macOS） |
+| `src\platform-secrets.mjs` | 跨平台系统级凭据保护（Windows DPAPI & macOS 登录钥匙串 Keychain） |
 | `src\city-cut.mjs` / `src\project-assistant.mjs` | 工程路径解析、孤儿副本接管、工作台流程与连接控制器 |
 | `src\auto-apply.mjs` / `src\project-copy.mjs` | 副本完整性校验、原子落盘与直推 OpenFilm 桌面版独占管理 |
 | `src\library-audio.mjs` | 桥接 OpenFilm 内置 5,792 种 CC0 音效与 1,239 首 CC0 配乐中英文检索及自动导入 |
@@ -229,6 +235,6 @@ node --test --test-concurrency=1 tests/editor-review.test.mjs tests/gemini-revie
 | `src\config.mjs` / `src\launcher.mjs` / `src\studio.mjs` | 数据目录、隔离环境变量、运行时定位、路径保护与 Studio 生命周期 |
 | `plugin\web-ai-bridge\` | `openfilm_plan` 核心协议编译器（原生转场、内置标题、`op: "page"` 代码动效） |
 | `tests\` | 单元、协议、启动器、关键帧、自动直推与端到端回归测试 |
-| `scripts\package.mjs` | 生成无中文乱码的交付 ZIP（`npm run package` → `../dist/openfilm-ai-workbench-0.2.2.zip`） |
+| `scripts\package.mjs` | 生成带 UTF-8 文件名与 Unix `0755` 可执行权限位的跨平台交付 ZIP（`../dist/openfilm-ai-workbench-0.3.1.zip`） |
 | `docs\` | 2.0 协议事实索引、路线图、测试报告与提示词模板 |
 | `HANDOFF.md` | 开发与验收里程碑记录 |

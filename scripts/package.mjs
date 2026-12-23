@@ -44,7 +44,7 @@ function collect(dir, rel = '') {
       if (SKIP_DIRS.has(ent.name) || relPath === 'tests/.tmp') continue;
       out.push(...collect(full, relPath));
     } else if (ent.isFile()) {
-      if (SKIP_FILES.has(ent.name) || SKIP_FILES.has(relPath) || /^(?:\.env(?:\.|$))|\.(?:log|pem|key|p12|pfx|jwks?|dpapi|db(?:-wal|-shm|-journal)?|redirect|local\.json)$/i.test(ent.name)) continue;
+      if (SKIP_FILES.has(ent.name) || SKIP_FILES.has(relPath) || /^(?:\.env(?:\.|$))|\.(?:log|pem|key|p12|pfx|jwks?|dpapi|keychain|db(?:-wal|-shm|-journal)?|redirect|local\.json)$/i.test(ent.name)) continue;
       out.push(relPath);
     }
   }
@@ -54,13 +54,19 @@ function collect(dir, rel = '') {
 const files = collect(ROOT);
 /** @type {Buffer[]} */
 const chunks = [];
-/** @type {{ name: Buffer, crc: number, csize: number, usize: number, offset: number, time: number, date: number, method: number }[]} */
+/** @type {{ name: Buffer, crc: number, csize: number, usize: number, offset: number, time: number, date: number, method: number, mode: number }[]} */
 const central = [];
 let offset = 0;
 
+const isUnixExecutable = (relPath) => /\.(?:command|sh)$/i.test(relPath);
+
 for (const rel of files) {
   const full = join(ROOT, rel);
-  const data = readFileSync(full);
+  const execScript = isUnixExecutable(rel);
+  const rawData = readFileSync(full);
+  const data = execScript
+    ? Buffer.from(rawData.toString('utf8').replace(/\r\n/g, '\n'), 'utf8')
+    : rawData;
   const name = Buffer.from(`${NAME}/${rel}`, 'utf8');
   const deflated = deflateRawSync(data, { level: 9 });
   const useDeflate = deflated.length < data.length;
@@ -82,7 +88,17 @@ for (const rel of files) {
   local.writeUInt16LE(name.length, 26);
   local.writeUInt16LE(0, 28);
   chunks.push(local, name, body);
-  central.push({ name, crc, csize: body.length, usize: data.length, offset, time, date, method });
+  central.push({
+    name,
+    crc,
+    csize: body.length,
+    usize: data.length,
+    offset,
+    time,
+    date,
+    method,
+    mode: execScript ? 0o100755 : 0o100644,
+  });
   offset += local.length + name.length + body.length;
 }
 
@@ -100,6 +116,7 @@ for (const e of central) {
   h.writeUInt32LE(e.csize, 20);
   h.writeUInt32LE(e.usize, 24);
   h.writeUInt16LE(e.name.length, 28);
+  h.writeUInt32LE((e.mode << 16) >>> 0, 38); // Unix file mode (0755 for .command/.sh, 0644 otherwise)
   h.writeUInt32LE(e.offset, 42);
   chunks.push(h, e.name);
   offset += h.length + e.name.length;

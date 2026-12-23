@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT"
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+NODE_BIN=""
+for NB in \
+  "/Applications/OpenFilm.app/Contents/Resources/runtime/node/bin/node" \
+  "/Applications/OpenFilm.app/Contents/Resources/runtime/node/node" \
+  "$HOME/Applications/OpenFilm.app/Contents/Resources/runtime/node/bin/node" \
+  "$HOME/Applications/OpenFilm.app/Contents/Resources/runtime/node/node"; do
+  if [[ -x "$NB" ]]; then
+    NODE_BIN="$NB"
+    break
+  fi
+done
+if [[ -z "$NODE_BIN" ]]; then
+  NODE_BIN="node"
+fi
+
+"$NODE_BIN" "$ROOT/src/launcher.mjs" stop "$@"
+STATUS=$?
+if [[ "$STATUS" -ne 0 && -t 0 ]]; then
+  echo ""
+  read -r -p "关闭失败（退出码 $STATUS）。请查看上方提示，按回车键关闭窗口..." _ || true
+fi
+exit "$STATUS"

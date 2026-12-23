@@ -1,44 +1,32 @@
-// One local Windows user, one pinned issuer/callback/scope/fixture. Only opaque
-// token and grant state survives. Browser sessions, codes and approvals do not.
-import { execFileSync } from 'node:child_process';
+// One local OS user (Windows DPAPI or macOS Login Keychain), one pinned issuer/callback/scope/fixture.
+// Only opaque token and grant state survives. Browser sessions, codes and approvals do not.
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
-import { WORKBENCH_ROOT, assertInsideWorkbench } from './config.mjs';
+import { WORKBENCH_ROOT, assertInsideWorkbench, workbenchSettingsDir } from './config.mjs';
+import {
+  ensureGrantMasterKey,
+  forgetStoredGrantKey,
+  hasStoredGrantKey,
+} from './platform-secrets.mjs';
 
 export const grantSeconds = 30 * 86400;
 const hash = value => createHash('sha256').update(value).digest('hex');
 const durable = new Set(['Grant','AccessToken','RefreshToken','Client']);
 function folder() {
-  if (process.platform !== 'win32' || !process.env.LOCALAPPDATA) throw Error('需要当前 Windows 账户。');
-  return join(process.env.LOCALAPPDATA,'OpenFilmAIWorkbench','TrailerCreative');
+  return join(workbenchSettingsDir(), 'TrailerCreative');
 }
 function localFile(dir, name) { return assertInsideWorkbench({data:dir},join(dir,name)); }
 
-function protect(bytes, decrypt) {
-  const method = decrypt ? 'Unprotect' : 'Protect';
-  const script = [
-    "$ErrorActionPreference='Stop'", 'Add-Type -AssemblyName System.Security',
-    '$data=[Convert]::FromBase64String([Console]::In.ReadToEnd())',
-    '$out=[Security.Cryptography.ProtectedData]::'+method+'($data,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)',
-    '[Console]::Write([Convert]::ToBase64String($out))',
-  ].join(';');
-  try {
-    const result = execFileSync(join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe'),
-      ['-NoProfile','-NonInteractive','-Command',script], {input:bytes.toString('base64'),windowsHide:true,
-        stdio:['pipe','pipe','ignore'],timeout:8000,maxBuffer:8192,env:{...process.env,PSModulePath:join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/Modules')}});
-    return Buffer.from(result.toString('ascii'),'base64');
-  } catch { throw Error('Windows 未能保护本机授权，请检查当前用户。'); }
-}
-
 export function forgetGrants(dir = folder()) {
-  // Removing the protected data key also invalidates any previous encrypted rows.
-  for (const name of ['key.dpapi','grants.db','grants.db-journal','grants.db-wal','grants.db-shm'])
+  // Removing the OS-protected data key also invalidates any previous encrypted rows.
+  forgetStoredGrantKey(dir);
+  for (const name of ['grants.db','grants.db-journal','grants.db-wal','grants.db-shm'])
     rmSync(localFile(dir,name),{force:true});
 }
-export const hasGrants = (dir = folder()) => existsSync(localFile(dir,'key.dpapi')) && existsSync(localFile(dir,'grants.db'));
+export const hasGrants = (dir = folder()) => hasStoredGrantKey(dir) && existsSync(localFile(dir,'grants.db'));
 const sqlite = () => createRequire(import.meta.url)('node:sqlite').DatabaseSync;
 
 // Only the dedicated launcher checks this. An empty DB from a cancelled setup
@@ -59,10 +47,8 @@ export async function openGrantStore(binding, dir = folder(), fallbackBinding = 
   const transient = createMemoryAdapter();
   const namespace = hash(JSON.stringify(binding));
   const fallbackNamespace = fallbackBinding ? hash(JSON.stringify(fallbackBinding)) : null;
-  const keyPath = localFile(dir,'key.dpapi');
-  mkdirSync(dir,{recursive:true});
-  if (!existsSync(keyPath)) writeFileSync(keyPath,protect(randomBytes(32),false),{flag:'wx'});
-  const key = protect(readFileSync(keyPath),true);
+  mkdirSync(dir,{recursive:true,mode:0o700});
+  const key = ensureGrantMasterKey(dir);
   if (key.length !== 32) throw Error('授权存储不可用。');
   const DatabaseSync = sqlite();
   const db = new DatabaseSync(localFile(dir,'grants.db'));

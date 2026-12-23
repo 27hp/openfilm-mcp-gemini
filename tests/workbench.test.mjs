@@ -11,8 +11,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  SUPPORTED_OPENFILM_VERSIONS, OPENFILM_DIR, assertInsideWorkbench, buildEnv, dataPaths, isInside, readOpenfilmVersion, runtimes,
+  SUPPORTED_OPENFILM_VERSIONS, OPENFILM_DIR, assertInsideWorkbench, buildEnv, dataPaths,
+  defaultOpenfilmDir, isInside, readOpenfilmVersion, runtimes, workbenchSettingsDir,
 } from '../src/config.mjs';
+import { resolveDesktopAppTarget } from '../src/desktop-target.mjs';
 import { blockFree, choosePort, portFree } from '../src/ports.mjs';
 import { ensurePluginAllowed, pluginState, syncPlugin, treeHash } from '../src/plugin.mjs';
 import { homeTag, inspectStudio, stopStudio } from '../src/studio.mjs';
@@ -58,7 +60,7 @@ test('buildEnv strips inherited OPENFILM_* variables and points every path into 
   }
   assert.ok(env.PATH.includes('ffmpeg'), 'bundled ffmpeg is first on PATH');
   assert.ok(env.PLAYWRIGHT_BROWSERS_PATH.includes('ms-playwright'), 'bundled headless browser is named');
-  assert.ok(env.OPENFILM_NODE.endsWith('node.exe'), 'bundled Node is named');
+  assert.ok(env.OPENFILM_NODE.endsWith(process.platform === 'win32' ? 'node.exe' : 'node'), 'bundled Node is named');
   assert.doesNotMatch(JSON.stringify(env), /me\\\.openfilm|Videos\\\\OpenFilm/);
 });
 
@@ -170,7 +172,44 @@ test('openBrowser prefers Chrome on Windows and preserves the complete URL in th
   /* other platforms */
   const c = fake(() => false);
   assert.equal((await openBrowser(url, { platform: 'darwin', spawnFn: c.spawnFn, exists: () => false })).command, 'open');
+  assert.deepEqual(c.calls[0].args, [url]);
+  const macChrome = fake(() => false);
+  assert.equal((await openBrowser(url, { platform: 'darwin', spawnFn: macChrome.spawnFn, exists: (p) => p === '/Applications/Google Chrome.app' })).command, 'open');
+  assert.deepEqual(macChrome.calls[0].args, ['-a', '/Applications/Google Chrome.app', url]);
   assert.equal((await openBrowser(url, { platform: 'linux', spawnFn: c.spawnFn, exists: () => false })).command, 'xdg-open');
+});
+
+test('macOS cross-platform paths, runtime bin layout, settings dir, and OpenFilm.app bundle target resolve cleanly', () => {
+  const macPkg = '/Applications/OpenFilm.app/Contents/Resources/app.asar.unpacked/node_modules/openfilm';
+  assert.equal(defaultOpenfilmDir({ platform: 'darwin', home: '/Users/alice', exists: (p) => p === macPkg }), macPkg);
+  const userMacPkg = join('/Users/alice', 'Applications/OpenFilm.app/Contents/Resources/app.asar.unpacked/node_modules/openfilm');
+  assert.equal(defaultOpenfilmDir({ platform: 'darwin', home: '/Users/alice', exists: (p) => p === userMacPkg }), userMacPkg);
+
+  assert.equal(
+    workbenchSettingsDir({ platform: 'darwin', home: '/Users/alice', env: {} }),
+    join('/Users/alice', 'Library', 'Application Support', 'OpenFilmAIWorkbench'),
+  );
+
+  const rt = runtimes(macPkg, {
+    platform: 'darwin',
+    exists: (p) => p.endsWith(join('runtime', 'node', 'bin', 'node'))
+      || p.endsWith(join('runtime', 'ffmpeg', 'bin', 'ffmpeg'))
+      || p.endsWith(join('runtime', 'ffmpeg', 'bin', 'ffprobe')),
+    isDir: (p) => p.endsWith('ms-playwright'),
+  });
+  assert.ok(rt.node?.endsWith(join('node', 'bin', 'node')));
+  assert.ok(rt.ffmpegDir?.endsWith(join('ffmpeg', 'bin')));
+  assert.ok(rt.playwrightDir?.endsWith('ms-playwright'));
+
+  const target = resolveDesktopAppTarget({
+    platform: 'darwin',
+    openfilmDir: macPkg,
+    home: '/Users/alice',
+    statFn: (p) => (p === '/Applications/OpenFilm.app' || p === join('/Applications/OpenFilm.app', 'Contents', 'MacOS'))
+      ? { isSymbolicLink: () => false, isDirectory: () => true, isFile: () => false }
+      : null,
+  });
+  assert.deepEqual(target, { platform: 'darwin', bundle: '/Applications/OpenFilm.app' });
 });
 
 test('a Studio that is not this workbench is reported as a conflict and never signalled or deleted', async () => {
