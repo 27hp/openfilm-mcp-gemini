@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ngrokOrigin, redirectCache, waitForNgrok } from '../src/ngrok.mjs';
+import { isVerifiedNgrokBinary, ngrokOrigin, redirectCache, waitForNgrok } from '../src/ngrok.mjs';
 import { controller, serve, resumeConnection } from '../src/gemini-assistant.mjs';
 
 const origin = 'https://stable-demo.ngrok-free.dev';
@@ -100,4 +100,36 @@ test('fixed address reuses registration only and never silently switches provide
   await control.close();
   assert.equal(control.snapshot().active,false);
   assert.equal(control.snapshot().url,undefined);
+});
+
+test('isVerifiedNgrokBinary accepts official Authenticode-signed ngrok upgrades and rejects unsigned binaries', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ngrok-verify-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const signedCandidate = join(dir, 'ngrok-signed.exe');
+  const tamperedCandidate = join(dir, 'ngrok-tampered.exe');
+  writeFileSync(signedCandidate, 'official-ngrok-v3-signed-payload-' + Date.now());
+  writeFileSync(tamperedCandidate, 'unsigned-payload-' + Date.now());
+
+  let sigCalls = 0;
+  assert.equal(isVerifiedNgrokBinary(join(dir, 'missing.exe'), { checkSignature: () => true }), false);
+  assert.equal(
+    isVerifiedNgrokBinary(signedCandidate, { checkSignature: () => { sigCalls++; return true; } }),
+    true,
+  );
+  // Second check hits verifiedDigestCache without invoking PowerShell signature check again
+  assert.equal(
+    isVerifiedNgrokBinary(signedCandidate, { checkSignature: () => { sigCalls++; return false; } }),
+    true,
+  );
+  assert.equal(sigCalls, 1);
+
+  assert.equal(
+    isVerifiedNgrokBinary(tamperedCandidate, { checkSignature: () => { sigCalls++; return false; } }),
+    false,
+  );
+  assert.equal(
+    isVerifiedNgrokBinary(tamperedCandidate, { checkSignature: () => { sigCalls++; return true; } }),
+    false,
+  );
+  assert.equal(sigCalls, 2);
 });

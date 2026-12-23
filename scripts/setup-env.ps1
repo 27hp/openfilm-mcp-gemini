@@ -42,27 +42,37 @@ if (Test-Path -LiteralPath $OidcEntry) {
   Write-Host "      oidc-provider@9.16.2 安装完成。" -ForegroundColor Green
 }
 
-# 3. Verify or download signed Windows x64 ngrok 3.39.16
+# 3. Verify or download signed Windows x64 ngrok (3.39.16 / 3.39.17+ with official Authenticode signature)
 $NgrokDir = Join-Path $Root 'tests\.tmp\ngrok-runtime'
 $NgrokExe = Join-Path $NgrokDir 'ngrok.exe'
-$ExpectedSha256 = '34864cb39e1b7652f1047bcf812630617e2c90066df9fcd67659c6d9ec9bb4b4'
+$KnownSha256 = @(
+  '34864cb39e1b7652f1047bcf812630617e2c90066df9fcd67659c6d9ec9bb4b4', # 3.39.16
+  '4b1a4bdc018073281a6980de25fd0cd60b4fb203330ac7a5b5bb99d2310acedc'  # 3.39.17
+)
 
 function Test-VerifiedNgrok([string]$Path) {
   if (-not (Test-Path -LiteralPath $Path)) { return $false }
   $Actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
-  return ($Actual -eq $ExpectedSha256)
+  if ($Actual -in $KnownSha256) { return $true }
+  try {
+    $Sig = Get-AuthenticodeSignature -LiteralPath $Path
+    $Subj = [string]$Sig.SignerCertificate.Subject
+    return ($Sig.Status -eq 'Valid' -and $Subj -match 'CN="?ngrok,\s*Inc\."?')
+  } catch {
+    return $false
+  }
 }
 
 if (Test-VerifiedNgrok $NgrokExe) {
-  Write-Host "[3/4] 已校验签名版 ngrok 3.39.16 (SHA-256 匹配)。" -ForegroundColor Green
+  Write-Host "[3/4] 已校验官方签名版 ngrok (完整性与签名匹配)。" -ForegroundColor Green
 } else {
-  Write-Host "[3/4] 正在下载官方 Windows x64 ngrok 3.39.16 并核对 SHA-256 ..." -ForegroundColor Cyan
+  Write-Host "[3/4] 正在下载官方 Windows x64 ngrok 稳定版并核对数字签名与 SHA-256 ..." -ForegroundColor Cyan
   $null = New-Item -ItemType Directory -Force -Path $NgrokDir
   $TempZip = Join-Path $NgrokDir ("ngrok-download-" + [Guid]::NewGuid().ToString('N') + ".zip")
   $TempExtract = Join-Path $NgrokDir ("ngrok-extract-" + [Guid]::NewGuid().ToString('N'))
   $Urls = @(
-    'https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-3.39.16-windows-amd64.zip',
-    'https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-windows-amd64.zip'
+    'https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-windows-amd64.zip',
+    'https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-3.39.17-windows-amd64.zip'
   )
   $Installed = $false
   foreach ($Url in $Urls) {
@@ -84,11 +94,12 @@ if (Test-VerifiedNgrok $NgrokExe) {
     }
   }
   if ($Installed) {
-    Write-Host "      ngrok 3.39.16 下载并通过 SHA-256 完整性校验。" -ForegroundColor Green
+    $Ver = try { (& $NgrokExe version) -join ' ' } catch { 'ngrok v3' }
+    Write-Host "      $Ver 下载并通过官方数字签名与完整性校验。" -ForegroundColor Green
   } else {
-    Write-Host "[!] 自动下载未能匹配固定校验版 ngrok 3.39.16。" -ForegroundColor Yellow
-    Write-Host "    请手动将官方 Windows x64 ngrok 3.39.16 (SHA-256: $ExpectedSha256)" -ForegroundColor Yellow
-    Write-Host "    放入: $NgrokExe" -ForegroundColor Yellow
+    Write-Host "[!] 自动下载未能通过官方签名校验。" -ForegroundColor Yellow
+    Write-Host "    请手动下载官方 Windows x64 ngrok v3 稳定版 (https://ngrok.com/download)" -ForegroundColor Yellow
+    Write-Host "    将含有效 ngrok, Inc. 数字签名的 ngrok.exe 放入: $NgrokExe" -ForegroundColor Yellow
   }
 }
 

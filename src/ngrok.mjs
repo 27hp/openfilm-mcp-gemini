@@ -8,9 +8,58 @@ import { geminiRedirect } from './mcp-oidc.mjs';
 
 const runtime = join(WORKBENCH_ROOT, 'tests', '.tmp', 'ngrok-runtime');
 const exe = join(runtime, 'ngrok.exe');
-// Signed Windows x64 ngrok 3.39.16, verified against the official download at install time.
-const digest = '34864cb39e1b7652f1047bcf812630617e2c90066df9fcd67659c6d9ec9bb4b4';
+// Signed Windows x64 ngrok 3.39.16 / 3.39.17+, verified by pinned SHA-256 or official ngrok, Inc. Authenticode signature.
+const KNOWN_DIGESTS = new Set([
+  '34864cb39e1b7652f1047bcf812630617e2c90066df9fcd67659c6d9ec9bb4b4', // 3.39.16
+  '4b1a4bdc018073281a6980de25fd0cd60b4fb203330ac7a5b5bb99d2310acedc', // 3.39.17
+]);
+const verifiedDigestCache = new Set(KNOWN_DIGESTS);
+const rejectedDigestCache = new Set();
 const hostname = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ngrok-free\.(?:dev|app)$/;
+
+function verifyAuthenticodeNgrok(binaryPath) {
+  if (process.platform !== 'win32' || !process.env.SystemRoot) return false;
+  const command = [
+    "$ErrorActionPreference='Stop'",
+    '$sig = Get-AuthenticodeSignature -LiteralPath $env:OPENFILM_NGROK_EXE',
+    '$subj = [string]$sig.SignerCertificate.Subject',
+    "if ($sig.Status -eq 'Valid' -and $subj -match 'CN=\"?ngrok,\\s*Inc\\.\"?') { [Console]::Write('VALID') }",
+  ].join(';');
+  try {
+    const out = execFileSync(
+      join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-Command', command],
+      {
+        windowsHide: true,
+        timeout: 8000,
+        maxBuffer: 4096,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env: { SystemRoot: process.env.SystemRoot, OPENFILM_NGROK_EXE: binaryPath },
+      },
+    );
+    return out.trim() === 'VALID';
+  } catch {
+    return false;
+  }
+}
+
+export function isVerifiedNgrokBinary(binaryPath = exe, { checkSignature = verifyAuthenticodeNgrok } = {}) {
+  try {
+    if (!existsSync(binaryPath)) return false;
+    const hash = createHash('sha256').update(readFileSync(binaryPath)).digest('hex');
+    if (verifiedDigestCache.has(hash)) return true;
+    if (rejectedDigestCache.has(hash)) return false;
+    if (checkSignature(binaryPath)) {
+      verifiedDigestCache.add(hash);
+      return true;
+    }
+    rejectedDigestCache.add(hash);
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 function settings() {
   if (process.platform !== 'win32' || !isAbsolute(process.env.LOCALAPPDATA ?? '')) throw Error('需要 Windows 本机用户。');
@@ -18,15 +67,15 @@ function settings() {
 }
 
 export function hasNgrok() {
-  try { return existsSync(exe) && existsSync(join(settings(), 'ngrok.dpapi')); }
+  try { return existsSync(join(settings(), 'ngrok.dpapi')) && isVerifiedNgrokBinary(exe); }
   catch { return false; }
 }
 
 export function checkAgent() {
   assertInsideWorkbench({data:runtime},exe);
-  if (!existsSync(exe) || createHash('sha256').update(readFileSync(exe)).digest('hex') !== digest)
-    throw Error('本机缺少已校验的 ngrok 3.39.16，请先安装。');
-  if (!hasNgrok()) throw Error('请先在本机配置 ngrok Authtoken。');
+  if (!isVerifiedNgrokBinary(exe))
+    throw Error('本机缺少已校验的 ngrok，请先双击运行根目录「首次配置运行环境.cmd」。');
+  if (!existsSync(join(settings(), 'ngrok.dpapi'))) throw Error('请先在本机配置 ngrok Authtoken（可双击「首次配置运行环境.cmd」）。');
 }
 
 // Receive the Windows user's DPAPI-protected credential through a private pipe.

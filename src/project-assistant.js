@@ -2,8 +2,90 @@ const $=id=>document.getElementById(id);
 const key=document.querySelector('meta[name="local-key"]').content;
 const defaultThreeHtml=document.querySelector('#three p').innerHTML;
 const syncHint='授权已通过，但尚未收到 Gemini 同步工具列表。若是重新连接已有 OpenFilmCut，请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema，确认工具同步变为「已同步」后再到新对话用 @OpenFilmCut 发起剪辑。';
-let state, busy=false, seq=0;
+let state, busy=false, seq=0, userToggledBindBox=false;
 function showError(text='') { $('error').hidden=!text; $('error').textContent=text; }
+function setBindSub(id, num, status) {
+  const el = $(id);
+  if (!el) return;
+  el.className = 'bind-sub' + (status ? ' ' + status : '');
+  const idx = el.querySelector('.bind-num');
+  if (idx) idx.textContent = status === 'done' ? '✓' : String(num);
+}
+function renderFirstBindGuide(s) {
+  const box = $('firstBindBox');
+  const startBar = $('step1StartBar');
+  if (!box) return;
+  const phase = s.phase;
+  const ready = phase === 'oauth_ready';
+  const waiting = phase === 'awaiting_redirect';
+  const local = phase === 'local_review';
+  const closed = !s.active && !!s.run;
+  const retry = !!s.canReconnect;
+  const anyToolCalled = Object.values(s.calls || {}).some((v) => v && v !== 'waiting');
+  const appliedCount = (s.autoApply && s.autoApply.appliedCount) || (s.reviewStage === 'applied' ? 1 : 0);
+  const toolsSynced = !!s.authenticatedList || anyToolCalled || appliedCount > 0;
+  const fullyBound = (!!s.token && toolsSynced) || appliedCount > 0;
+
+  if (startBar) {
+    const canStart = !s.offline && !s.active && !local && (!closed || retry);
+    startBar.hidden = !canStart;
+    if (canStart) {
+      $('step1ConnectBtn').textContent = retry ? '立即重新连接' : '立即开启本次连接';
+      $('step1ConnectBtn').disabled = phase === 'closing' || busy;
+      if ($('ngrokPrecheck')) $('ngrokPrecheck').hidden = s.ngrokReady !== false;
+      if ($('step1RememberHint')) {
+        $('step1RememberHint').textContent = $('continuous')?.checked
+          ? '✓ 已勾选记住本工程授权（30 天内同一工程免重绑）'
+          : '建议先勾选上方「记住本工程授权」（30 天内同一工程免重绑）';
+      }
+    }
+  }
+  if ($('devmodeSyncBox')) {
+    $('devmodeSyncBox').hidden = !(ready && s.token && !s.authenticatedList);
+  }
+  if (s.offline || local) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+
+  const connected = !!s.active && (!!s.url || waiting || ready || !!s.token);
+  const callbackDone = !!s.active && (ready || !!s.token);
+  setBindSub('bindSub1', 1, connected || fullyBound ? 'done' : (!closed ? 'active' : ''));
+  setBindSub('bindSub2', 2, callbackDone || fullyBound ? 'done' : (waiting ? 'active' : ''));
+  setBindSub('bindSub3', 3, callbackDone || fullyBound ? 'done' : (waiting ? 'active' : ''));
+  setBindSub('bindSub4', 4, fullyBound ? 'done' : (callbackDone ? 'active' : ''));
+
+  const badge = $('firstBindBadge');
+  const summary = $('firstBindSummary');
+  if (fullyBound) {
+    badge.className = 'bind-badge done';
+    badge.textContent = '已完成绑定';
+    summary.textContent = '@OpenFilmCut 已授权并同步就绪（点击可查看首次绑定或换工程重连步骤）';
+  } else if (s.token && !toolsSynced) {
+    badge.className = 'bind-badge active';
+    badge.textContent = '还差最后半步';
+    summary.textContent = '授权已通过 · 请点下方链接到 Developer Mode 执行一次 Sync schema 同步工具';
+  } else if (ready && !s.token) {
+    badge.className = 'bind-badge active';
+    badge.textContent = s.reused ? '重新关联步骤' : '绑定第 4 步';
+    summary.textContent = s.reused
+      ? '已有 OpenFilmCut：在连接器页重连并把 16 位核对码粘到下方第 2 栏（点击展开首次新建教程）'
+      : '回调已接受！回 Gemini 点 Next，把弹出页的 16 位核对码粘到下方第 2 栏批准';
+  } else if (waiting) {
+    badge.className = 'bind-badge active';
+    badge.textContent = '绑定第 2～3 步';
+    summary.textContent = '在 Gemini 点 + Custom 填好下方参数 → 先点 Copy redirect URI 粘回下方提交回调，再点 Next';
+  } else {
+    badge.className = 'bind-badge';
+    badge.textContent = '首次绑定流程';
+    summary.textContent = '第一次绑定 @OpenFilmCut 按这 4 步走（配好一次，勾选记住后 30 天免重绑）';
+  }
+
+  if (!userToggledBindBox) {
+    box.open = !fullyBound && !s.reused && !closed;
+  }
+}
 const AUDIO_LABELS = {
   waveform: '拼图带波形',
   waveform_bgm: '波形 + 导出音乐(.mp3)',
@@ -301,6 +383,7 @@ function render(s) {
     $('reviewState').textContent=({pending:closed?'待审已结束。':canReview?'方案已收到，请打开副本确认。':'方案已收到，正在断开公网。',confirmed:'等待应用结果。',applied:'已应用到副本，请播放核对。',failed:'应用失败，请核对副本。',stale:'方案已失效。',discarded:'方案已丢弃。'})[s.reviewStage]||'提交后请在这里打开副本查看。';
   }
   renderKeyframes(s);
+  renderFirstBindGuide(s);
   renderFlowchart(s);
 }
 async function sync(action,value) {
@@ -314,7 +397,7 @@ async function sync(action,value) {
     if (request!==seq) return;
     if(!r.ok) return showError(s.error||'请刷新页面。');
     busy=false; render(s);
-  } catch { if(request===seq) showError('本机助手未响应。'); }
+  } catch { if(request===seq) showError('本机助手未响应（请确认启动工作台的黑色命令行窗口未关闭；若已关闭请重新双击「用 Gemini 剪辑工程.cmd」）。'); }
   finally { if(action) busy=false; }
 }
 $('toggle').onclick = () => {
@@ -322,6 +405,12 @@ $('toggle').onclick = () => {
   if (state.active) return sync('stop');
   sync('connect', state.info.pickerUrl ? {previews:$('previews').checked, continuous:$('continuous').checked, autoApply:Boolean(state.info.autoApply)} : undefined);
 };
+if ($('step1ConnectBtn')) $('step1ConnectBtn').onclick = () => $('toggle').click();
+if ($('firstBindBox')) {
+  $('firstBindBox').querySelector('summary')?.addEventListener('click', () => {
+    userToggledBindBox = true;
+  });
+}
 $('continuous').onchange = () => render(state);
 $('autoApply').onchange = () => render(state);
 $('pastePlan').onclick=()=>sync('pastePlan',$('planText').value);

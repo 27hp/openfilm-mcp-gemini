@@ -10,7 +10,7 @@
 <main class="wrap">
   <div class="intro"><div><h1>选择 OpenFilm 工程</h1>
   <p>先在 OpenFilm 中把素材复制到工程，保存后选择整个工程文件夹。剪辑会保存在独立副本里。</p></div></div>
-  <p id="error" role="alert" hidden></p>
+  <p id="error" class="wb-alert" role="alert" hidden></p>
   <section id="recent" hidden class="card monitor">
     <div class="heading"><h2 id="lastName"></h2><button id="continue">继续上次剪辑</button></div>
     <p id="lastScope"></p>
@@ -46,6 +46,17 @@
       <div class="flow-node"><div class="flow-top"><span class="flow-idx">5</span><span>直推桌面版精修</span></div><div class="flow-desc">方案通过预检后自动写入副本并刷新 OpenFilm 桌面版，同对话可多轮连续修改。</div></div>
     </div>
     <div class="tutorial-body">
+      <div class="first-bind-banner" id="pickerFirstBind">
+        <div class="fbb-head">
+          <span class="tut-tag">首次使用必看</span>
+          <b>第一次绑定 @OpenFilmCut 只需 3 步（配好一次，勾选记住后 30 天免重绑）</b>
+        </div>
+        <div class="fbb-steps">
+          <div class="fbb-step"><b>① 运行一次环境脚本</b><span>首次使用先双击工作台根目录 <code>首次配置运行环境.cmd</code>，自动下载官方签名版 <code>ngrok</code> 并加密保存你在 <code>dashboard.ngrok.com</code> 免费领取的 Authtoken。日常启动请保留弹出的黑色命令行窗口不要关闭。</span></div>
+          <div class="fbb-step"><b>② 开启 Gemini 自定义连接器入口</b><span>若网页版 Gemini 连接器页看不到 <code>+ Custom</code>，先将 Google 账号首选语言设为 <code>English (United States)</code>，再打开 <code>gemini.google.com/devmode</code> 开启 <b>Developer Mode</b>。</span></div>
+          <div class="fbb-step"><b>③ 进入下一页跟随向导完成绑定</b><span>下方选好工程点「准备副本并打开助手」，下一页第 1、2 步自带<b>实时分步绑定向导</b>（一键复制 <code>OpenFilmCut</code>、URL、<code>openfilm-project</code> → 先交回调再点 Next → 粘贴 16 位核对码批准）。</span></div>
+        </div>
+      </div>
       <div class="tut-grid">
         <div class="tut-box">
           <h3><span class="tut-tag">准备要求</span> 选工程前确认两件事</h3>

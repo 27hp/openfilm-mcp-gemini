@@ -864,6 +864,8 @@ test('normal city-cut UI hides web review controls, auto-applies validated plans
   await page.goto(picker.url);
   assert.equal(await page.locator('#pickerTutorial').isVisible(), true);
   assert.match(await page.locator('#pickerTutorial').textContent(), /全流程操作图/);
+  assert.equal(await page.locator('#pickerFirstBind').isVisible(), true);
+  assert.match(await page.locator('#pickerFirstBind').textContent(), /第一次绑定 @OpenFilmCut 只需 3 步/);
   await page.locator('#choose').click();
   await page.getByText('正常直推工程', { exact: true }).waitFor();
   await page.locator('#toggle').click();
@@ -891,6 +893,14 @@ test('normal city-cut UI hides web review controls, auto-applies validated plans
   assert.equal(await page.locator('#desktop').isVisible(), false);
   assert.match(await page.locator('.tools').textContent(), /应用并推送/);
   assert.doesNotMatch(await page.locator('.tools').textContent(), /提交待审/);
+  // Inline first-time binding guide and Step 1 start button are visible by default before connecting
+  assert.equal(await page.locator('#step1StartBar').isVisible(), true);
+  assert.equal(await page.locator('#step1ConnectBtn').isVisible(), true);
+  assert.equal(await page.locator('#step1ConnectBtn').isEnabled(), true);
+  assert.equal(await page.locator('#firstBindBox').isVisible(), true);
+  assert.equal(await page.locator('#firstBindBox').evaluate((el) => el.open), true);
+  assert.match(await page.locator('#bindSub1').getAttribute('class'), /\bactive\b/);
+  assert.match(await page.locator('#firstBindBox').textContent(), /Copy redirect URI/);
 
   const assistantUrl = page.url().replace(/\/$/, '');
   const html = await (await fetch(assistantUrl)).text();
@@ -914,10 +924,13 @@ test('normal city-cut UI hides web review controls, auto-applies validated plans
     assert.fail('timed out in ' + (await snapshot()).phase);
   };
 
-  // Start connection through the real UI button
-  await page.locator('#toggle').click();
+  // Start connection through the inline Step 1 button
+  await page.locator('#step1ConnectBtn').click();
   await until((s) => s.phase === 'oauth_ready');
   assert.ok(spawnedArgs.includes('--auto-apply'));
+  await page.locator('#bindSub1.done').waitFor({ state: 'attached' });
+  assert.equal(await page.locator('#step1StartBar').isVisible(), false);
+  assert.equal(await page.locator('#connectorName').inputValue(), 'OpenFilmCut');
 
   const client = await authorizeLoopback({
     loopback,
@@ -931,6 +944,8 @@ test('normal city-cut UI hides web review controls, auto-applies validated plans
   });
   const callTool = async (name, args = {}) => (await client.rpc('tools/call', { name, arguments: args })).structuredContent;
   const sum = await callTool('get_project_summary');
+  await page.locator('#firstBindBadge.done').waitFor();
+  assert.equal(await page.locator('#firstBindBox').evaluate((el) => el.open), false, 'first-bind guide auto-folds once authorized & synced');
   const clipB = sum.assets.find((a) => a.path === 'assets/clip-b.mp4');
   const plan = JSON.stringify({
     openfilm_plan: 1,

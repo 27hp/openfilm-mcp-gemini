@@ -11,7 +11,7 @@
 <div class="modes"><label>公网地址 <select id="provider"><option value="ngrok">ngrok 固定地址</option><option value="cloudflare">Cloudflare 临时地址</option></select></label>
 <label id="rememberBox" hidden><input type="checkbox" id="remember"> 记住授权（最长 30 天）</label>
 <label id="freshBox" hidden><input type="checkbox" id="fresh"> 重新设置回调</label><button id="forget" hidden>忘记授权</button><span id="providerHint"></span></div>
-<p role="alert" id="error" hidden></p>
+<p role="alert" id="error" class="wb-alert" hidden></p>
 <div class="grid"><section class="card steps">
 <div class="step" id="one"><span class="number">1</span><div><h2>添加连接器</h2>
 <p id="guide">点击「开始联调」生成临时 HTTPS 地址，2 小时后自动关闭。无需启动日常 OpenFilm。</p>

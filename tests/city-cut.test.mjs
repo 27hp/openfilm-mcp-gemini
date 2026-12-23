@@ -398,10 +398,17 @@ test('picker page supports pasting folder or film.html path directly without ope
   await page.goto(picker.url);
   assert.equal(await page.locator('#toggle').isDisabled(), true);
 
-  // Invalid / non-OpenFilm folder shows clear Chinese validation error
+  // Invalid / non-OpenFilm folder shows clear Chinese validation error and resists browser-extension `#error` CSS squishing
+  await page.evaluate(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('#error { width: 28px; height: 24px; display: inline-block; position: absolute; }');
+    document.adoptedStyleSheets = [sheet, ...document.adoptedStyleSheets];
+  });
   await page.locator('#folderInput').fill(notAProject);
   await page.locator('#applyPath').click();
   await page.locator('#error').filter({ hasText: '不是已保存的 OpenFilm 工程' }).waitFor();
+  const errBox = await page.locator('#error').boundingBox();
+  assert.ok(errBox && errBox.width > 350, 'alert banner must remain full-width even under conflicting extension #error CSS');
 
   // Pasting quoted path to film.html resolves parent folder on Enter / 确认路径
   await page.locator('#folderInput').fill(`"${join(projA, 'film.html')}"`);

@@ -9,7 +9,7 @@
 <div class="modes" id="continuousOption"><label><input type="checkbox" id="continuous"> 记住本工程授权，之后打开此副本自动连接（持续连接，授权最长 30 天，可随时忘记）</label><button id="forget" hidden>忘记此工程授权</button></div>
 <div class="modes" id="autoApplyOption" hidden><label><input type="checkbox" id="autoApply"> 免网页确认：通过预检后自动应用到副本并直推本机 OpenFilm 桌面版（支持多轮连续修改与原生撤销）</label></div>
 <div class="modes" id="previewOption" hidden><label><input type="checkbox" id="previews"> 允许 Gemini 读取抽帧预览（最多 6 段视频，每段 6 格标秒雪碧图，无声）</label></div>
-<p role="alert" id="error" hidden></p>
+<p role="alert" id="error" class="wb-alert" hidden></p>
 <section class="card flow-card" id="flowBanner">
 <div class="flow-head">
 <h2>操作流程图 <span class="flow-sub" id="flowHint">按顺序完成连接，后续多轮修改直接在 Gemini 对话即可</span></h2>
@@ -117,13 +117,42 @@
 <div class="grid"><section class="card steps">
 <div class="step" id="one"><div class="number">1</div><div><h2>添加本次连接器</h2>
 <p id="guide">连接后在 Gemini 对话中直接描述想要的剪辑效果。</p>
-<div id="setup" hidden><a id="connect" target="_blank" rel="noreferrer">打开 Gemini 连接器 ↗</a>
-<div class="field"><label for="url">MCP Server URL</label><button data-copy="url">复制地址</button><input id="url" readonly></div>
-<div class="field"><label for="client">Client ID · 密钥留空</label><button data-copy="client">复制 ID</button><input id="client" readonly value="openfilm-project"></div>
+<div class="step1-start" id="step1StartBar" hidden>
+<div class="ngrok-precheck" id="ngrokPrecheck" hidden>
+<b>首次使用提醒：本机尚未检测到已就绪的 ngrok 隧道或 Authtoken</b>
+<span>请先双击工作台根目录的 <code>首次配置运行环境.cmd</code>（自动下载校验官方 <code>ngrok</code>，并弹窗加密保存你在 <a href="https://dashboard.ngrok.com/get-started/your-authtoken" target="_blank" rel="noreferrer">ngrok 控制台 ↗</a> 免费复制的 Authtoken）。配置完成后无需刷新本页，页面会自动检测就绪。</span>
+</div>
+<div class="step1-actions">
+<button type="button" class="primary-btn" id="step1ConnectBtn" disabled>立即开启本次连接</button>
+<span class="step1-hint" id="step1RememberHint">建议先勾选上方「记住本工程授权」（30 天内同一工程免重绑）</span>
+</div>
+</div>
+<details class="bind-guide" id="firstBindBox" open>
+<summary><span class="bind-badge" id="firstBindBadge">首次绑定流程</span><span id="firstBindSummary">第一次绑定 @OpenFilmCut 按这 4 步走（配好一次，勾选记住后 30 天免重绑）</span></summary>
+<div class="bind-body">
+<div class="bind-prereq">
+<span class="tut-tag">前置开关</span>
+<span>若打开 Gemini 连接器页看不到 <code>+ Custom</code>：先将 Google 账号首选语言设为 <code>English (United States)</code>，再点击 <a href="https://gemini.google.com/devmode" target="_blank" rel="noreferrer">打开 Gemini Developer Mode ↗</a> 开启开发者模式开关。</span>
+</div>
+<div class="bind-steps">
+<div class="bind-sub" id="bindSub1"><span class="bind-num">1</span><div><b>开启本机连接</b><span>勾选「记住本工程授权」，点击上方 <b>「立即开启本次连接」</b>，下方会自动生成专属 <code>MCP Server URL</code> 与 <code>Client ID</code>。</span></div></div>
+<div class="bind-sub" id="bindSub2"><span class="bind-num">2</span><div><b>在 Gemini 新建 OpenFilmCut 填参数</b><span>点击 <a href="https://gemini.google.com/customize/connectors" target="_blank" rel="noreferrer">打开 Gemini 连接器 ↗</a> → 点 <code>+ Custom</code> → 名称填 <b>OpenFilmCut</b>，粘贴下方 <code>MCP Server URL</code>；展开 <b>Additional settings</b> 填入 <code>Client ID</code>（<code>openfilm-project</code>，<b>密钥 Client secret 留空</b>）。</span></div></div>
+<div class="bind-sub" id="bindSub3"><span class="bind-num">3</span><div><b>先提交回调 URI，再回 Gemini 点 Next（关键顺序）</b><span>在 Gemini 的 Additional settings 点 <b>Copy redirect URI</b> → <b>先别点 Next！</b> 切回本页粘贴到下方回调输入框点 <b>「提交回调」</b> → 等本页提示「回调已接受」后，再回 Gemini 点 <b>Next</b>。</span></div></div>
+<div class="bind-sub" id="bindSub4"><span class="bind-num">4</span><div><b>粘贴 16 位核对码并确认工具同步</b><span>在 Gemini 弹出的核对页复制 <b>16 位核对编号</b> → 粘到下方 <b>第 2 栏（核对授权）</b> 点 <b>「核对并批准」</b> → 回核对页点「检查确认结果」并保存连接器。右侧回执 <b>授权 = 已通过</b>、<b>工具同步 = 已同步</b> 即绑定完成！</span></div></div>
+</div>
+<div class="bind-relink"><b>已有 OpenFilmCut 换新工程？</b> 在连接器页对已有 <code>OpenFilmCut</code> 先点 <code>Disconnect</code> 再点 <code>Connect</code>；若弹出页提示先交回调，复制该页框内 Google 回调地址粘到下方提交，再回该页按 <code>Ctrl+R</code> 刷新即可。</div>
+</div>
+</details>
+<div id="setup" hidden>
+<div class="setup-links"><a id="connect" target="_blank" rel="noreferrer">打开 Gemini 连接器 (+ Custom) ↗</a><a href="https://gemini.google.com/devmode" target="_blank" rel="noreferrer">打开 Developer Mode (开入口 / Sync schema) ↗</a></div>
+<div class="field"><label for="connectorName">连接器名称（Connector Name）</label><button type="button" data-copy="connectorName">复制名称</button><input id="connectorName" readonly value="OpenFilmCut"></div>
+<div class="field"><label for="url">MCP Server URL</label><button type="button" data-copy="url">复制地址</button><input id="url" readonly></div>
+<div class="field"><label for="client">Client ID · 密钥留空</label><button type="button" data-copy="client">复制 ID</button><input id="client" readonly value="openfilm-project"></div>
 <div id="callback"><p>已有连接器若只显示 Disconnect，先断开再点 Connect。提交回调后刷新授权页。首次登记时，在 Additional settings 里点 Copy redirect URI，提交后再点 Next。请勿粘贴 MCP URL 或浏览器地址栏里的完整链接。</p>
 <div class="line"><input id="redirect" placeholder="粘贴 Google Redirect URI" autocomplete="off"><button id="submit">提交回调</button></div></div></div>
 </div></div>
 <div class="step" id="two"><div class="number">2</div><div><h2>核对授权</h2><p id="auth">确认域名后，将等待页的 16 位编号粘贴到这里。</p>
+<div class="sync-action" id="devmodeSyncBox" hidden><a href="https://gemini.google.com/devmode" target="_blank" rel="noreferrer">打开 Gemini Developer Mode → Tool schemas 点 Sync schema ↗</a></div>
 <div class="line" id="confirm" hidden><input id="code" placeholder="粘贴核对编号" autocomplete="off"><button id="approve">核对并批准</button></div></div></div>
 <div class="step" id="three"><div class="number">3</div><div><h2>让 Gemini 大胆重剪</h2>
 <p>保存为 <b>OpenFilmCut</b>。在新对话输入 @ 并选中它。可手动附上原片预览，再粘贴剪辑指令。遇到 submit_plan 提示，选「允许一次」。</p>

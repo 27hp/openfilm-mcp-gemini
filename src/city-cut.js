@@ -73,7 +73,10 @@ async function sync(action) {
   } catch (error) {
     if (state) render(state);
     $('error').hidden = false;
-    $('error').textContent = error.message;
+    const raw = String(error?.message || '');
+    $('error').textContent = (error instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(raw))
+      ? '无法连接本机工作台后台（可能已关闭黑色命令行窗口或后台进程已退出）。请关掉本页，重新双击「用 Gemini 剪辑工程.cmd」并保留黑色命令行窗口。'
+      : raw;
   }
 }
 $('choose').onclick = () => sync('choose');
