@@ -305,7 +305,7 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
 
   function interactionPage(res, status, message, receipt, poll = false) {
     const returnLink = receipt && /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(localApprovalUrl ?? '')
-      ? `<p><a href="${localApprovalUrl}/#approve=${receipt}" target="_blank" rel="noopener noreferrer">到本机工作台确认</a></p>`
+      ? `<p><a href="${localApprovalUrl}/#approve=${receipt}" target="_blank" rel="noopener noreferrer">到本机工作台确认工程授权</a></p>`
       : '';
     const nonce = poll ? randomBytes(16).toString('base64url') : null;
     const script = nonce ? `<script nonce="${nonce}">(() => {
@@ -326,8 +326,8 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
       'content-type': 'text/html; charset=utf-8', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store',
       'content-security-policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
         + (nonce ? `; script-src 'nonce-${nonce}'; connect-src 'self'` : ''),
-    }).end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>OpenFilm 授权</title>
-      <p>${message}</p>${returnLink}${receipt ? `<p>核对编号 <code>${receipt}</code></p><p>批准后此页会自动返回 Gemini。也可以将编号复制到本机助手或在终端确认，再回到此页<a href="">检查确认结果</a>。</p>` : ''}${script}</html>`);
+    }).end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>OpenFilm 工程授权</title>
+      <p>${message}</p>${returnLink}${receipt ? '<p>请在本机工作台确认工程授权，完成后此页会自动返回 Gemini。</p>' : ''}${script}</html>`);
   }
 
   async function resolveRegisteredClient(candidateId) {

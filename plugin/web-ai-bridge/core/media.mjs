@@ -27,14 +27,20 @@ function srcFilePart(src) {
 /** 'page' | 'video' | 'still' | 'sound' | null, from the file name (OpenFilm's clipKind). @param {unknown} src */
 export function fileKind(src) {
   if (typeof src !== 'string') return null;
-  const file = srcFilePart(src);
-  if (/\.html?$/i.test(file)) return 'page';
-  const dot = file.lastIndexOf('.');
-  if (dot <= 0) return null;
-  const ext = file.slice(dot + 1).toLowerCase();
-  if (STILL.has(ext)) return 'still';
-  if (VIDEO.has(ext)) return 'video';
-  if (SOUND.has(ext)) return 'sound';
+  const normalized = normalizeFilmSrc(src);
+  // A literal # may be part of a local filename. Prefer the conventional
+  // URL fragment interpretation when the path before # already has a media
+  // extension, then fall back to the full filename for paths such as
+  // `assets/北京 #夜景#航拍.mp4`.
+  const candidates = [srcFilePart(normalized), normalized.split('?', 1)[0]];
+  for (const file of candidates) {
+    if (/\.html?$/i.test(file)) return 'page';
+    const ext = /\.([a-z0-9]+)(?:$|#)/i.exec(file)?.[1]?.toLowerCase();
+    if (!ext) continue;
+    if (STILL.has(ext)) return 'still';
+    if (VIDEO.has(ext)) return 'video';
+    if (SOUND.has(ext)) return 'sound';
+  }
   return null;
 }
 

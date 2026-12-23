@@ -56,7 +56,7 @@
     </div>
     <div class="flow-track">
       <div class="flow-node active"><div class="flow-top"><span class="flow-idx">1</span><span>选工程建副本</span></div><div class="flow-desc">粘贴路径或浏览选择 OpenFilm 工程，自动建立独立安全副本（绝不改动原工程）。</div></div>
-      <div class="flow-node"><div class="flow-top"><span class="flow-idx">2</span><span>连接 OpenFilmCut</span></div><div class="flow-desc">首次登记连接器并核对授权；勾选记住授权后，30 天内点「继续上次剪辑」秒连。</div></div>
+      <div class="flow-node"><div class="flow-top"><span class="flow-idx">2</span><span>连接 OpenFilmCut</span></div><div class="flow-desc">首次登记连接器并确认工程授权；勾选记住授权后，30 天内点「继续上次剪辑」秒连。</div></div>
       <div class="flow-node"><div class="flow-top"><span class="flow-idx">3</span><span>抽关键帧与音频</span></div><div class="flow-desc">一键生成带秒数与波形的拼图/音频（可调最少/最多帧），Ctrl+A / Cmd+A 拖入 Gemini 聊天框。</div></div>
       <div class="flow-node"><div class="flow-top"><span class="flow-idx">4</span><span>发指令并点允许</span></div><div class="flow-desc">在 Gemini 输入 @OpenFilmCut 提需求；弹出 submit plan 确认时点「始终允许」。</div></div>
       <div class="flow-node"><div class="flow-top"><span class="flow-idx">5</span><span>直推桌面版精修</span></div><div class="flow-desc">方案通过预检后自动写入副本并刷新 OpenFilm 桌面版，同对话可多轮连续修改。</div></div>
@@ -70,7 +70,7 @@
         <div class="fbb-steps">
           <div class="fbb-step"><b>① 无需先装 Node.js 或 npm</b><span>首次使用直接双击 <code>用 Gemini 剪辑工程.cmd</code>（Mac 双击 <code>用 Gemini 剪辑工程.command</code>）即可。若本机尚未就绪，连接页第 1 步会直接提供 <b>一键下载并校验官方 ngrok</b> 和 <b>加密保存 Authtoken</b> 入口（Windows DPAPI / macOS 钥匙串）；也可继续使用 <code>首次配置运行环境.cmd</code> 作为备用。</span></div>
           <div class="fbb-step"><b>② 开启 Gemini 开发者模式</b><span>若网页版 Gemini 连接器页看不到 <code>+ Custom</code>，打开 <code>gemini.google.com/devmode</code> 开启 <b>Developer Mode</b> 开关即可（中英文界面均支持）。</span></div>
-          <div class="fbb-step"><b>③ 在 Gemini 登记并确认授权</b><span>把 <code>MCP Server URL</code> 粘到 Gemini，点「下一个」。等待页出现后点「到本机工作台确认」，编号会自动填入。点「核对并批准」后回 Gemini 保存为 <code>OpenFilmCut</code>。</span></div>
+          <div class="fbb-step"><b>③ 在 Gemini 登记并确认工程授权</b><span>把 <code>MCP Server URL</code> 粘到 Gemini，点「下一个」。等待页出现后点「到本机工作台确认」，本机工作台会自动完成工程授权，再回 Gemini 保存为 <code>OpenFilmCut</code>。</span></div>
         </div>
       </div>
       <div class="tut-grid">

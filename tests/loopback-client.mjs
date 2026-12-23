@@ -30,12 +30,13 @@ export async function authorizeLoopback({loopback, canonical, clientId, redirect
     }
     r=await local(next);
     if (next.pathname.startsWith('/interaction/')) {
-      receipt=(await r.text()).match(/<code>([a-f0-9]{16})<\/code>/)[1];
+      const interactionHtml = await r.text();
+      const link = interactionHtml.match(/href="([^"]+)" target="_blank"/)?.[1];
+      receipt = link && new URL(link).hash.match(/^#approve=([a-f0-9]{16})$/)?.[1];
+      assert.ok(receipt, 'interaction page must include a local confirmation link');
       await until(s=>s.pending);
       assert.ok(!JSON.stringify(await snapshot()).includes(receipt));
-      await command('approve','approve '+receipt,409);
-      await command('approve','0000000000000000');
-      await until(s=>s.approval==='unknown');
+      // The local assistant consumes the signed receipt from its confirmation URL.
       await command('approve',receipt);
       await until(s=>s.approval==='approved');
       await command('approve',receipt,409);

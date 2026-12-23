@@ -458,7 +458,7 @@ try {
     if (values.ngrok && !presetRedirect) rememberRedirect = () => redirectCache(undefined,registration).save(origin,redirectUri);
     try {
       session = await activateLocalOidc({ gate, readProject, previewImages, origin, redirectUri, projectCopy, autoApply, dynamicRegistration: true, remember:values.remember, ttlMs: stopAt - Date.now(),
-        ...(assistant && projectCopy && { localApprovalUrl: process.env.OPENFILM_LOCAL_APPROVAL_URL }),
+        ...(assistant && { localApprovalUrl: process.env.OPENFILM_LOCAL_APPROVAL_URL ?? 'http://127.0.0.1:47839' }),
         ...(continuous && {binding:rememberProject.binding,storeDir:projectGrantDir(values.copy)}),
         notify: ({ receipt, scope, expiresAt }) => assistant ? report({ type: 'pending', expiresAt }) : terminal.notify(`待确认编号 ${receipt} · ${scope}`),
         record: diagnostic, trace: diagnostic, submitReview: correction?.submit ?? review?.submit,

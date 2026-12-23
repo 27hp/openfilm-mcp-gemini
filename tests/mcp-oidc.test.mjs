@@ -229,7 +229,7 @@ test('real oidc-provider authorization code, operator decision, PKCE and revocat
       if (next.pathname.startsWith('/interaction/')) {
         assert.equal(response.status, 200);
         const waiting = await response.text();
-        const receipt = waiting.match(/<code>([a-f0-9]{16})<\/code>/)?.[1];
+        const receipt = waiting.match(/#approve=([a-f0-9]{16})/)?.[1];
         assert.ok(receipt);
         const link = waiting.match(/href="([^"]+)" target="_blank"/)?.[1];
         assert.equal(link, localApprovalUrl + '/#approve=' + receipt);

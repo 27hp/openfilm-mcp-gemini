@@ -95,6 +95,11 @@ test('normalizes Windows page paths, keeps query parameters, and accepts numeric
   assert.equal(result.pageWrites[0].path, 'scenes/123-title.html');
 });
 
+test('recognizes media extensions after literal hash characters in local filenames', () => {
+  assert.equal(fileKind('assets/北京 #夜景#航拍..._0.mp4'), 'video');
+  assert.equal(fileKind('assets/北京 #夜景#航拍..._0.mp4#t=1,3'), 'video');
+});
+
 test('the snapshot is compact, stable and private', () => {
   const after = firstCut();
   const snap = snapshotOf({ projectId: 'p1', name: 'Demo', rev: 'r2', film: after, files: [...FILES, { path: 'saved/x.mp4', kind: 'video', bundle: {} }], fps: 30 });

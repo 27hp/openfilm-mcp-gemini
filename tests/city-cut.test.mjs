@@ -163,7 +163,7 @@ test('project assistant accepts revised briefs, protects local confirmation and 
   await page.locator('#toggle').click();
   await assistant.until(s=>s.phase==='awaiting_redirect');
   await page.locator('#guide').filter({hasText:'401'}).waitFor();
-  assert.match(await page.locator('#auth').textContent(),/保留该页/);
+  assert.match(await page.locator('#auth').textContent(),/等待 Gemini 完成连接授权/);
   assert.equal((await fetch(loopback+'/project/mcp',{method:'POST'})).status,401);
   const redirect='https://oauth-redirect-test.googleusercontent.com/r/assistant-test';
   const query=new URLSearchParams({client_id:'openfilm-project',redirect_uri:redirect,response_type:'code',

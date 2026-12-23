@@ -90,7 +90,7 @@ test('only approved HTTP stage codes are kept, and errors cannot count as succes
   assert.equal(controller().snapshot().http,undefined);
 });
 
-test('approval link fills its own receipt and waits for the local approval button', { timeout: 30000 }, async (t) => {
+test('approval link completes local project authorization without a visible code form', { timeout: 30000 }, async (t) => {
   const sent = [];
   const child = new EventEmitter();
   child.connected = true;
@@ -122,14 +122,11 @@ test('approval link fills its own receipt and waits for the local approval butto
   t.after(() => context.close());
   const page = await context.newPage();
   await page.goto(app.url + '/#approve=0123456789abcdef');
-  await page.locator('#approve').waitFor();
-  assert.equal(await page.locator('#code').inputValue(), '0123456789abcdef');
+  await page.waitForResponse(response => response.url() === app.url + '/control' && response.ok());
+  assert.equal(await page.locator('#confirm').isHidden(), true);
+  assert.equal(await page.locator('#code').count(), 0);
+  assert.equal(await page.locator('#approve').count(), 0);
   assert.equal(new URL(page.url()).hash, '');
-  assert.deepEqual(sent, []);
-  await Promise.all([
-    page.waitForResponse(response => response.url() === app.url + '/control' && response.ok()),
-    page.locator('#approve').click(),
-  ]);
   assert.deepEqual(sent.at(-1), { value: 'approve 0123456789abcdef' });
   assert.equal(ctl.snapshot().approval, 'checking');
   assert.throws(() => ctl.command({ action: 'approve', run, value: '0123456789abcdef' }), /此步骤已完成或尚未就绪/);
@@ -212,6 +209,7 @@ for (const modeName of ['read','review','trailer','creative','copy','existing','
   let output = '';
   const saved = [];
   let copy,source,editorUrl;
+  let approvalUrl;
   if(copyMode){
     const dir=mkdtempSync(join(WORKBENCH_ROOT,'tests/.tmp/lifetime-'));
     source=join(dir,'source');
@@ -227,7 +225,7 @@ for (const modeName of ['read','review','trailer','creative','copy','existing','
   }
   const ctl = copyMode ? await projectController(basename(copy.paths.data),args=>{
     const child=fork(join(WORKBENCH_ROOT,'tests/remember-local-worker.mjs'),args,{
-      env:{...process.env,LOCALAPPDATA:join(source,'..'),MISSING_PROJECT:missing?'1':'0'},silent:true,execArgv:[],windowsHide:true});
+      env:{...process.env,LOCALAPPDATA:join(source,'..'),MISSING_PROJECT:missing?'1':'0',OPENFILM_LOCAL_APPROVAL_URL:approvalUrl},silent:true,execArgv:[],windowsHide:true});
     child.on('message',m=>{if(m.type==='savedProjectRedirect') redirectSaved=true;});
     child.stdout.on('data',b=>{output+=b;});
     child.stderr.resume();
@@ -237,13 +235,14 @@ for (const modeName of ['read','review','trailer','creative','copy','existing','
     assert.equal(trailer,trailerMode);
     assert.equal(mode,reviewMode);
     const child = fork(join(WORKBENCH_ROOT,'src/mcp-oidc-cli.mjs'),
-      ['--assistant','--fixture',...(mode ? ['--review'] : []),...(trailer ? ['--trailer'] : []),...(creative ? ['--creative'] : []),'--origin',canonical], {silent:true,execArgv:[],windowsHide:true});
+      ['--assistant','--fixture',...(mode ? ['--review'] : []),...(trailer ? ['--trailer'] : []),...(creative ? ['--creative'] : []),'--origin',canonical], {silent:true,execArgv:[],windowsHide:true,env:{...process.env,OPENFILM_LOCAL_APPROVAL_URL:approvalUrl}});
     child.stdout.on('data', b => { output += b; });
     child.stderr.resume();
     return child;
   }, s => saved.push(JSON.stringify(s)));
   const app = await serve(ctl,0,copyMode);
   t.after(() => app.close());
+  approvalUrl = app.url;
   const key = (await (await fetch(app.url)).text()).match(/name="local-key" content="(\w+)"/)[1];
   const command = async (action,value,expected=200) => {
     const r = await fetch(app.url+'/control',{method:'POST',headers:{
