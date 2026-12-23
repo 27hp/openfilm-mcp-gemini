@@ -470,6 +470,99 @@ export async function bindProjectSession(id, options = {}) {
     }
     acceptDesktopChanges();
   }
+
+  const SAFE_LIB_ASSET_RE = /^assets\/(?:library\/)?(?:community-(?:sound|music)-|library-)[A-Za-z0-9._-]+\.(?:mp3|m4a|wav|ogg|flac|aac)$/i;
+
+  function pruneEmptyLibraryDir() {
+    const libDir = assertInsideWorkbench(scoped, join(folder, 'assets', 'library'));
+    try {
+      if (existsSync(libDir) && readdirSync(libDir).length === 0) rmSync(libDir, { recursive: false });
+    } catch { /* ignore */ }
+  }
+
+  async function applyLibraryImports(imports = [], fetchItemFile) {
+    if (!Array.isArray(imports) || !imports.length) return { addedRels: [] };
+    if (typeof fetchItemFile !== 'function') throw Error('当前环境未启用内置音效与配乐导入器。');
+    for (const seg of [['assets'], ['assets', 'library']]) {
+      const dir = assertInsideWorkbench(scoped, join(folder, ...seg));
+      const st = lstatSync(dir, { throwIfNoEntry: false });
+      if (st && (st.isSymbolicLink() || !st.isDirectory())) throw Error('素材目录包含链接或非法节点。');
+    }
+    const newlyAdded = [];
+    const writtenPaths = [];
+    const previousFiles = files.map((f) => ({ ...f }));
+    const temp = manifest + '.' + randomUUID();
+    try {
+      for (const entry of imports) {
+        const rel = entry?.destPath;
+        if (typeof rel !== 'string' || !SAFE_LIB_ASSET_RE.test(rel)) throw Error('不支持的内置音频目标路径。');
+        const destFull = assertInsideWorkbench(scoped, join(folder, rel));
+        if (inputs.has(rel) && existsSync(destFull)) continue;
+        const srcFull = await fetchItemFile(entry.itemId);
+        if (!srcFull || !existsSync(srcFull)) {
+          throw Error('无法获取所选 OpenFilm 内置音效或配乐文件，请确认本机网络连接正常后重试。');
+        }
+        mkdirSync(dirname(destFull), { recursive: true });
+        const tmpFile = `${destFull}.${randomUUID()}.tmp`;
+        try {
+          copyFileSync(srcFull, tmpFile, constants.COPYFILE_EXCL);
+          renameSync(tmpFile, destFull);
+        } catch (err) {
+          rmSync(tmpFile, { force: true });
+          throw err;
+        }
+        writtenPaths.push(destFull);
+        newlyAdded.push({ rel, hash: digest(destFull) });
+      }
+      if (!newlyAdded.length) return { addedRels: [] };
+      files.push(...newlyAdded);
+      for (const item of newlyAdded) inputs.add(item.rel);
+      verifyInputs();
+      writeFileSync(temp, JSON.stringify({ name, files, baseline: pinnedBaseline }), { flag: 'wx' });
+      renameSync(temp, manifest);
+      return { addedRels: newlyAdded.map((x) => x.rel) };
+    } catch (error) {
+      for (const p of writtenPaths) rmSync(p, { force: true });
+      pruneEmptyLibraryDir();
+      files.length = 0;
+      files.push(...previousFiles);
+      inputs.clear();
+      for (const f of files) inputs.add(f.rel);
+      rmSync(temp, { force: true });
+      throw error;
+    }
+  }
+
+  function restoreLibraryImports(addedRels = []) {
+    if (!Array.isArray(addedRels) || !addedRels.length) return;
+    const removeSet = new Set(addedRels.filter((r) => typeof r === 'string' && SAFE_LIB_ASSET_RE.test(r)));
+    if (!removeSet.size) return;
+    const previousFiles = files.map((f) => ({ ...f }));
+    const temp = manifest + '.' + randomUUID();
+    try {
+      for (const rel of removeSet) {
+        const full = assertInsideWorkbench(scoped, join(folder, rel));
+        rmSync(full, { force: true });
+        verified.delete(rel);
+      }
+      pruneEmptyLibraryDir();
+      const remaining = files.filter((f) => !removeSet.has(f.rel));
+      files.length = 0;
+      files.push(...remaining);
+      inputs.clear();
+      for (const f of files) inputs.add(f.rel);
+      verifyInputs();
+      writeFileSync(temp, JSON.stringify({ name, files, baseline: pinnedBaseline }), { flag: 'wx' });
+      renameSync(temp, manifest);
+    } catch (error) {
+      files.length = 0;
+      files.push(...previousFiles);
+      inputs.clear();
+      for (const f of files) inputs.add(f.rel);
+      rmSync(temp, { force: true });
+      throw error;
+    }
+  }
   let projectId;
   let editorUrl = null;
   let desktopMode = false;
@@ -535,6 +628,7 @@ export async function bindProjectSession(id, options = {}) {
   const session=Object.freeze({
     folder,projectId,paths:Object.freeze(paths),editorUrl,desktopMode,
     verifyInputs,acceptTimeline,acceptDesktopChanges,applyCodeWrites,verifyCodeHashes,restoreCodeWrites,
+    applyLibraryImports,restoreLibraryImports,
   });
   sessions.add(session);
   return session;

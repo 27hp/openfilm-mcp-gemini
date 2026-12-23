@@ -10,6 +10,7 @@ import {
   readOpenfilmVersion, runtimes, SUPPORTED_OPENFILM_VERSIONS,
 } from './config.mjs';
 import { desktopStudio } from './desktop-target.mjs';
+import { getOpenfilmAudioAdapter, warmOpenfilmAudioLibrary } from './library-audio.mjs';
 import { bindProject, collectProjectCodeFiles, previewPlan, probeImageSize } from './mcp-project.mjs';
 import { bindProjectSession, projectCopyInfo } from './project-copy.mjs';
 import { inspectStudio, openInStudio, stopStudio, studioApi } from './studio.mjs';
@@ -142,12 +143,17 @@ export async function bindDesktopProject(folder, { paths = dataPaths(), projectI
       .filter((file) => safeRelative(file.path, true) && existsSync(join(project, file.path)) && lstatSync(join(project, file.path)).isFile())
       .map(({ path, kind, durationMs, endless, w, h, fps }) => ({ path, kind, durationMs, endless, w, h, fps }));
     await addDurations(files, preflight);
+    if (preflight) await warmOpenfilmAudioLibrary();
+    const audioAdapter = await getOpenfilmAudioAdapter();
     const hasTextAsset = existsSync(join(project, BUILTIN_TEXT_REL));
     const hasWhiteTransition = existsSync(join(project, BUILTIN_WHITE_REL));
     const codeFiles = collectProjectCodeFiles(project, listing);
     const input = {
       projectId: id, name: basename(project), rev: film.rev, film: film.value,
       files, codeFiles, fps: settings.fps, hasTextAsset, hasWhiteTransition,
+      hasAudioLibrary: Boolean(audioAdapter?.supported),
+      audioCatalogCounts: audioAdapter?.counts ?? null,
+      audioAdapter,
     };
     return { input, applyOps: operations.applyOps };
   };
@@ -345,6 +351,14 @@ export function createAutoApplier({
 
       const { plan, compiled, result } = previewPlan(live, planText);
       if (!result.ok) return result;
+      if (compiled.searchOnly) {
+        return {
+          ...binding,
+          ok: false,
+          ...(compiled.libraryMatches?.length ? { libraryMatches: compiled.libraryMatches } : {}),
+          errors: ['当前方案仅查询了内置音效/配乐候选（见 libraryMatches），请结合匹配的 cid 与 dur 补充 sfx 或 insert 时间线操作后再调用 submit_plan。'],
+        };
+      }
       if (live.input.rev !== plan.rev) {
         onChange('stale');
         return { ...binding, ok: false, errors: [STALE_MESSAGE] };
@@ -376,10 +390,30 @@ export function createAutoApplier({
         await saveHistory(writer, 'AI 修改前手动调整');
       }
 
+      const libraryImports = compiled.libraryImports ?? [];
+      let libImportReceipt = { addedRels: [] };
+      if (libraryImports.length) {
+        if (typeof fixture.applyLibraryImports !== 'function' || typeof live.input.audioAdapter?.fetchItemFile !== 'function') {
+          return { ...binding, ok: false, errors: ['当前会话不支持导入内置音效或配乐库。'] };
+        }
+        try {
+          libImportReceipt = await fixture.applyLibraryImports(libraryImports, live.input.audioAdapter.fetchItemFile);
+          await callApi(writer, `/api/projects/${encodeURIComponent(fixture.projectId)}/files`, {
+            method: 'GET', key: keyOf(writer),
+          }).catch(() => {});
+        } catch {
+          onChange('failed');
+          return { ...binding, ok: false, errors: ['下载或导入 OpenFilm 内置音效/配乐失败，请检查本机网络后重试。'] };
+        }
+      }
+
       const pageWrites = compiled.pageWrites ?? [];
       let codeWriteReceipt = { snapshots: [], afterHashes: new Map() };
       if (pageWrites.length) {
         if (typeof fixture.applyCodeWrites !== 'function') {
+          if (libImportReceipt.addedRels.length) {
+            try { fixture.restoreLibraryImports?.(libImportReceipt.addedRels); } catch { /* ignore */ }
+          }
           return { ...binding, ok: false, errors: ['当前会话不支持写入自定义代码页面。'] };
         }
         try {
@@ -388,6 +422,9 @@ export function createAutoApplier({
             method: 'GET', key: keyOf(writer),
           }).catch(() => {});
         } catch {
+          if (libImportReceipt.addedRels.length) {
+            try { fixture.restoreLibraryImports?.(libImportReceipt.addedRels); } catch { /* ignore */ }
+          }
           onChange('failed');
           return { ...binding, ok: false, errors: ['写入自定义代码页面失败，请检查文件路径后重试。'] };
         }
@@ -409,6 +446,9 @@ export function createAutoApplier({
             if (codeWriteReceipt.snapshots.length) {
               try { fixture.restoreCodeWrites?.(codeWriteReceipt.snapshots); } catch { /* ignore */ }
             }
+            if (libImportReceipt.addedRels.length) {
+              try { fixture.restoreLibraryImports?.(libImportReceipt.addedRels); } catch { /* ignore */ }
+            }
             fixture.acceptDesktopChanges?.();
             onChange('stale');
             return { project: binding.project, rev: done.rev ?? binding.rev, ok: false, errors: [STALE_MESSAGE] };
@@ -426,6 +466,9 @@ export function createAutoApplier({
         } catch {
           if (codeWriteReceipt.snapshots.length) {
             try { fixture.restoreCodeWrites?.(codeWriteReceipt.snapshots); } catch { /* best-effort rollback */ }
+          }
+          if (libImportReceipt.addedRels.length) {
+            try { fixture.restoreLibraryImports?.(libImportReceipt.addedRels); } catch { /* best-effort rollback */ }
           }
           if (k > 0) {
             try {
@@ -473,6 +516,7 @@ export function createAutoApplier({
         summary,
         codeSnapshots: codeWriteReceipt.snapshots,
         afterCodeHashes: codeWriteReceipt.afterHashes,
+        addedLibraryRels: libImportReceipt.addedRels,
       };
       lastAppliedRev = rev;
       appliedCount += 1;
@@ -550,6 +594,12 @@ export function createAutoApplier({
       }
       if (lastUndo.codeSnapshots?.length && typeof fixture.restoreCodeWrites === 'function') {
         fixture.restoreCodeWrites(lastUndo.codeSnapshots, lastUndo.afterCodeHashes);
+        await callApi(writer, `/api/projects/${encodeURIComponent(fixture.projectId)}/files`, {
+          method: 'GET', key: keyOf(writer),
+        }).catch(() => {});
+      }
+      if (lastUndo.addedLibraryRels?.length && typeof fixture.restoreLibraryImports === 'function') {
+        fixture.restoreLibraryImports(lastUndo.addedLibraryRels);
         await callApi(writer, `/api/projects/${encodeURIComponent(fixture.projectId)}/files`, {
           method: 'GET', key: keyOf(writer),
         }).catch(() => {});

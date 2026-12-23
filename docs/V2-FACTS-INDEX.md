@@ -42,6 +42,12 @@
 - **工作台去剪辑化（`src/project-assistant.js` + `src/city-cut.html`）**：
   - 常规工程模式下工作台仅保留工程选择、Gemini 连接、状态回执、「在 OpenFilm 桌面版查看」与切换项目，移除网页端审核编辑器与撤销按钮。
 
+### P0.6 OpenFilm 内置免费 CC0 音效与配乐库（`op: "sfx"` & `op: "library"`）
+- **`src/library-audio.mjs`（新建）+ `plugin/web-ai-bridge/core/capabilities.mjs` + `src/project-copy.mjs` + `src/mcp-project.mjs` + `src/auto-apply.mjs` + `src/editor-review.mjs`**：
+  - 直接复用 OpenFilm 0.5.8 原生 `studio/server/library.mjs`（`libraryIndex`、`resolveLibraryId`、`fetchLibrary`、`refreshCommunity`）与 `src/library-search.mjs`（`findInLibrary` 中英文 + 标签 + 时长 + BPM/能量检索），在不新增第 5 个 MCP 工具名（免 `Sync schema`）的前提下，向网页版 Gemini 开放 **5,792 种 CC0 音效（`sound/*`）+ 1,239 首 CC0 配乐（`music/*`）**。
+  - `get_project_summary` 中的 `capabilities.audioLibrary` 暴露实时目录数量、18 项常用精选音效 ID（`sfxPresets`）与 8 项精选配乐 ID（`musicPresets`）；网页版 Gemini 也可在 `validate_plan` 中提交纯 `{ op: "library", id, kind: "sfx" | "music", query, sec? }` 检索全库（`libraryMatches` 返回最优项及最多 8 个备选 `cid` 与精确 `dur`，不改时间线）。
+  - 支持一步放置音效 `{ op: "sfx", id, cid? | query?, at, duration?, volume?, fade?, volumeKeys?, speed?, track | newTrack }`、`library` 别名配合 `insert`，或在 `insert.clip.src` 直接传 `sound/...` / `music/...`；`submit_plan` 通过 `fetchLibrary` 校验 SHA-256 后按桌面版 `saved.mjs` 同款路径原子导入副本 `assets/community-*`，锚定 `pinnedBaseline` 保持 30 天 OAuth `projectBinding` 不失效，并在 `undoLast()` 时自动清理新导入的内置音频文件。
+
 ## 2. 本机 OpenFilm 0.5.8 源码核实索引（只读路径）
 
 安装根路径：`C:\Program Files\OpenFilm\resources\app.asar.unpacked\node_modules\openfilm`
@@ -56,6 +62,7 @@
 | 原生变换与特效关键帧 | `plugins/film/lib/clip-motion.mjs` | 已内置 `translate`/`scale`/`rotate`/`opacity` + `EFFECTS` + `EASES` |
 | 原生转场定义 | `plugins/film/src/lib/transitions.ts`、`clip-presets.ts` | 位于前端 `.ts` 源码（打包进 `studio/ui/dist`），服务端无独立 `.mjs` 导出；白闪页面路由 `POST /api/plugins/film/projects/:id/transition-pages` |
 | 原生文字组件 | `library/text/text/files/text.html`、`saved.json`、`fonts/` | 离线组件 `saved/openfilm/text-text/text.html`，含 `SmileySans.woff2`、`ZCOOLKuaiLe.ttf`，依赖 `data-props` 自动维护 `--clip-length` |
+| 原生内置音效与配乐库 | `studio/server/library.mjs`、`community-library.mjs`、`src/library-search.mjs` | 索引 5,792 种 `CC0-1.0` 音效（`sound/*`）与 1,239 首 `CC0-1.0` 配乐（`music/*`），`findInLibrary` 离线毫秒级中英文检索，`fetchLibrary` 自动缓存并校验 SHA-256 |
 | 本地 stdio MCP | `src/mcp-server.mjs` | 仅本机 stdio（无公网 HTTPS/OAuth），暴露启用插件的 actions |
 | 其他内置运行时 | `resources/runtime/ffmpeg/`、`models/vision/`、`src/local-asr.mjs`、`src/stabilize.mjs` | 随附 `ffmpeg.exe`/`ffprobe.exe`、`onnxruntime-web`、`@mediapipe/tasks-vision` |
 

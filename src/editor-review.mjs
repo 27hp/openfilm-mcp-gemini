@@ -78,12 +78,18 @@ export async function startEditorReview({ fixture, readProject, creative = false
       catch { onChange('stale'); return reply(409); }
       if ( closed ) return reply(410);
       if (!check) { onChange('discarded'); return reply(200); }
+      if (check.compiled?.libraryImports?.length && typeof fixture.applyLibraryImports === 'function') {
+        const live = await readProject();
+        if (typeof live.input.audioAdapter?.fetchItemFile === 'function') {
+          await fixture.applyLibraryImports(check.compiled.libraryImports, live.input.audioAdapter.fetchItemFile);
+        }
+      }
       if (check.compiled?.pageWrites?.length && typeof fixture.applyCodeWrites === 'function') {
         fixture.applyCodeWrites(check.compiled.pageWrites);
       }
       delivery = ticket;
       onChange('confirmed');
-      return reply(200,{plan:check.plan});
+      return reply(200,{plan:check.compiled?.effectivePlan ?? check.plan});
     } catch {
       if (!res.headersSent) reply(409);
     }

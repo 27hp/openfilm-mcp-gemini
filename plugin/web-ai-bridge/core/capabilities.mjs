@@ -45,6 +45,42 @@ export const CODE_FILE_MAX_BYTES = 128 * 1024;
 export const PAGE_FIELDS = Object.freeze([
   'op', 'id', 'path', 'html', 'content', 'duration', 'w', 'h', 'delete',
 ]);
+export const SFX_FIELDS = Object.freeze([
+  'op', 'id', 'cid', 'query', 'at', 'duration', 'volume', 'fade', 'volumeKeys', 'speed', 'track', 'newTrack',
+]);
+export const LIBRARY_FIELDS = Object.freeze([
+  'op', 'id', 'kind', 'cid', 'query', 'sec',
+]);
+export const BUILTIN_SFX_PRESETS = Object.freeze([
+  { cid: 'sound/whoosh', zh: '快速转场呼啸', dur: 0.7 },
+  { cid: 'sound/airy-outward-whoosh-7c1e4b', zh: '轻盈外扩呼啸', dur: 1.2 },
+  { cid: 'sound/airy-light-whoosh-387701', zh: '光影掠过长呼啸', dur: 2.48 },
+  { cid: 'sound/cinematic-low-impact-hit-d87f8c', zh: '电影感低频撞击', dur: 1.6 },
+  { cid: 'sound/cinematic-impact-boom-87a019', zh: '电影感重击轰鸣', dur: 2.48 },
+  { cid: 'sound/boom-trailer', zh: '预告片超重低音落版', dur: 5.2 },
+  { cid: 'sound/sub-bass-drop-db8204', zh: '低频沉压下潜', dur: 0.84 },
+  { cid: 'sound/riser', zh: '高潮前上升蓄力音', dur: 2.2 },
+  { cid: 'sound/airy-breath-riser-bc24ed', zh: '空灵气息蓄力上升', dur: 1.48 },
+  { cid: 'sound/camera-shutter', zh: '清脆相机快门', dur: 0.355 },
+  { cid: 'sound/film-cut-click-c2baaa', zh: '胶片剪辑切点咔哒', dur: 2.48 },
+  { cid: 'sound/digital-glitch-pop-d4369a', zh: '数字故障短促爆音', dur: 0.48 },
+  { cid: 'sound/digital-buffer-glitch-2bc2b7', zh: '科技数据流故障撕裂', dur: 2.48 },
+  { cid: 'sound/bright-ui-pop-de5211', zh: '清脆弹跳UI提示', dur: 2.48 },
+  { cid: 'sound/soft-bell-ding-2d7589', zh: '柔和清脆提示铃叮', dur: 0.88 },
+  { cid: 'sound/dry-leaf-rustle-breeze-6c256e', zh: '自然微风沙沙', dur: 1.6 },
+  { cid: 'sound/busy-city-traffic-b2fffc', zh: '城市街景车流环境音', dur: 12 },
+  { cid: 'sound/distant-night-traffic-wash-4aa469', zh: '深夜城市远处车流', dur: 12 },
+]);
+export const BUILTIN_MUSIC_PRESETS = Object.freeze([
+  { cid: 'music/cinematic-electronic-ambient-cae50d', zh: '电影感电子氛围配乐', dur: 59.037, bpm: 113 },
+  { cid: 'music/hopeful-orchestral-electronica-08d32f', zh: '大气管弦电子宣传片配乐', dur: 60.029, bpm: 85 },
+  { cid: 'music/epic-industrial-documentary-ab9d18', zh: '史诗节奏纪录片配乐', dur: 44, bpm: 107 },
+  { cid: 'music/modern-product-pulse-bfaaee', zh: '现代科技产品律动', dur: 60.029, bpm: 112 },
+  { cid: 'music/city-run', zh: '动感现代城市节奏配乐', dur: 34.7 },
+  { cid: 'music/hopeful-city-strings-823e7f', zh: '温暖希望城市弦乐', dur: 30.041 },
+  { cid: 'music/calm-documentary-piano-a085d0', zh: '人文纪录片平静钢琴', dur: 39.027, bpm: 96 },
+  { cid: 'music/rainy-night-lo-fi-beat-097461', zh: '雨夜Lo-Fi松弛节拍', dur: 15.047, bpm: 70 },
+]);
 
 const CODE_SEG_RE = /^[A-Za-z0-9_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff ._-]{0,80}$/;
 const CODE_EXT_RE = /\.(?:html?|js|mjs|css|svg|json)$/i;
@@ -422,9 +458,9 @@ export function resolveTransition(raw) {
 
 /**
  * Compact, LLM-friendly capability manifesto exposed by `get_project_summary`.
- * @param {{ openfilmVersion?: string | null, hasTextAsset?: boolean, hasWhiteTransition?: boolean }} [opts]
+ * @param {{ openfilmVersion?: string | null, hasTextAsset?: boolean, hasWhiteTransition?: boolean, hasAudioLibrary?: boolean, audioCatalogCounts?: { sfx: number, music: number, license: string } | null }} [opts]
  */
-export function capabilitiesOf({ openfilmVersion, hasTextAsset = true, hasWhiteTransition = true } = {}) {
+export function capabilitiesOf({ openfilmVersion, hasTextAsset = true, hasWhiteTransition = true, hasAudioLibrary = false, audioCatalogCounts = null } = {}) {
   return {
     protocolVersion: 1,
     ...(openfilmVersion ? { openfilmVersion } : {}),
@@ -442,6 +478,7 @@ export function capabilitiesOf({ openfilmVersion, hasTextAsset = true, hasWhiteT
       transition: [...TRANSITION_FIELDS],
       text: [...TEXT_FIELDS],
       page: [...PAGE_FIELDS],
+      ...(hasAudioLibrary ? { sfx: [...SFX_FIELDS], library: [...LIBRARY_FIELDS] } : {}),
     },
     clipFields: [...CLIP_FIELDS],
     propNames: [...PROP_NAMES],
@@ -506,6 +543,20 @@ export function capabilitiesOf({ openfilmVersion, hasTextAsset = true, hasWhiteT
       defaultTrack: 'top (newTrack: 0)',
       durationRange: [0.05, 600],
       sizeRange: [12, 400],
+    },
+    audioLibrary: {
+      supported: Boolean(hasAudioLibrary),
+      catalogCounts: audioCatalogCounts ?? { sfx: 5792, music: 1239, license: 'CC0-1.0' },
+      ops: ['sfx', 'library'],
+      sfxPresets: [...BUILTIN_SFX_PRESETS],
+      musicPresets: [...BUILTIN_MUSIC_PRESETS],
+      notes: [
+        'OpenFilm ships 5,792 CC0 sound effects (sound/*) and 1,239 CC0 music beds (music/*) searchable in Chinese or English.',
+        'Browse or search any built-in SFX/BGM IDs via validate_plan with search-only ops: [{ op: \'library\', id: \'q1\', kind: \'sfx\', query: \'whoosh transition\' }] — returns libraryMatches with the top match plus up to 8 candidate cids and exact dur without modifying the timeline.',
+        'One-step SFX placement: { op: \'sfx\', id: \'sfx1\', cid: \'sound/whoosh\', at: 1.6, volume: 0.65, newTrack: 2 } or keyword match { op: \'sfx\', id: \'sfx2\', query: \'cinematic impact boom\', at: 4.0, duration: 1.8, volume: 0.8, track: 2 }.',
+        'Built-in BGM or multi-clip library audio: declare { op: \'library\', id: \'bgm_city\', kind: \'music\', query: \'cinematic electronic ambient\', sec: 20 } (or cid: \'music/city-run\'), then mount with { op: \'insert\', clip: { id: \'bgm1\', src: \'bgm_city\', time: [0, 18], volume: 0.35, fade: [0.5, 1.5] }, at: 0, newTrack: 3 }.',
+        'You can also pass any verified cid (\'sound/...\' or \'music/...\') directly in insert.clip.src; submit_plan automatically downloads/imports the verified audio into assets/ of the project copy.',
+      ],
     },
   };
 }

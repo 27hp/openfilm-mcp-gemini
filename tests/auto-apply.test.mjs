@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, fork } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import {
   existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
@@ -1068,4 +1068,181 @@ test('OpenFilm Desktop empty-folder .gitkeep markers in assets/ are allowed and 
   writeFileSync(customExport, Buffer.alloc(2049, 0x24));
   assert.throws(() => fixture.verifyInputs(), /副本包含未选中的额外文件/);
   assert.throws(() => fixture.acceptDesktopChanges(), /副本包含未选中的额外文件/);
+});
+
+async function startMockCommunityLibrary(t, audioBytes) {
+  const sha = (buf) => createHash('sha256').update(buf).digest('hex');
+  const waveBytes = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082', 'hex');
+  const audioSha = sha(audioBytes);
+  const waveSha = sha(waveBytes);
+  const rev = 'a'.repeat(64);
+  const lang5 = (en, zh) => ({ en, 'zh-CN': zh, ja: en, ko: en, es: en });
+  const makeEntry = (id, en, zh, about, tags, durationMs, extra = {}) => {
+    const [kind, slug] = id.split('/');
+    const base = `community-${kind}-${slug}`;
+    return {
+      id,
+      version: 1,
+      revision: rev,
+      by: 'openfilm',
+      license: 'CC0-1.0',
+      name: lang5(en, zh),
+      about,
+      tags,
+      durationMs,
+      ...extra,
+      files: {
+        [`${base}.m4a`]: { sha256: audioSha, bytes: audioBytes.length },
+        [`waves/${base}.png`]: { sha256: waveSha, bytes: waveBytes.length },
+      },
+    };
+  };
+  const shardJson = {
+    version: 2,
+    pack: 'openfilm/core-audio',
+    items: [
+      makeEntry('sound/whoosh', 'Fast Whoosh', '快速转场呼啸', 'crisp fast transition whoosh', ['whoosh', 'transition'], 700),
+      makeEntry('sound/airy-outward-whoosh-7c1e4b', 'Airy Outward Whoosh', '轻盈外扩呼啸', 'smooth airy whoosh movement', ['whoosh', 'air'], 1200),
+      makeEntry('sound/cinematic-impact-boom-87a019', 'Cinematic Impact Boom', '电影感重击轰鸣', 'deep cinematic impact boom hit', ['cinematic', 'impact', 'boom'], 2480),
+      makeEntry('sound/cinematic-low-impact-hit-d87f8c', 'Cinematic Low Impact Hit', '电影感低频撞击', 'heavy cinematic low impact hit boom', ['cinematic', 'impact', 'hit'], 1600),
+      makeEntry('sound/boom-trailer', 'Trailer Boom Impact', '预告片超重低音落版', 'epic trailer cinematic boom impact', ['cinematic', 'impact', 'boom', 'trailer'], 5200),
+      makeEntry('sound/sub-bass-drop-db8204', 'Sub Bass Drop Impact', '低频沉压下潜', 'cinematic sub bass impact boom drop', ['cinematic', 'impact', 'bass'], 840),
+      makeEntry('sound/camera-shutter', 'Camera Shutter', '清脆相机快门', 'camera shutter click', ['camera', 'shutter'], 355),
+      makeEntry('music/city-run', 'City Run Beat', '动感现代城市节奏配乐', 'modern energetic city electronic music bed', ['city', 'electronic', 'modern'], 34700, { bpm: 118, energy: 4, loop: true }),
+    ],
+  };
+  const shardBytes = Buffer.from(JSON.stringify(shardJson), 'utf8');
+  const shardSha = sha(shardBytes);
+  const catalogBytes = Buffer.from(JSON.stringify({
+    version: 2,
+    starter: ['openfilm/core-audio'],
+    packs: [{
+      id: 'openfilm/core-audio',
+      by: 'openfilm',
+      name: lang5('Core Audio', '内置音频包'),
+      about: 'OpenFilm CC0 sound effects and music',
+      license: 'CC0-1.0',
+      version: 1,
+      revision: rev,
+      shard: { sha256: shardSha, bytes: shardBytes.length },
+    }],
+  }), 'utf8');
+  const blobs = new Map([
+    [audioSha, audioBytes],
+    [waveSha, waveBytes],
+  ]);
+
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const send = (buf, type) => res.writeHead(200, { 'content-type': type, 'content-length': buf.length }).end(buf);
+    if (pathname === '/community/v2/catalog.json') return send(catalogBytes, 'application/json');
+    if (pathname === `/community/v2/shards/${shardSha}.json`) return send(shardBytes, 'application/json');
+    const blobMatch = /^\/community\/v1\/blobs\/([a-f0-9]{64})$/.exec(pathname);
+    if (blobMatch && blobs.has(blobMatch[1])) return send(blobs.get(blobMatch[1]), 'application/octet-stream');
+    res.writeHead(404).end();
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const cacheDir = mkdtempSync(join(tempRoot, 'mock-openfilm-lib-cache-'));
+  const prevEnv = {
+    OPENFILM_LIBRARY_CACHE: process.env.OPENFILM_LIBRARY_CACHE,
+    OPENFILM_LIBRARY_URL: process.env.OPENFILM_LIBRARY_URL,
+    OPENFILM_COMMUNITY_LIBRARY_URL: process.env.OPENFILM_COMMUNITY_LIBRARY_URL,
+    OPENFILM_COMMUNITY_LIBRARY_V2_URL: process.env.OPENFILM_COMMUNITY_LIBRARY_V2_URL,
+  };
+  process.env.OPENFILM_LIBRARY_CACHE = cacheDir;
+  process.env.OPENFILM_LIBRARY_URL = origin;
+  process.env.OPENFILM_COMMUNITY_LIBRARY_URL = `${origin}/community/v1`;
+  process.env.OPENFILM_COMMUNITY_LIBRARY_V2_URL = `${origin}/community/v2`;
+  t.after(async () => {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await new Promise((r) => server.close(r));
+    rmSync(assertInsideWorkbench({ data: tempRoot }, cacheDir), { recursive: true, force: true });
+  });
+}
+
+test('OpenFilm native CC0 SFX & Music library (op: sfx & op: library) searches catalog, imports verified audio into copy assets/, preserves projectBinding, and rolls back on undoLast', { timeout: 45000 }, async (t) => {
+  const mock = await startMockDesktopStudio(t);
+  const { copy, copyId } = makeIsolatedCopy(t, '内置音效与配乐工程');
+  await startMockCommunityLibrary(t, readFileSync(join(copy.folder, 'assets', 'music.mp3')));
+
+  const { fixture, readProject } = await prepareAutoApplyProject(copyId, {
+    findDesktop: mock.findDesktop,
+  });
+  const initialBinding = projectBinding(copyId, fixture.projectId, false);
+  const applier = createAutoApplier({
+    fixture,
+    readProject,
+    findDesktop: mock.findDesktop,
+  });
+  t.after(() => applier.close());
+
+  const sum = await callProjectTool(readProject, 'get_project_summary');
+  assert.equal(sum.capabilities.audioLibrary.supported, true);
+  assert.ok(sum.capabilities.audioLibrary.sfxPresets.some((p) => p.cid === 'sound/whoosh'));
+
+  // 1) Pure op: 'library' search query in validate_plan returns matched item + alternatives without mutating disk
+  const searchOnlyPlan = JSON.stringify({
+    openfilm_plan: 1,
+    project: sum.project,
+    rev: sum.rev,
+    summary: '搜索电影感重击音效候选',
+    ops: [{ op: 'library', id: 'q_boom', kind: 'sfx', query: 'cinematic impact boom', sec: 2 }],
+  });
+  const searchRes = await callProjectTool(readProject, 'validate_plan', { plan: searchOnlyPlan });
+  assert.equal(searchRes.ok, true);
+  assert.equal(searchRes.searchOnly, true);
+  assert.equal(searchRes.libraryMatches.length, 1);
+  assert.match(searchRes.libraryMatches[0].cid, /^sound\//);
+  assert.ok(searchRes.libraryMatches[0].candidates.length >= 3);
+  assert.equal((await applier.submit(searchOnlyPlan)).ok, false, 'search-only plan must not be submitted as an edit');
+
+  // 2) Unknown cid returns helpful sanitized error with closest OpenFilm library suggestions
+  const badCidPlan = JSON.stringify({
+    openfilm_plan: 1,
+    project: sum.project,
+    rev: sum.rev,
+    summary: '不存在的音效ID',
+    ops: [{ op: 'sfx', id: 'bad1', cid: 'sound/nonexistent-whoosh-xyz', at: 0, newTrack: 1 }],
+  });
+  const badRes = await callProjectTool(readProject, 'validate_plan', { plan: badCidPlan });
+  assert.equal(badRes.ok, false);
+  assert.match(badRes.errors[0], /未找到内置音频.*相近可用项.*sound\/whoosh/);
+
+  // 3) Real one-step `op: 'sfx'` (by cid AND by keyword query) validates, imports into assets/, and preserves OAuth projectBinding
+  const sfxPlan = JSON.stringify({
+    openfilm_plan: 1,
+    project: sum.project,
+    rev: sum.rev,
+    summary: '添加快速转场呼啸与电影感重击音效',
+    ops: [
+      { op: 'sfx', id: 'sfx_whoosh', cid: 'sound/whoosh', at: 0.2, volume: 0.65, newTrack: 1 },
+      { op: 'sfx', id: 'sfx_hit', query: 'cinematic impact boom', at: 1.0, duration: 1.2, volume: 0.8, track: 1 },
+    ],
+  });
+  const valRes = await callProjectTool(readProject, 'validate_plan', { plan: sfxPlan });
+  assert.equal(valRes.ok, true, JSON.stringify(valRes.errors));
+  assert.equal(valRes.libraryMatches.length, 2);
+
+  const subRes = await applier.submit(sfxPlan);
+  assert.equal(subRes.status, 'applied_to_copy');
+  assert.equal(subRes.desktopPushed, true);
+  assert.equal(existsSync(join(copy.folder, 'assets', 'community-sound-whoosh.m4a')), true);
+  fixture.verifyInputs();
+  assert.equal(projectBinding(copyId, fixture.projectId, false), initialBinding, 'importing library SFX must preserve OAuth grant binding');
+
+  const tl = await callProjectTool(readProject, 'get_timeline');
+  const sfxTrack = tl.tracks.find((tr) => tr.clips.some((c) => c.id === 'sfx_whoosh'));
+  assert.ok(sfxTrack, 'timeline must contain the newly added SFX track');
+  assert.deepEqual(sfxTrack.clips.map((c) => c.id), ['sfx_whoosh', 'sfx_hit']);
+
+  // 4) undoLast removes the newly imported community audio files from assets/ (preserving user's original assets/music.mp3)
+  const undoRes = await applier.undoLast();
+  assert.equal(undoRes.ok, true);
+  assert.equal(existsSync(join(copy.folder, 'assets', 'community-sound-whoosh.m4a')), false, 'undoLast must remove newly imported library audio');
+  assert.equal(existsSync(join(copy.folder, 'assets', 'music.mp3')), true, 'undoLast must preserve user original assets');
+  fixture.verifyInputs();
 });

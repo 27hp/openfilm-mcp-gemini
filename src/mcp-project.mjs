@@ -13,6 +13,11 @@ import {
   BUILTIN_TEXT_SRC, BUILTIN_WHITE_SRC, CODE_FILE_MAX_BYTES,
   capabilitiesOf, isEditableCodePath,
 } from '../plugin/web-ai-bridge/core/capabilities.mjs';
+import {
+  getOpenfilmAudioAdapter,
+  preprocessLibraryOps,
+  warmOpenfilmAudioLibrary,
+} from './library-audio.mjs';
 
 const CODE_SUMMARY_TOTAL_BUDGET = 64 * 1024;
 
@@ -205,10 +210,18 @@ export async function bindProject(folder, paths = dataPaths()) {
       .filter((file) => safeRelative(file.path, true) && existsSync(join(project, file.path)) && lstatSync(join(project, file.path)).isFile())
       .map(({ path, kind, durationMs, endless, w, h, fps }) => ({ path, kind, durationMs, endless, w, h, fps }));
     await addDurations(files, preflight);
+    if (preflight) await warmOpenfilmAudioLibrary();
+    const audioAdapter = await getOpenfilmAudioAdapter();
     const hasTextAsset = existsSync(join(project, BUILTIN_TEXT_SRC));
     const hasWhiteTransition = existsSync(join(project, BUILTIN_WHITE_SRC));
     const codeFiles = collectProjectCodeFiles(project, listing);
-    const input = { projectId: id, name: basename(project), rev: film.rev, film: film.value, files, codeFiles, fps: settings.fps, hasTextAsset, hasWhiteTransition };
+    const input = {
+      projectId: id, name: basename(project), rev: film.rev, film: film.value,
+      files, codeFiles, fps: settings.fps, hasTextAsset, hasWhiteTransition,
+      hasAudioLibrary: Boolean(audioAdapter?.supported),
+      audioCatalogCounts: audioAdapter?.counts ?? null,
+      audioAdapter,
+    };
     return { input, applyOps: operations.applyOps };
   };
 }
@@ -334,7 +347,7 @@ export function publicPlanError(message, detail = null) {
 /** Shared, read-only compiler path for validation and the local review queue. */
 export function previewPlan({ input, applyOps }, text) {
   const binding = { project: input.projectId, rev: input.rev };
-  const reject = (errors) => ({ result: { ...binding, ok: false, errors } });
+  const reject = (errors, extra = {}) => ({ result: { ...binding, ok: false, ...extra, errors } });
   let parsed;
   try {
     parsed = readPlan(text).plan;
@@ -346,22 +359,56 @@ export function previewPlan({ input, applyOps }, text) {
   if (parsed.project !== binding.project || parsed.rev !== binding.rev) {
     return reject(['project 或 rev 与绑定工程当前版本不一致，请重新读取。']);
   }
+  const libPrep = preprocessLibraryOps(parsed.ops, input.files, input.audioAdapter);
+  if (!libPrep.ok) {
+    return reject(libPrep.errors);
+  }
+  const matchExtra = libPrep.libraryMatches.length ? { libraryMatches: libPrep.libraryMatches } : {};
   // Keep only protocol data used by the compiler. The reviewer displays the compiled impact.
   const plan = { openfilm_plan: 1, ...binding,
     ...(typeof parsed.summary === 'string' ? { summary: parsed.summary.slice(0, 200) } : {}), ops: parsed.ops };
-  const compiled = compilePlan(plan, {
+  if (libPrep.searchOnly) {
+    const curSnap = snapshotOf(input);
+    return {
+      plan,
+      compiled: {
+        ok: true,
+        batches: [],
+        pageWrites: [],
+        libraryImports: [],
+        libraryMatches: libPrep.libraryMatches,
+        searchOnly: true,
+        warnings: [],
+        warningCodes: [],
+        stats: { duration: curSnap.duration, inserted: [], removed: [], changed: [] },
+      },
+      result: {
+        ...binding,
+        ok: true,
+        searchOnly: true,
+        ...matchExtra,
+        note: '已从 OpenFilm 内置音效/配乐库匹配候选（见 libraryMatches）。请结合候选 cid 与 dur 补充 sfx 或 insert 时间线操作后重新预检并调用 submit_plan。',
+      },
+    };
+  }
+  const effectivePlan = { ...plan, ops: libPrep.rewrittenOps };
+  const effectiveFiles = libPrep.virtualFiles.length ? [...input.files, ...libPrep.virtualFiles] : input.files;
+  const compiled = compilePlan(effectivePlan, {
     projectId: binding.project,
     rev: binding.rev,
     film: input.film,
-    assets: assetsOf(input.files),
+    assets: assetsOf(effectiveFiles),
     applyOps,
     hasTextAsset: input.hasTextAsset,
     hasWhiteTransition: input.hasWhiteTransition,
   });
   if (!compiled.ok) {
     const details = compiled.errorDetails ?? [];
-    return reject([...new Set(compiled.errors.map((msg, idx) => publicPlanError(msg, details[idx] ?? null)))]);
+    return reject([...new Set(compiled.errors.map((msg, idx) => publicPlanError(msg, details[idx] ?? null)))], matchExtra);
   }
+  compiled.effectivePlan = effectivePlan;
+  compiled.libraryImports = libPrep.libraryImports;
+  compiled.libraryMatches = libPrep.libraryMatches;
   const { inserted, removed, changed, pagesWritten, pagesDeleted, ...counts } = compiled.stats;
   const stats = {
     ...counts,
@@ -378,6 +425,7 @@ export function previewPlan({ input, applyOps }, text) {
       ...binding,
       ok: true,
       stats,
+      ...matchExtra,
       warningCount: compiled.warnings.length,
       ...(compiled.warningCodes?.length ? { warningCodes: compiled.warningCodes } : {}),
     },
@@ -395,10 +443,13 @@ export async function callProjectTool(readProject, tool, args = {}) {
       openfilmVersion: readOpenfilmVersion(),
       hasTextAsset: input.hasTextAsset ?? true,
       hasWhiteTransition: input.hasWhiteTransition ?? true,
+      hasAudioLibrary: Boolean(input.hasAudioLibrary),
+      audioCatalogCounts: input.audioCatalogCounts ?? null,
     });
     const instructions = '每轮先读 get_timeline。按用户最新要求设计剪辑，保留未要求更改的部分。用户改口时以新要求为准。示例不限定成片时长、素材数量、画幅或轨数。仅在实际收到预览图时描述画面。'
       + '由你生成并预检方案，无需用户编写操作。validate_plan 的 plan 参数是 JSON 字符串，包含 openfilm_plan:1、本次 project、rev、创意说明 summary 和操作数组 ops。'
-      + '请先查阅 capabilities 了解全部可用操作、字段（含 fit、fade、volumeKeys、reverse、box、size、style）、转场类型、文字动画预设以及 codePages 代码动效页面能力。'
+      + '请先查阅 capabilities 了解全部可用操作、字段（含 fit、fade、volumeKeys、reverse、box、size、style）、转场类型、文字动画预设、audioLibrary 内置免费音效与配乐库（5792 种 CC0 音效 + 1239 首 CC0 配乐）以及 codePages 代码动效页面能力。'
+      + '【内置音效与配乐库（audioLibrary）】本机已开放 OpenFilm 内置免费音效与配乐目录（约 5792 种 CC0 音效 + 1239 首 CC0 配乐）。你可以直接使用 capabilities.audioLibrary.sfxPresets / musicPresets 中的现成 cid，也可以在 validate_plan 中单独提交 op 为 library（kind 填 sfx 或 music，query 填中英文关键词）来搜索查看候选列表（libraryMatches 会返回最优项及最多 8 个备选 cid 与精确 dur，不会修改时间线）；放置音效可直接用 op 为 sfx 一步到位（传 cid 如 sound/whoosh 或 query 如 cinematic impact boom，指定 at、volume、newTrack/track），背景配乐可先用 library 声明别名再用 insert 挂载，submit_plan 会自动导入工程副本。'
       + '【重要：支持任意编写 HTML/Web/DOM/SVG/Canvas 2D/WebGL 代码动效】当用户需要自定义 MG 动效、DOM 标题、光学转场、粒子/流光/色散或叠加滤镜时，请在同一 plan 的 ops 中先用 op 为 page（传入 path 如 scenes/xxx.html 与完整 html 代码字符串；配套模块可写 shared/*.js、shared/*.css、shared/*.svg）写入代码页面，再用 op 为 insert（src 填 scenes/xxx.html，time 填 [0, 时长]，style 可填 mix-blend-mode: screen，newTrack: 0）叠到上层轨道。'
       + 'HTML 页面须离线自包含（禁止外部 http/https CDN），透明叠层设 html,body{margin:0;height:100%;overflow:hidden;background:transparent}，并在脚本中暴露 window.film = { duration?, ready?, width?, height?, frame(t) { /* 画面仅由 t 秒决定 */ } }。已有自定义代码文件会随 codeFiles 返回，可直接修改覆盖或设 delete:true 删除。'
       + '下方 opExamples 仅演示单项写法，请按实际要求选镜和定时。用 assets 的 id（或刚用 page 写入的 path）作为 src，新片段 id 唯一，以英文字母开头，只用英文字母、数字、短横线和下划线。'
@@ -412,6 +463,7 @@ export async function callProjectTool(readProject, tool, args = {}) {
       {op:'insert',clip:{id:'a1',src:'<有声视频id>',time:[0,4],sound:true,fade:[0.2,0.3]},at:0,newTrack:1},
       {op:'transition',from:'v1',to:'v2',type:'cut-zoom-through',duration:0.4},
       ...(capabilities.text.supported ? [{op:'text',id:'title1',text:'开场标题',at:0,duration:2.5,position:'center',font:'SmileySans',color:'#ffffff',in:'pop',out:'fade-out'}] : []),
+      ...(capabilities.audioLibrary.supported ? [{op:'sfx',id:'sfx1',cid:'sound/whoosh',at:2,volume:0.65,newTrack:2}] : []),
       {op:'page',path:'scenes/flare-title.html',duration:2.5,html:"<!doctype html><html><head><meta charset='utf-8'><style>html,body{margin:0;height:100%;overflow:hidden;background:transparent;display:grid;place-items:center}</style></head><body><canvas id='c'></canvas><script>const c=document.getElementById('c'),g=c.getContext('2d');window.film={duration:2.5,frame(t){c.width=innerWidth;c.height=innerHeight;g.clearRect(0,0,c.width,c.height);/* draw deterministic MG for t */}};</script></body></html>"},
       {op:'insert',clip:{id:'mg1',src:'scenes/flare-title.html',time:[0,2.5],style:'mix-blend-mode: screen'},at:0,newTrack:0},
       {op:'stage',...stage},

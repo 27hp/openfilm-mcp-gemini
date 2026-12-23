@@ -1,11 +1,11 @@
-# OpenFilm AI 剪辑工作台 v0.2.0（网页版 Gemini × OpenFilm 0.5.7 / 0.5.8）
+# OpenFilm AI 剪辑工作台 v0.2.2（网页版 Gemini × OpenFilm 0.5.7 / 0.5.8）
 
 让 **网页版 Gemini** 通过「**原生附件看画面/听节奏 + `@OpenFilmCut` MCP 自动控时间线与编写 HTML/Canvas 代码动效**」双通道，在安全隔离的独立工程副本上完成剪辑，并**免网页审核自动直推本机 OpenFilm 桌面版**实时预览与多轮迭代。
 
 - **零 API Key 开销**：直接使用网页版 Gemini 会员对话与自定义 MCP 连接器（`@OpenFilmCut`）。
 - **原工程 100% 只读保护**：自动在 `data\sessions\review-******\` 建立独立副本，带 `rev` 版本锁与原子回滚，绝不篡改原工程。
 - **可调关键帧拼图与 5 种音频抽取**：内置一键抽帧面板（支持自由调节 1～36 最少/最多帧数、抽帧间隔，附带时间轴橙色鼓点波形图或导出 `.mp3` 音乐/口播原声）。
-- **完整 2.0 剪辑与动效协议**：支持镜头剪切/变速/音量包络、`fit: "cover"`、OpenFilm 原生转场（`cut-*` / `dip-*` / `move-*` / `dissolve`）、内置中文字幕/标题动画（`op: "text"`）以及任意离线 HTML / CSS / SVG / Canvas 2D / WebGL 代码动效页面（`op: "page"`，`window.film` 协议）。
+- **完整 2.0 剪辑、内置音效配乐与代码动效协议**：支持镜头剪切/变速/音量包络、`fit: "cover"`、OpenFilm 原生转场（`cut-*` / `dip-*` / `move-*` / `dissolve`）、内置中文字幕/标题动画（`op: "text"`）、**OpenFilm 内置 5,792 种 CC0 免费音效 + 1,239 首 CC0 配乐搜索与导入**（`op: "sfx"` / `op: "library"`，中英文检索直达桌面版素材库）以及任意离线 HTML / CSS / SVG / Canvas 2D / WebGL 代码动效页面（`op: "page"`，`window.film` 协议）。
 - **自带可视化流程图与实操教程**：工作台网页内置 5 步实时联动操作流程图、SVG 双通道架构图、`submit plan` 授权提示与一键复制实战提示词。
 
 ---
@@ -224,10 +224,11 @@ node --test --test-concurrency=1 tests/editor-review.test.mjs tests/gemini-revie
 | `启动工作台.cmd` / `停止工作台.cmd` / `在桌面版打开工程.cmd` | 常规剪贴板模式 Windows 双击入口 |
 | `src\city-cut.mjs` / `src\project-assistant.mjs` | 工程路径解析、孤儿副本接管、工作台流程与连接控制器 |
 | `src\auto-apply.mjs` / `src\project-copy.mjs` | 副本完整性校验、原子落盘与直推 OpenFilm 桌面版独占管理 |
+| `src\library-audio.mjs` | 桥接 OpenFilm 内置 5,792 种 CC0 音效与 1,239 首 CC0 配乐中英文检索及自动导入 |
 | `src\keyframes.mjs` | 可调 1～36 最少/最多帧关键帧拼图与 5 种音频波形/MP3 提取器 |
 | `src\config.mjs` / `src\launcher.mjs` / `src\studio.mjs` | 数据目录、隔离环境变量、运行时定位、路径保护与 Studio 生命周期 |
 | `plugin\web-ai-bridge\` | `openfilm_plan` 核心协议编译器（原生转场、内置标题、`op: "page"` 代码动效） |
 | `tests\` | 单元、协议、启动器、关键帧、自动直推与端到端回归测试 |
-| `scripts\package.mjs` | 生成无中文乱码的交付 ZIP（`npm run package` → `../dist/openfilm-ai-workbench-0.2.0.zip`） |
+| `scripts\package.mjs` | 生成无中文乱码的交付 ZIP（`npm run package` → `../dist/openfilm-ai-workbench-0.2.2.zip`） |
 | `docs\` | 2.0 协议事实索引、路线图、测试报告与提示词模板 |
 | `HANDOFF.md` | 开发与验收里程碑记录 |
