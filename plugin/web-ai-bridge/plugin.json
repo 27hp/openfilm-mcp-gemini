@@ -1,0 +1,30 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "web-ai-bridge",
+  "version": "0.1.0",
+  "description": "Cut with a web AI chat (Gemini and the like) through the clipboard: copy the project for it, then apply the edit plan it writes back, checked and written as OpenFilm's own timeline edits.",
+  "author": { "name": "web-ai-bridge contributors" },
+  "license": "MIT",
+  "keywords": ["gemini", "clipboard", "ai", "edit", "timeline"],
+  "extensions": {
+    "dev.openfilm": {
+      "title": { "en": "Web AI Bridge", "zh-CN": "网页 AI 剪辑桥" },
+      "summary": {
+        "en": "Copy the project for a web AI chat, apply its edit plan and continue in OpenFilm Desktop.",
+        "zh-CN": "复制工程给网页版 AI，应用剪辑方案，再交给 OpenFilm 桌面版继续编辑。"
+      },
+      "details": {
+        "en": "When to use it: you cut with a web AI chat you already pay for (Gemini, ChatGPT…) instead of an agent with an API key.\nHow: \"Copy project for AI\" puts the project's media and timeline on the clipboard; paste it in the chat with your request; copy the code block the AI answers; \"Apply AI plan\" checks it and makes the edits.\nWhat it changes: only the timeline (film.html), with OpenFilm's own edit operations; never a locked track; nothing the AI writes is run as code. Each apply can be undone from its result window, and every change is in the Version history.",
+        "zh-CN": "什么时候用：想用已有会员的网页版 AI（Gemini、ChatGPT 等）来剪辑，而不是另配 API 的智能体。\n怎么用：点「复制工程给 AI」，把工程的素材和时间线复制到剪贴板；在网页 AI 里粘贴并写下要求；复制 AI 给出的代码块；回到这里点「应用 AI 剪辑方案」，校验后自动剪辑。\n它改什么：只改时间线（film.html），用 OpenFilm 自己的剪辑操作；不碰锁定轨道；AI 写的内容绝不会被当作代码执行。每次应用都可以在结果窗口一键撤销，所有改动也都在版本历史里。"
+      },
+      "icon": "workflow",
+      "category": "edit",
+      "difficulty": 1,
+      "ease": 4,
+      "cost": "free",
+      "requires": ["film"],
+      "extends": ["cut"],
+      "web": true
+    }
+  }
+}

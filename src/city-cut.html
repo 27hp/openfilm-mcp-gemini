@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="local-key" content="__KEY__"><title>选择工程 · OpenFilmCut</title>
+<link rel="stylesheet" href="/app.css"><script defer src="/app.js"></script>
+</head>
+<body>
+<header><div class="wrap nav"><div class="brand"><span class="logo">▶</span> OpenFilmCut <span class="slash">/</span> Gemini 剪辑</div><span class="pill">本机工程</span></div></header>
+<main class="wrap">
+  <div class="intro"><div><h1>选择 OpenFilm 工程</h1>
+  <p>先在 OpenFilm 中把素材复制到工程，保存后选择整个工程文件夹。剪辑会保存在独立副本里。</p></div></div>
+  <p id="error" role="alert" hidden></p>
+  <section id="recent" hidden class="card monitor">
+    <div class="heading"><h2 id="lastName"></h2><button id="continue">继续上次剪辑</button></div>
+    <p id="lastScope"></p>
+  </section>
+  <section class="card monitor">
+    <div class="heading"><h2 id="name">尚未选择工程</h2><button id="choose" disabled>浏览文件夹…</button></div>
+    <div id="options">
+      <div class="line">
+        <input id="folderInput" placeholder="直接粘贴或输入工程文件夹地址（例如 D:\OpenFilm\Projects\我的工程）" autocomplete="off" aria-label="工程文件夹路径">
+        <button id="applyPath" disabled>确认路径</button>
+      </div>
+      <p>可直接粘贴路径（支持带引号路径或 film.html 路径），也可点击右上角「浏览文件夹…」在带地址栏的窗口中选择。</p>
+      <div class="modes actions"><label><input id="previews" type="checkbox">允许 Gemini 读取视频抽帧预览（实验）</label></div>
+      <p>开启后，授权的工程摘要可携带前 6 个视频各 3 张缩略图，取自约 10%、50%、90% 处。原视频与音频文件留在本机。</p>
+      <div class="actions"><button id="toggle" disabled>准备副本并打开助手</button></div>
+    </div>
+    <div id="session" hidden>
+      <p>本次副本保存在 <b id="folder"></b></p>
+      <p>工作台仅负责项目选择、连接与切换。Gemini 提交的剪辑与动效方案会自动写入独立副本并直推 OpenFilm 桌面版，预览与编辑统一在 OpenFilm 桌面版进行。</p>
+      <div class="actions"><a id="resume">返回连接工作台 ↗</a><button id="switch">切换项目</button><button id="finish">结束当前副本</button></div>
+    </div>
+    <p id="message" role="status"></p>
+  </section>
+  <section class="card flow-card picker-guide" id="pickerTutorial">
+    <div class="flow-head">
+      <h2>全流程操作图 <span class="flow-sub">原工程隔离保护 · 双通道看图听音 + 自动直推桌面版</span></h2>
+    </div>
+    <div class="flow-track">
+      <div class="flow-node active"><div class="flow-top"><span class="flow-idx">1</span><span>选工程建副本</span></div><div class="flow-desc">粘贴路径或浏览选择 OpenFilm 工程，自动建立独立安全副本（绝不改动原工程）。</div></div>
+      <div class="flow-node"><div class="flow-top"><span class="flow-idx">2</span><span>连接 OpenFilmCut</span></div><div class="flow-desc">首次登记连接器并核对授权；勾选记住授权后，30 天内点「继续上次剪辑」秒连。</div></div>
+      <div class="flow-node"><div class="flow-top"><span class="flow-idx">3</span><span>抽关键帧与音频</span></div><div class="flow-desc">一键生成带秒数与波形的拼图/音频（可调最少/最多帧），Ctrl+A 拖入 Gemini 聊天框。</div></div>
+      <div class="flow-node"><div class="flow-top"><span class="flow-idx">4</span><span>发指令并点允许</span></div><div class="flow-desc">在 Gemini 输入 @OpenFilmCut 提需求；弹出 submit plan 确认时点「始终允许」。</div></div>
+      <div class="flow-node"><div class="flow-top"><span class="flow-idx">5</span><span>直推桌面版精修</span></div><div class="flow-desc">方案通过预检后自动写入副本并刷新 OpenFilm 桌面版，同对话可多轮连续修改。</div></div>
+    </div>
+    <div class="tutorial-body">
+      <div class="tut-grid">
+        <div class="tut-box">
+          <h3><span class="tut-tag">准备要求</span> 选工程前确认两件事</h3>
+          <ul class="tut-list">
+            <li>工程需已在 OpenFilm 桌面版保存（目录内含 <code>film.html</code> 或 <code>.openfilm/id</code>），且外链素材已收集进工程 <code>assets/</code> 目录。</li>
+            <li>支持直接粘贴带引号路径、<code>film.html</code> 文件路径，或已有副本路径；有上次授权记录时直接点上方 <b>「继续上次剪辑」</b> 最快。</li>
+          </ul>
+        </div>
+        <div class="tut-box">
+          <h3><span class="tut-tag">分工原理</span> 为什么采用双通道工作流？</h3>
+          <ul class="tut-list">
+            <li><b>画面与声音走 Gemini 原生附件</b>：避免网页 MCP 网关过滤图片，让 Gemini 真正看清构图、时间戳与音乐波形鼓点。</li>
+            <li><b>剪辑与代码动效走 @OpenFilmCut</b>：自动完成时间线装配、内置转场/字幕、HTML/Canvas 代码动效编写、本机预检与直推桌面版。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+</body>
+</html>

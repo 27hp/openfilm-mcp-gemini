@@ -1,0 +1,136 @@
+// @ts-check
+/**
+ * Where everything lives and how the workbench's own OpenFilm environment is built.
+ *
+ * The workbench keeps ALL of its state in one data folder (default: <workbench>/data, override with
+ * OPENFILM_WORKBENCH_DATA): its own OpenFilm home (settings, prefs, run.json), project library, Skills, Saved,
+ * exports and trash. Only an explicit desktop handoff reads the daily run registration and asks that app to open
+ * the selected folder. The workbench never installs its plugin into the desktop app.
+ */
+import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const WORKBENCH_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+export const DEFAULT_OPENFILM_DIR = 'C:/Program Files/OpenFilm/resources/app.asar.unpacked/node_modules/openfilm';
+/** The installed OpenFilm package the workbench was built and tested against (overridable for tests / other installs). */
+export const OPENFILM_DIR = resolve(process.env.OPENFILM_DIR || DEFAULT_OPENFILM_DIR);
+export const SUPPORTED_OPENFILM_VERSIONS = Object.freeze(['0.5.7', '0.5.8']);
+/** Fixed first choice, so the editor's localStorage (the undo record) stays on one origin. */
+export const DEFAULT_PORT = 4797;
+export const PLUGIN_NAME = 'web-ai-bridge';
+export const PLUGIN_UID = 'local/web-ai-bridge';
+
+/** `C:/Program Files/OpenFilm/resources` for the default install. */
+export function resourcesDir(openfilmDir = OPENFILM_DIR) {
+  return resolve(openfilmDir, '..', '..', '..');
+}
+
+export function readOpenfilmVersion(openfilmDir = OPENFILM_DIR) {
+  try {
+    const pkg = JSON.parse(readFileSync(join(openfilmDir, 'package.json'), 'utf8'));
+    return typeof pkg.version === 'string' ? pkg.version : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Every folder the workbench owns. All of them are under `data` (one folder to back up, move or delete). */
+export function dataPaths(dataDir = process.env.OPENFILM_WORKBENCH_DATA || join(WORKBENCH_ROOT, 'data')) {
+  const data = resolve(dataDir);
+  return {
+    data,
+    home: join(data, 'home'),
+    library: join(data, 'Projects'),
+    skills: join(data, 'Skills'),
+    saved: join(data, 'Saved'),
+    exports: join(data, 'exports'),
+    trash: join(data, 'trash'),
+    logs: join(data, 'logs'),
+  };
+}
+
+/** Whether `child` is `parent` or inside it (both absolute). Used before any write/delete the launcher does. */
+export function isInside(parent, child) {
+  const p = resolve(parent);
+  const c = resolve(child);
+  const rel = relative(p, c);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+export function assertInsideWorkbench(paths, target, what = '路径') {
+  if (!isInside(paths.data, target)) {
+    throw new Error(`${what}不在工作台数据目录内，已拒绝操作：${target}`);
+  }
+  const absolute = resolve(target);
+  for (let path = absolute; ; path = dirname(path)) {
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error(`${what}经过符号链接或目录联接，已拒绝操作：${target}`);
+    }
+    if (dirname(path) === path) break;
+  }
+  return absolute;
+}
+
+/** Runtime pieces shipped inside the installed OpenFilm (`resources/runtime`). */
+export function runtimes(openfilmDir = OPENFILM_DIR) {
+  const resources = resourcesDir(openfilmDir);
+  const runtime = join(resources, 'runtime');
+  const exe = process.platform === 'win32' ? '.exe' : '';
+  const node = join(runtime, 'node', `node${exe}`);
+  const ffmpegDir = join(runtime, 'ffmpeg');
+  const ffmpeg = join(ffmpegDir, `ffmpeg${exe}`);
+  const ffprobe = join(ffmpegDir, `ffprobe${exe}`);
+  const playwright = join(runtime, 'ms-playwright');
+  return {
+    resources,
+    runtime,
+    node: existsSync(node) ? node : null,
+    ffmpegDir: existsSync(ffmpeg) && existsSync(ffprobe) ? ffmpegDir : null,
+    playwrightDir: existsSync(playwright) && statSync(playwright).isDirectory() ? playwright : null,
+  };
+}
+
+/**
+ * The environment for the workbench's Studio and the `openfilm` CLI run against it.
+ * Starts from the user's environment with every OPENFILM_* variable removed, then sets the workbench's own paths:
+ * nothing of a daily OpenFilm (or another workbench data folder) can leak in through inherited variables.
+ */
+export function buildEnv({ data, port, openfilmDir = OPENFILM_DIR, base = process.env } = {}) {
+  if (!data) throw new Error('buildEnv needs the workbench data paths');
+  /** @type {Record<string, string | undefined>} */
+  const env = {};
+  for (const [k, v] of Object.entries(base)) {
+    if (v === undefined) continue;
+    if (/^(OPENFILM_|WEB_AI_WORKBENCH_ROOT$)/i.test(k)) continue;
+    env[k] = v;
+  }
+  const p = typeof data === 'string' ? dataPaths(data) : data;
+  env.WEB_AI_WORKBENCH_ROOT = WORKBENCH_ROOT;
+  env.OPENFILM_HOME = p.home;
+  env.OPENFILM_SHARED_HOME = p.home;
+  env.OPENFILM_LIBRARY = p.library;
+  env.OPENFILM_SKILLS = p.skills;
+  env.OPENFILM_SAVED = p.saved;
+  env.OPENFILM_EXPORTS = p.exports;
+  env.OPENFILM_TRASH_DIR = p.trash;
+  env.OPENFILM_STUDIO_PORT = String(port ?? DEFAULT_PORT);
+  env.OPENFILM_NO_BROWSER = '1';
+  env.OPENFILM_NO_STATS = '1';
+  env.OPENFILM_NO_UPDATE_CHECK = '1';
+
+  const rt = runtimes(openfilmDir);
+  const pathParts = [];
+  if (rt.ffmpegDir) pathParts.push(rt.ffmpegDir);
+  if (rt.node) pathParts.push(dirname(rt.node));
+  if (env.PATH) pathParts.push(env.PATH);
+  if (pathParts.length) env.PATH = pathParts.join(delimiter);
+  if (rt.node) env.OPENFILM_NODE = rt.node;
+  if (rt.playwrightDir) env.PLAYWRIGHT_BROWSERS_PATH = rt.playwrightDir;
+  return env;
+}
+
+/** The plugin source shipped inside the workbench folder. */
+export const PLUGIN_SOURCE = join(WORKBENCH_ROOT, 'plugin', PLUGIN_NAME);
+
+export { sep };

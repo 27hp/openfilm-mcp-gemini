@@ -1,0 +1,494 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { renameSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync, openSync, readSync, closeSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve, relative, sep } from 'node:path';
+import { assertInsideWorkbench, dataPaths, isInside, OPENFILM_DIR, WORKBENCH_ROOT } from './config.mjs';
+import { desktopStudio } from './desktop-target.mjs';
+import { inspectStudio, openInStudio } from './studio.mjs';
+import { isEditableCodePath } from '../plugin/web-ai-bridge/core/capabilities.mjs';
+
+export const sessionRoot = join(WORKBENCH_ROOT,'data','sessions');
+const sessions = new WeakSet();
+export const isProjectSession = session => sessions.has(session);
+export function digest(path) {
+  const fd=openSync(path,'r'), hash=createHash('sha256'), buffer=Buffer.allocUnsafe(1024*1024);
+  try {
+    let n;
+    while ((n=readSync(fd,buffer,0,buffer.length,null))) hash.update(buffer.subarray(0,n));
+    return hash.digest('hex');
+  } finally { closeSync(fd); }
+}
+const patterns = {
+  assets: /\.(?:mp4|mov|webm|m4v|mkv|avi|m4a|mp3|wav|ogg|flac|aac|webp|png|jpe?g|vtt)$/i,
+  scenes: /\.(?:html?|js|mjs|css|svg|json)$/i,
+  mg: /\.(?:html?|js|mjs|css|svg|json)$/i,
+  titles: /\.(?:html?|js|mjs|css|svg|json)$/i,
+  shared: /\.(?:js|mjs|css|svg|json|png|webp|jpe?g|woff2?|ttf|otf)$/i,
+  transitions: /\.html$/i,
+  saved: /\.(?:html|js|css|json|txt|svg|png|webp|jpe?g|woff2?|ttf|otf)$/i,
+};
+const DESKTOP_EDITABLE = new Set(['film.html', 'captions.vtt', '.openfilm/settings.json', '.openfilm/subtitles.json']);
+const isMutableCopyFile = (rel) => DESKTOP_EDITABLE.has(rel) || isEditableCodePath(rel);
+// OpenFilm Studio's `makeFolder` writes an empty `.gitkeep` inside user-created folders under `assets/`.
+function isEmptyAssetsGitkeep(folder, rel) {
+  if (!/^assets\/(?:[^/]+\/)*\.gitkeep$/.test(rel)) return false;
+  const st = lstatSync(join(folder, rel), { bigint: true, throwIfNoEntry: false });
+  return Boolean(st && !st.isSymbolicLink() && st.isFile() && st.size === 0n && st.nlink === 1n);
+}
+const WHITE_PAGE = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>White</title>
+<style>html, body { margin: 0; height: 100%; background: #fff; }</style>
+</head>
+<body>
+<script>
+/* a still white picture, under a dip to white (OpenFilm Studio's Transitions) */
+window.film = { frame() {} };
+</script>
+</body>
+</html>
+`;
+
+// Explicit local import of a self-contained scene project. No original Studio
+// identity, history, chat, credentials, caches or reference folders are copied.
+export function prepareProjectCopy(source) {
+  if (!isAbsolute(source)) throw Error('请选择工程文件夹。');
+  source = resolve(source);
+  if (isInside(source,sessionRoot) || isInside(sessionRoot,source)) throw Error('请选择独立原工程。');
+  const from = rel => assertInsideWorkbench({data:source},join(source,rel));
+  if (existsSync(from('.openfilm/media-links.json'))) throw Error('请先将外链素材收集到工程中。');
+  const hasFilm = existsSync(from('film.html'));
+  if (!hasFilm && !existsSync(from('.openfilm/id'))) throw Error('请选择已保存的 OpenFilm 工程文件夹。');
+  const list = hasFilm ? ['film.html'] : [];
+  for (const rel of ['captions.vtt','.openfilm/subtitles.json','.openfilm/settings.json'])
+    if (existsSync(from(rel))) list.push(rel);
+  function collect(dir, allow, nested) {
+    for (const ent of readdirSync(from(dir), {withFileTypes:true})) {
+      const rel = dir + '/' + ent.name;
+      if (ent.isSymbolicLink()) throw Error('工程含链接或隐藏素材，请先整理。');
+      if (ent.name === '.gitkeep' && dir.startsWith('assets') && ent.isFile() && isEmptyAssetsGitkeep(source, rel)) continue;
+      if (ent.name.startsWith('.')) throw Error('工程含链接或隐藏素材，请先整理。');
+      if (nested && ent.isDirectory()) collect(rel, allow, true);
+      else if (ent.isFile() && allow.test(ent.name)) list.push(rel);
+      else throw Error('素材或场景目录包含不支持的文件。');
+    }
+  }
+  for (const [dir, allow] of Object.entries(patterns)) {
+    if (existsSync(from(dir))) collect(dir, allow, dir !== 'transitions');
+  }
+  if (!hasFilm && !list.some(rel => rel.startsWith('assets/'))) throw Error('请先在工程中导入本地素材。');
+  const files = list.map(rel=>{
+    const path = from(rel), stat = lstatSync(path);
+    if (!stat.isFile() || stat.nlink !== 1) throw Error('工程内不能使用链接。');
+    return {rel,hash:digest(path)};
+  });
+  assertInsideWorkbench({data:WORKBENCH_ROOT},sessionRoot);
+  mkdirSync(sessionRoot,{recursive:true});
+  const paths = dataPaths(mkdtempSync(join(sessionRoot,'review-')));
+  const name = basename(source);
+  const folder = join(paths.library,name);
+  try {
+    for (const {rel,hash} of files) {
+      const path = assertInsideWorkbench(paths,join(folder,rel));
+      mkdirSync(dirname(path),{recursive:true});
+      copyFileSync(from(rel),path,constants.COPYFILE_EXCL);
+      if (digest(path)!==hash) throw Error('复制中原工程发生变化。');
+    }
+    if (files.some(({rel,hash}) => digest(from(rel)) !== hash)) throw Error('复制中原工程发生变化。');
+    if (!hasFilm) {
+      const main = join(folder,'film.html');
+      writeFileSync(main,'<!doctype html><html><head><meta name="viewport" content="width=1920, height=1080"></head><body></body></html>',{flag:'wx'});
+      files.push({rel:'film.html',hash:digest(main)});
+    }
+    const known = new Set(files.map(f => f.rel));
+    const builtinTextRoot = join(OPENFILM_DIR, 'library', 'text', 'text', 'files');
+    if (existsSync(builtinTextRoot)) {
+      const seedBuiltinText = (srcDir, relPrefix) => {
+        for (const ent of readdirSync(srcDir, { withFileTypes: true })) {
+          if (ent.isSymbolicLink() || ent.name.startsWith('.')) throw Error('内置文字组件含不支持的文件。');
+          const srcPath = assertInsideWorkbench({ data: builtinTextRoot }, join(srcDir, ent.name));
+          const targetRel = relPrefix + '/' + ent.name;
+          if (ent.isDirectory()) {
+            seedBuiltinText(srcPath, targetRel);
+          } else if (ent.isFile()) {
+            if (known.has(targetRel)) continue;
+            const destPath = assertInsideWorkbench(paths, join(folder, targetRel));
+            mkdirSync(dirname(destPath), { recursive: true });
+            copyFileSync(srcPath, destPath, constants.COPYFILE_EXCL);
+            files.push({ rel: targetRel, hash: digest(destPath) });
+            known.add(targetRel);
+          }
+        }
+      };
+      seedBuiltinText(builtinTextRoot, 'saved/openfilm/text-text');
+    }
+    if (!known.has('transitions/white.html')) {
+      const whitePath = assertInsideWorkbench(paths, join(folder, 'transitions', 'white.html'));
+      mkdirSync(dirname(whitePath), { recursive: true });
+      writeFileSync(whitePath, WHITE_PAGE, { flag: 'wx' });
+      files.push({ rel: 'transitions/white.html', hash: digest(whitePath) });
+      known.add('transitions/white.html');
+    }
+    writeFileSync(join(paths.data,'inputs.json'),JSON.stringify({name,files,baseline:files}),{flag:'wx'});
+    return {paths,folder};
+  } catch (error) {
+    rmSync(assertInsideWorkbench({data:sessionRoot},paths.data),{recursive:true,force:true});
+    throw error;
+  }
+}
+
+export function projectCopyInfo(id) {
+  if (!/^review-[a-zA-Z0-9_-]{6}$/.test(id)) throw Error('无效的本机副本。');
+  const paths = dataPaths(assertInsideWorkbench({data:sessionRoot},join(sessionRoot,id)));
+  const manifest=assertInsideWorkbench(paths,join(paths.data,'inputs.json'));
+  const raw = JSON.parse(readFileSync(manifest,'utf8'));
+  const {name,files} = raw;
+  const baseline = Array.isArray(raw.baseline) ? raw.baseline : files;
+  if (!name || basename(name)!==name || name==='.' || name==='..') throw Error('无效的工程名。');
+  const folder = assertInsideWorkbench(paths,join(paths.library,name));
+  return {paths,folder,name,files,baseline,manifest};
+}
+
+export async function bindProjectSession(id, options = {}) {
+  const {
+    desktop = false,
+    acceptDesktop = false,
+    launchDesktop = true,
+    fallbackToIsolated = false,
+    findDesktop = desktopStudio,
+    openStudio = openInStudio,
+  } = options;
+  const {paths,folder,name,files,baseline,manifest}=projectCopyInfo(id);
+  const pinnedBaseline = baseline.map((f) => ({ rel: f.rel, hash: f.hash }));
+  const scoped = {data:folder};
+  const inputs=new Set(files.map(f=>f.rel));
+  // Hash at binding time, then invalidate on replacement or any metadata change.
+  // Re-reading every video twice per tool call can exceed the gateway deadline.
+  const verified = new Map();
+  function verifyInputs() {
+    for (const {rel,hash} of files) {
+      const file=assertInsideWorkbench(scoped,join(folder,rel));
+      const stat = lstatSync(file,{bigint:true});
+      if (!stat.isFile() || stat.nlink !== 1n) throw Error('副本文件类型发生变化。');
+      const stamp = [stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':');
+      if (verified.get(rel) !== stamp) {
+        if (digest(file) !== hash) throw Error('副本内容发生变化，请重新核对。');
+        verified.set(rel,stamp);
+      }
+    }
+    for (const item of readdirSync(folder,{recursive:true,withFileTypes:true})) {
+      const rel=relative(folder,join(item.parentPath,item.name)).split(sep).join('/');
+      if (item.isSymbolicLink()) throw Error('副本包含未选中的额外文件。');
+      if (item.isFile() && !rel.startsWith('.openfilm/') && !inputs.has(rel) && !isEmptyAssetsGitkeep(folder, rel))
+        throw Error('副本包含未选中的额外文件。');
+    }
+  }
+  function planMissingBuiltins() {
+    const known = new Set(files.map((f) => f.rel));
+    const missing = [];
+    const builtinTextRoot = join(OPENFILM_DIR, 'library', 'text', 'text', 'files');
+    if (existsSync(builtinTextRoot)) {
+      const walk = (srcDir, relPrefix) => {
+        for (const ent of readdirSync(srcDir, { withFileTypes: true })) {
+          if (ent.isSymbolicLink() || ent.name.startsWith('.')) continue;
+          const srcPath = assertInsideWorkbench({ data: builtinTextRoot }, join(srcDir, ent.name));
+          const targetRel = relPrefix + '/' + ent.name;
+          if (ent.isDirectory()) {
+            walk(srcPath, targetRel);
+          } else if (ent.isFile() && !known.has(targetRel)) {
+            missing.push({ rel: targetRel, srcPath });
+            known.add(targetRel);
+          }
+        }
+      };
+      walk(builtinTextRoot, 'saved/openfilm/text-text');
+    }
+    if (!known.has('transitions/white.html')) {
+      missing.push({ rel: 'transitions/white.html', content: WHITE_PAGE });
+      known.add('transitions/white.html');
+    }
+    return missing;
+  }
+  function acceptDesktopChanges() {
+    const diskEditable = new Set(DESKTOP_EDITABLE);
+    for (const f of files) {
+      if (isEditableCodePath(f.rel)) diskEditable.add(f.rel);
+    }
+    for (const item of readdirSync(folder, { recursive: true, withFileTypes: true })) {
+      const rel = relative(folder, join(item.parentPath, item.name)).split(sep).join('/');
+      if (item.isSymbolicLink()) throw Error('副本包含未选中的额外文件。');
+      if (item.isFile() && !rel.startsWith('.openfilm/') && !isEmptyAssetsGitkeep(folder, rel)) {
+        if (isEditableCodePath(rel)) {
+          diskEditable.add(rel);
+        } else if (!inputs.has(rel) && !DESKTOP_EDITABLE.has(rel)) {
+          throw Error('副本包含未选中的额外文件。');
+        }
+      }
+    }
+    for (const { rel, hash } of files) {
+      if (isMutableCopyFile(rel)) continue;
+      const file = assertInsideWorkbench(scoped, join(folder, rel));
+      const stat = lstatSync(file, { bigint: true });
+      if (!stat.isFile() || stat.nlink !== 1n) throw Error('副本文件类型发生变化。');
+      const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+      if (verified.get(rel) !== stamp) {
+        if (digest(file) !== hash) throw Error('副本内容发生变化，请重新核对。');
+        verified.set(rel, stamp);
+      }
+    }
+    let dirty = false;
+    const editableHashes = new Map();
+    const invalidated = [];
+    for (const rel of diskEditable) {
+      const full = assertInsideWorkbench(scoped, join(folder, rel));
+      const existing = files.find((f) => f.rel === rel);
+      const stat = lstatSync(full, { bigint: true, throwIfNoEntry: false });
+      if (!stat) {
+        if (rel === 'film.html') throw Error('副本文件类型发生变化。');
+        if (existing) {
+          dirty = true;
+          invalidated.push(rel);
+        }
+        continue;
+      }
+      if (!stat.isFile() || stat.nlink !== 1n) throw Error('副本文件类型发生变化。');
+      const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+      const hash = existing && verified.get(rel) === stamp ? existing.hash : digest(full);
+      if (!existing || existing.hash !== hash) {
+        dirty = true;
+        invalidated.push(rel);
+      }
+      editableHashes.set(rel, hash);
+    }
+    const missingBuiltins = planMissingBuiltins();
+    if (!dirty && !missingBuiltins.length) {
+      verifyInputs();
+      return { changed: false };
+    }
+    const previousFiles = files.map((f) => ({ ...f }));
+    const temp = manifest + '.' + randomUUID();
+    const writtenBuiltins = [];
+    try {
+      const newlySeeded = [];
+      for (const item of missingBuiltins) {
+        const destPath = assertInsideWorkbench(scoped, join(folder, item.rel));
+        mkdirSync(dirname(destPath), { recursive: true });
+        if (item.srcPath) {
+          copyFileSync(item.srcPath, destPath, constants.COPYFILE_EXCL);
+        } else {
+          writeFileSync(destPath, item.content, { flag: 'wx' });
+        }
+        writtenBuiltins.push(destPath);
+        newlySeeded.push({ rel: item.rel, hash: digest(destPath) });
+      }
+      const ordered = [];
+      for (const entry of files) {
+        if (!isMutableCopyFile(entry.rel)) {
+          ordered.push({ rel: entry.rel, hash: entry.hash });
+        } else if (editableHashes.has(entry.rel)) {
+          ordered.push({ rel: entry.rel, hash: editableHashes.get(entry.rel) });
+          editableHashes.delete(entry.rel);
+        }
+      }
+      for (const seeded of newlySeeded) ordered.push(seeded);
+      for (const [rel, hash] of editableHashes) ordered.push({ rel, hash });
+      files.length = 0;
+      files.push(...ordered);
+      inputs.clear();
+      for (const f of files) inputs.add(f.rel);
+      for (const rel of invalidated) verified.delete(rel);
+      verifyInputs();
+      writeFileSync(temp, JSON.stringify({ name, files, baseline: pinnedBaseline }), { flag: 'wx' });
+      renameSync(temp, manifest);
+      return { changed: true };
+    } catch (error) {
+      for (const p of writtenBuiltins) rmSync(p, { force: true });
+      files.length = 0;
+      files.push(...previousFiles);
+      inputs.clear();
+      for (const f of files) inputs.add(f.rel);
+      for (const rel of invalidated) verified.delete(rel);
+      rmSync(temp, { force: true });
+      throw error;
+    }
+  }
+
+  function assertSafeCodePathChain(rel) {
+    if (!isEditableCodePath(rel)) throw Error('不支持的代码文件路径。');
+    const parts = rel.split('/');
+    let cur = folder;
+    for (let i = 0; i < parts.length - 1; i++) {
+      cur = assertInsideWorkbench(scoped, join(cur, parts[i]));
+      const st = lstatSync(cur, { throwIfNoEntry: false });
+      if (st && (st.isSymbolicLink() || !st.isDirectory())) throw Error('代码目录包含链接或非法节点。');
+    }
+    return assertInsideWorkbench(scoped, join(folder, rel));
+  }
+
+  function pruneEmptyCodeDirs(rel) {
+    const parts = rel.split('/');
+    for (let depth = parts.length - 1; depth >= 1; depth--) {
+      const dir = assertInsideWorkbench(scoped, join(folder, ...parts.slice(0, depth)));
+      try {
+        if (existsSync(dir) && readdirSync(dir).length === 0) rmSync(dir, { recursive: false });
+        else break;
+      } catch {
+        break;
+      }
+    }
+  }
+
+  function writeOrDeleteCodeFile(rel, bytesOrNull) {
+    const full = assertSafeCodePathChain(rel);
+    if (bytesOrNull === null) {
+      rmSync(full, { force: true });
+      pruneEmptyCodeDirs(rel);
+      return null;
+    }
+    mkdirSync(dirname(full), { recursive: true });
+    // Matches OpenFilm watch.mjs WRITING regex (/\.([0-9a-f-]{8,})\.tmp$/) so Studio fires one settled `files` event
+    const tmp = `${full}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(tmp, bytesOrNull, { flag: 'wx' });
+      renameSync(tmp, full);
+    } catch (err) {
+      rmSync(tmp, { force: true });
+      throw err;
+    }
+    return digest(full);
+  }
+
+  function applyCodeWrites(pageWrites = []) {
+    if (!Array.isArray(pageWrites) || !pageWrites.length) {
+      return { snapshots: [], afterHashes: new Map() };
+    }
+    /** @type {{ path: string, prevBytes: Buffer | null, prevHash: string | null }[]} */
+    const snapshots = [];
+    for (const item of pageWrites) {
+      const full = assertSafeCodePathChain(item.path);
+      const st = lstatSync(full, { bigint: true, throwIfNoEntry: false });
+      if (st) {
+        if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1n) throw Error('副本文件类型发生变化。');
+        const prevBytes = readFileSync(full);
+        snapshots.push({
+          path: item.path,
+          prevBytes,
+          prevHash: createHash('sha256').update(prevBytes).digest('hex'),
+        });
+      } else {
+        snapshots.push({ path: item.path, prevBytes: null, prevHash: null });
+      }
+    }
+    const afterHashes = new Map();
+    const written = [];
+    try {
+      for (let i = 0; i < pageWrites.length; i++) {
+        const { path, content } = pageWrites[i];
+        const bytes = content === null ? null : Buffer.from(content, 'utf8');
+        const newHash = writeOrDeleteCodeFile(path, bytes);
+        afterHashes.set(path, newHash);
+        written.push(snapshots[i]);
+      }
+      acceptDesktopChanges();
+      return { snapshots, afterHashes };
+    } catch (err) {
+      for (let i = written.length - 1; i >= 0; i--) {
+        try { writeOrDeleteCodeFile(written[i].path, written[i].prevBytes); } catch { /* best-effort rollback */ }
+      }
+      try { acceptDesktopChanges(); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  function verifyCodeHashes(snapshots = [], expectedAfterHashes = null) {
+    if (!Array.isArray(snapshots) || !snapshots.length || !(expectedAfterHashes instanceof Map)) return;
+    for (const snap of snapshots) {
+      const full = assertSafeCodePathChain(snap.path);
+      const expected = expectedAfterHashes.get(snap.path) ?? null;
+      const st = lstatSync(full, { bigint: true, throwIfNoEntry: false });
+      const actual = st && st.isFile() && !st.isSymbolicLink() && st.nlink === 1n ? digest(full) : null;
+      if (actual !== expected) {
+        throw Error('应用 AI 方案后代码页面已被手动修改，为避免覆盖你的手改，请在 OpenFilm 桌面版「版本历史」中恢复。');
+      }
+    }
+  }
+
+  function restoreCodeWrites(snapshots = [], expectedAfterHashes = null) {
+    if (!Array.isArray(snapshots) || !snapshots.length) return;
+    verifyCodeHashes(snapshots, expectedAfterHashes);
+    for (let i = snapshots.length - 1; i >= 0; i--) {
+      writeOrDeleteCodeFile(snapshots[i].path, snapshots[i].prevBytes);
+    }
+    acceptDesktopChanges();
+  }
+  let projectId;
+  let editorUrl = null;
+  let desktopMode = false;
+  if (desktop) {
+    acceptDesktopChanges();
+    const desk = await findDesktop({ launch: launchDesktop });
+    if (desk) {
+      const opened = await openStudio(desk, { path: folder, now: false });
+      const project = opened?.project;
+      if (!project || typeof project.id !== 'string' || !/^[\w-]{6,80}$/.test(project.id)
+          || typeof project.path !== 'string' || resolve(project.path) !== resolve(folder)) {
+        throw Error('未能确认桌面版打开的是当前独立副本。');
+      }
+      const idDir = assertInsideWorkbench(scoped, join(folder, '.openfilm'));
+      const idFile = assertInsideWorkbench(scoped, join(idDir, 'id'));
+      if (existsSync(idFile)) {
+        if (readFileSync(idFile, 'utf8').trim() !== project.id) throw Error('副本工程身份不匹配。');
+      } else {
+        mkdirSync(idDir, { recursive: true });
+        writeFileSync(idFile, project.id, { flag: 'wx' });
+      }
+      projectId = project.id;
+      desktopMode = true;
+    } else if (fallbackToIsolated) {
+      const { run, running } = await inspectStudio(paths);
+      if (!running) throw Error('请先启动本次副本的独立工作台。');
+      const { project } = await openStudio(run, { path: folder, now: false });
+      projectId = project.id;
+      editorUrl = run.origin + '/open?key=' + encodeURIComponent(run.key) + '&to=' + encodeURIComponent('/projects/' + project.id);
+    } else {
+      throw Error('未能连接本机 OpenFilm 桌面版。');
+    }
+  } else {
+    if (acceptDesktop) acceptDesktopChanges();
+    else verifyInputs();
+    const { run, running } = await inspectStudio(paths);
+    if (!running) throw Error('请先启动本次副本的独立工作台。');
+    const { project } = await openStudio(run, { path: folder, now: false });
+    projectId = project.id;
+    editorUrl = run.origin + '/open?key=' + encodeURIComponent(run.key) + '&to=' + encodeURIComponent('/projects/' + project.id);
+  }
+  // Only the paired editor's successful, non-rebased write can advance the
+  // timeline. Every other file must still match the original inventory.
+  function acceptTimeline(rev) {
+    const main = files.find(f=>f.rel==='film.html');
+    const hash = digest(assertInsideWorkbench(scoped,join(folder,'film.html')));
+    if (!main || hash.slice(0,16)!==rev) throw Error('应用后的时间线与编辑器回执不符。');
+    const previous=main.hash;
+    const temp=manifest+'.'+randomUUID();
+    try {
+      main.hash=hash;
+      verified.delete(main.rel);
+      verifyInputs();
+      writeFileSync(temp,JSON.stringify({name,files,baseline:pinnedBaseline}),{flag:'wx'});
+      renameSync(temp,manifest);
+    } catch (error) {
+      main.hash=previous;
+      verified.delete(main.rel);
+      rmSync(temp,{force:true});
+      throw error;
+    }
+  }
+  const session=Object.freeze({
+    folder,projectId,paths:Object.freeze(paths),editorUrl,desktopMode,
+    verifyInputs,acceptTimeline,acceptDesktopChanges,applyCodeWrites,verifyCodeHashes,restoreCodeWrites,
+  });
+  sessions.add(session);
+  return session;
+}

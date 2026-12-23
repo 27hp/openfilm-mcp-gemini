@@ -1,0 +1,13 @@
+{
+  "openfilm_plan": 1,
+  "project": "<抄写快照中的 project>",
+  "rev": "<抄写快照中的 rev>",
+  "summary": "推倒重来：清空未锁定轨道后重新排 3 个镜头（锁定轨道保持不动）",
+  "ops": [
+    { "op": "clear" },
+    { "op": "insert", "clip": { "src": "assets/shot09.mp4", "id": "a1", "time": [0, 2] }, "at": 0 },
+    { "op": "insert", "clip": { "src": "assets/shot08.mp4", "id": "a2", "time": [1, 3] }, "at": 2, "track": 0 },
+    { "op": "insert", "clip": { "src": "assets/shot07.mp4", "id": "a3", "time": [0, 2], "reverse": true }, "at": 4, "track": 0 },
+    { "op": "insert", "clip": { "src": "assets/shot07.mp4", "id": "a3voice", "time": [0, 2], "sound": true, "volume": 0.8 }, "at": 4 }
+  ]
+}

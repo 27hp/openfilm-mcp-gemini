@@ -1,0 +1,14 @@
+{
+  "openfilm_plan": 1,
+  "project": "<抄写快照中的 project>",
+  "rev": "<抄写快照中的 rev>",
+  "summary": "首次剪辑：4 个镜头卡点 + 标题 + 背景音乐（淡出）",
+  "ops": [
+    { "op": "insert", "clip": { "src": "assets/shot01.mp4", "id": "shot1", "time": [0.5, 2.0] }, "at": 0 },
+    { "op": "insert", "clip": { "src": "assets/shot02.mp4", "id": "shot2", "time": [1.0, 2.5] }, "at": 1.5, "track": 0 },
+    { "op": "insert", "clip": { "src": "assets/shot03.mp4", "id": "shot3", "time": [0.0, 1.5], "speed": 1.5 }, "at": 3.0, "track": 0 },
+    { "op": "insert", "clip": { "src": "assets/shot04.mp4", "id": "shot4", "time": [2.0, 4.0], "fade": [0, 0.5] }, "at": 4.0, "track": 0 },
+    { "op": "insert", "clip": { "src": "assets/title.png", "id": "title", "time": [0, 2.5], "fade": [0.3, 0.3], "box": { "x": 560, "y": 80, "w": 800, "h": 200 } }, "at": 0, "newTrack": 0 },
+    { "op": "insert", "clip": { "src": "assets/music.mp3", "id": "bgm", "time": [0, 6], "volume": 0.6, "fade": [0, 1.5] }, "at": 0 }
+  ]
+}

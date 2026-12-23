@@ -1,0 +1,1041 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, fork } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import {
+  existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
+import { basename, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { assertInsideWorkbench, OPENFILM_DIR, runtimes, WORKBENCH_ROOT } from '../src/config.mjs';
+import { createAutoApplier, prepareAutoApplyProject } from '../src/auto-apply.mjs';
+import { sampleVideos } from '../src/city-draft.mjs';
+import { createDesktopFinder } from '../src/desktop-target.mjs';
+import { startLocalMcp } from '../src/mcp-local.mjs';
+import { createMcpOAuth, projectReviewScope } from '../src/mcp-oauth.mjs';
+import { callProjectTool } from '../src/mcp-project.mjs';
+import { bindProjectSession, digest, prepareProjectCopy, projectCopyInfo } from '../src/project-copy.mjs';
+import { projectBinding } from '../src/project-grant.mjs';
+import { projectController } from '../src/project-assistant.mjs';
+import { startCityCut } from '../src/city-cut.mjs';
+import { serve } from '../src/gemini-assistant.mjs';
+import { homeTag, inspectStudio } from '../src/studio.mjs';
+import { authorizeLoopback } from './loopback-client.mjs';
+import { launchBrowser, makeMedia, runLauncher } from './helpers.mjs';
+
+const tempRoot = join(WORKBENCH_ROOT, 'tests', '.tmp');
+mkdirSync(tempRoot, { recursive: true });
+
+const native = (path) => import(pathToFileURL(join(OPENFILM_DIR, path)).href);
+
+async function startMockDesktopStudio(t, { coldStartZeroPages = 0 } = {}) {
+  const { editProjectFilm, readProjectFilm } = await native('plugins/film/server/film.mjs');
+  const home = mkdtempSync(join(tempRoot, 'mock-desktop-home-'));
+  t.after(() => rmSync(assertInsideWorkbench({ data: tempRoot }, home), { recursive: true, force: true }));
+
+  const studioKey = 'person-key-' + randomBytes(12).toString('hex');
+  const agentKey = 'agent-key-' + randomBytes(12).toString('hex');
+  const projects = new Map();
+  const requests = [];
+  const histories = [];
+  let remainingZeroPages = coldStartZeroPages;
+  let failEditCountdown = -1;
+
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const json = (code, body) => res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+
+    if (req.method === 'GET' && url.pathname === '/api/health') {
+      return json(200, { product: 'openfilm-studio', version: '0.5.8', app: true, home: homeTag(home) });
+    }
+
+    const usedKey = req.headers['x-studio-key'];
+    requests.push({ method: req.method, path: url.pathname, key: usedKey });
+    if (usedKey !== agentKey && usedKey !== studioKey) {
+      return json(403, { error: 'unauthorized' });
+    }
+
+    let body = {};
+    if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const raw = Buffer.concat(chunks).toString('utf8');
+      body = raw ? JSON.parse(raw) : {};
+    }
+
+    if (req.method === 'POST' && (url.pathname === '/api/open' || url.pathname === '/api/projects')) {
+      const folder = resolve(body.path);
+      let entry = [...projects.values()].find((p) => p.path === folder);
+      if (!entry) {
+        const idFile = join(folder, '.openfilm', 'id');
+        const id = existsSync(idFile) ? readFileSync(idFile, 'utf8').trim() : 'deskproj-' + randomBytes(6).toString('hex');
+        mkdirSync(join(folder, '.openfilm'), { recursive: true });
+        if (!existsSync(idFile)) writeFileSync(idFile, id, { flag: 'wx' });
+        entry = { id, path: folder, name: basename(folder) };
+        projects.set(id, entry);
+      }
+      let pages = 1;
+      if (body.now && remainingZeroPages > 0) {
+        remainingZeroPages -= 1;
+        pages = 0;
+      }
+      requests.at(-1).body = body;
+      return json(200, { project: entry, pages, url: `http://127.0.0.1/open?to=/projects/${entry.id}` });
+    }
+
+    const projectMatch = /^\/api\/projects\/([^/]+)$/.exec(url.pathname);
+    if (projectMatch && req.method === 'GET') {
+      const id = decodeURIComponent(projectMatch[1]);
+      const entry = projects.get(id);
+      if (!entry) return json(404, { error: 'no such project' });
+      const film = await readProjectFilm(entry.path);
+      return json(200, { project: entry, rev: film.rev });
+    }
+
+    const historyMatch = /^\/api\/projects\/([^/]+)\/history\/save$/.exec(url.pathname);
+    if (historyMatch && req.method === 'POST') {
+      const id = decodeURIComponent(historyMatch[1]);
+      const entry = projects.get(id);
+      if (!entry) return json(404, { error: 'no such project' });
+      const message = String(body.message ?? body.label ?? '');
+      histories.push({ projectId: id, message, key: usedKey });
+      return json(200, { commit: randomBytes(20).toString('hex') });
+    }
+
+    const editMatch = /^\/api\/plugins\/film\/projects\/([^/]+)\/edit$/.exec(url.pathname);
+    if (editMatch && req.method === 'POST') {
+      const id = decodeURIComponent(editMatch[1]);
+      const entry = projects.get(id);
+      if (!entry) return json(404, { error: 'no such project' });
+      requests.at(-1).body = body;
+      if (failEditCountdown === 0) {
+        failEditCountdown = -1;
+        return json(422, { error: 'simulated batch write failure' });
+      }
+      if (failEditCountdown > 0) failEditCountdown -= 1;
+      try {
+        const edited = await editProjectFilm(entry.path, body.base ?? null, body.ops ?? [], { undo: body.undo === true });
+        return json(200, { rev: edited.rev, value: edited.value, rebased: edited.rebased });
+      } catch (err) {
+        return json(409, { error: err.message });
+      }
+    }
+
+    return json(404, { error: 'not found' });
+  });
+
+  await new Promise((ok, fail) => { server.once('error', fail); server.listen(0, '127.0.0.1', ok); });
+  t.after(() => { server.close(); server.closeAllConnections(); });
+
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const runRecord = { pid: process.pid, origin, key: studioKey, agentKey };
+  writeFileSync(join(home, 'run.json'), JSON.stringify(runRecord));
+
+  const findDesktop = createDesktopFinder({
+    getHome: () => home,
+    start: () => assert.fail('must never launch real OpenFilm.exe in isolated tests'),
+  });
+
+  return {
+    home,
+    origin,
+    studioKey,
+    agentKey,
+    findDesktop,
+    requests,
+    histories,
+    failOnEditCall(indexFromNow) { failEditCountdown = indexFromNow; },
+    setColdStartZeroPages(n) { remainingZeroPages = n; },
+  };
+}
+
+function makeIsolatedCopy(t, name = '桌面直连测试工程', { beforeCleanup } = {}) {
+  const ws = mkdtempSync(join(tempRoot, 'auto-apply-src-'));
+  const source = join(ws, name);
+  makeMedia(source);
+  const initialHtml = '<!doctype html><html><head><meta name="viewport" content="width=1920, height=1080"></head><body><section><video id="base-shot" src="assets/clip-a.mp4#t=0,2"></video></section></body></html>';
+  writeFileSync(join(source, 'film.html'), initialHtml);
+  const copy = prepareProjectCopy(source);
+  const copyId = basename(copy.paths.data);
+  t.after(async () => {
+    await beforeCleanup?.(copy);
+    rmSync(assertInsideWorkbench({ data: tempRoot }, ws), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+    rmSync(copy.paths.data, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  });
+  return { source, initialHtml, copy, copyId };
+}
+
+test('desktop-exclusive direct push: builtin seeding, agentKey auth, cold-start wake retry, history, dedup, stale reject, multi-batch rollback, hybrid edits, and undoLast', async (t) => {
+  const mock = await startMockDesktopStudio(t, { coldStartZeroPages: 2 });
+  const { source, initialHtml, copy, copyId } = makeIsolatedCopy(t);
+
+  // Verify builtin text component and transitions/white.html are pre-seeded in inputs.json
+  const info = projectCopyInfo(copyId);
+  const seededRels = new Set(info.files.map((f) => f.rel));
+  assert.ok(seededRels.has('saved/openfilm/text-text/text.html'), 'builtin text.html must be seeded');
+  assert.ok(seededRels.has('saved/openfilm/text-text/fonts/SmileySans.woff2'), 'builtin SmileySans must be seeded');
+  assert.ok(seededRels.has('saved/openfilm/text-text/fonts/ZCOOLKuaiLe.ttf'), 'builtin ZCOOLKuaiLe must be seeded');
+  assert.ok(seededRels.has('transitions/white.html'), 'transitions/white.html must be seeded');
+  assert.match(readFileSync(join(copy.folder, 'transitions', 'white.html'), 'utf8'), /window\.film = \{ frame\(\) \{\} \};/);
+
+  const { fixture, readProject } = await prepareAutoApplyProject(copyId, {
+    findDesktop: mock.findDesktop,
+  });
+  assert.equal(fixture.desktopMode, true);
+  assert.equal(fixture.editorUrl, null);
+
+  const stages = [];
+  const appliedEvents = [];
+  const applier = createAutoApplier({
+    fixture,
+    readProject,
+    findDesktop: mock.findDesktop,
+    wait: async () => {}, // fast deterministic retry without wall-clock sleep
+    onChange: (stage) => stages.push(stage),
+    onApplied: (event) => appliedEvents.push(event),
+  });
+  t.after(() => applier.close());
+
+  const summary1 = await callProjectTool(readProject, 'get_project_summary');
+  const clipB = summary1.assets.find((a) => a.path === 'assets/clip-b.mp4');
+  assert.ok(clipB);
+
+  const plan1 = JSON.stringify({
+    openfilm_plan: 1,
+    project: summary1.project,
+    rev: summary1.rev,
+    summary: '第一轮追加镜头 B',
+    ops: [
+      { op: 'insert', track: 0, at: 2, clip: { id: 'shot-b1', src: clipB.id, time: [0, 2.5] } },
+    ],
+  });
+  const check1 = await callProjectTool(readProject, 'validate_plan', { plan: plan1 });
+  assert.equal(check1.ok, true, JSON.stringify(check1.errors));
+
+  const res1 = await applier.submit(plan1);
+  await applier.flush();
+
+  assert.equal(res1.ok, true);
+  assert.equal(res1.status, 'applied_to_copy');
+  assert.equal(res1.desktopPushed, true);
+  assert.equal(res1.desktopVisible, true);
+  assert.equal(res1.appliedCount, 1);
+  assert.notEqual(res1.appliedRev, summary1.rev);
+
+  // Source project must never be modified
+  assert.equal(readFileSync(join(source, 'film.html'), 'utf8'), initialHtml);
+
+  // Copy's inputs.json must reflect the new film.html SHA-256
+  const updatedManifest = projectCopyInfo(copyId);
+  const filmEntry = updatedManifest.files.find((f) => f.rel === 'film.html');
+  assert.equal(filmEntry.hash, digest(join(copy.folder, 'film.html')));
+  assert.equal(filmEntry.hash.slice(0, 16), res1.appliedRev);
+
+  // Verify every Desktop API request used agentKey (not person studioKey)
+  assert.ok(mock.requests.length > 0);
+  assert.ok(mock.requests.every((r) => r.key === mock.agentKey), 'all Desktop calls must prefer agentKey');
+
+  // Verify cold-start wake retried POST /api/open (now: true, pages: 1) 3 times (2 zero-page + 1 visible)
+  const wakeCalls = mock.requests.filter((r) => r.path === '/api/open' && r.body?.now === true);
+  assert.equal(wakeCalls.length, 3);
+  assert.ok(wakeCalls.every((r) => r.body.pages === 1 && r.body.fallback === 0));
+
+  // Verify initial version + async AI version were saved in history
+  assert.deepEqual(mock.histories.map((h) => h.message), [
+    '初始版本（原工程副本）',
+    'Gemini: 第一轮追加镜头 B',
+  ]);
+
+  // Idempotent duplicate submission returns already_applied without another /edit write
+  const editsBeforeDup = mock.requests.filter((r) => r.path.endsWith('/edit')).length;
+  const dup = await applier.submit(plan1);
+  assert.equal(dup.ok, true);
+  assert.equal(dup.status, 'already_applied');
+  assert.equal(dup.fingerprint, res1.fingerprint);
+  assert.equal(dup.appliedRev, res1.appliedRev);
+  assert.equal(mock.requests.filter((r) => r.path.endsWith('/edit')).length, editsBeforeDup);
+
+  // Stale rev with different operations must be strictly rejected (never silently rebased)
+  const stalePlan = JSON.stringify({
+    openfilm_plan: 1,
+    project: summary1.project,
+    rev: summary1.rev, // outdated rev!
+    summary: '过期版本写入',
+    ops: [{ op: 'stage', w: 1080, h: 1920 }],
+  });
+  const staleRes = await applier.submit(stalePlan);
+  assert.equal(staleRes.ok, false);
+  assert.match(staleRes.errors[0], /时间线已更新.*get_timeline/);
+  assert.equal(mock.requests.filter((r) => r.path.endsWith('/edit')).length, editsBeforeDup);
+
+  // Multi-batch failure (clear + insert = 2 batches): fail on 2nd batch and verify automatic restoreOps rollback!
+  const beforeRollbackHtml = readFileSync(join(copy.folder, 'film.html'), 'utf8');
+  const tlBeforeRollback = await callProjectTool(readProject, 'get_timeline');
+  const twoBatchPlan = JSON.stringify({
+    openfilm_plan: 1,
+    project: summary1.project,
+    rev: tlBeforeRollback.rev,
+    summary: '多批回滚测试',
+    ops: [
+      { op: 'clear' },
+      { op: 'insert', newTrack: 0, at: 0, clip: { id: 'rebuilt-1', src: clipB.id, time: [0, 2] } },
+    ],
+  });
+  assert.equal((await callProjectTool(readProject, 'validate_plan', { plan: twoBatchPlan })).ok, true);
+  mock.failOnEditCall(1); // batch 0 (clear) succeeds, batch 1 (insert) fails with 422!
+  const failedBatch = await applier.submit(twoBatchPlan);
+  assert.equal(failedBatch.ok, false);
+  assert.match(failedBatch.errors[0], /回滚/);
+  const tlAfterRollback = await callProjectTool(readProject, 'get_timeline');
+  assert.deepEqual(tlAfterRollback.tracks, tlBeforeRollback.tracks, 'timeline must roll back to pre-batch state');
+  assert.equal(readFileSync(join(copy.folder, 'film.html'), 'utf8'), beforeRollbackHtml);
+
+  // Hybrid Multi-Turn: simulate user manually editing film.html and .openfilm/settings.json in OpenFilm Desktop
+  const { editProjectFilm } = await native('plugins/film/server/film.mjs');
+  const manualEdit = await editProjectFilm(copy.folder, tlAfterRollback.rev, [
+    { op: 'props', edits: [{ clip: 'shot-b1', prop: 'volume', value: 0.4 }] },
+  ]);
+  writeFileSync(join(copy.folder, '.openfilm', 'settings.json'), '{"fps":30}\n');
+  writeFileSync(join(copy.folder, 'captions.vtt'), 'WEBVTT\n\n00:00.000 --> 00:01.000\n手动字幕\n');
+
+  const tlAfterManual = await callProjectTool(readProject, 'get_timeline');
+  assert.equal(tlAfterManual.rev, manualEdit.rev);
+  assert.equal(tlAfterManual.tracks[0].clips.find((c) => c.id === 'shot-b1').volume, 0.4);
+
+  // AI Round 2 on top of user's manual Desktop edits
+  const plan2 = JSON.stringify({
+    openfilm_plan: 1,
+    project: summary1.project,
+    rev: tlAfterManual.rev,
+    summary: '第二轮改为竖屏并追加片尾',
+    ops: [
+      { op: 'stage', w: 1080, h: 1920 },
+      { op: 'insert', track: 0, at: 4.5, clip: { id: 'shot-tail', src: clipB.id, time: [1, 3] } },
+    ],
+  });
+  assert.equal((await callProjectTool(readProject, 'validate_plan', { plan: plan2 })).ok, true);
+  const res2 = await applier.submit(plan2);
+  await applier.flush();
+  assert.equal(res2.ok, true);
+  assert.equal(res2.status, 'applied_to_copy');
+  assert.equal(res2.appliedCount, 2);
+  assert.deepEqual(mock.histories.map((h) => h.message), [
+    '初始版本（原工程副本）',
+    'Gemini: 第一轮追加镜头 B',
+    'AI 修改前手动调整',
+    'Gemini: 第二轮改为竖屏并追加片尾',
+  ]);
+
+  // One-click undoLast(): sends restoreOps with undo: true and restores pre-Round-2 timeline
+  assert.equal(applier.canUndo(), true);
+  const undone = await applier.undoLast();
+  assert.equal(undone.ok, true);
+  assert.equal(undone.canUndo, false);
+  assert.equal(applier.canUndo(), false);
+  assert.equal(appliedEvents.at(-1).canUndo, false);
+  const lastEditReq = mock.requests.filter((r) => r.path.endsWith('/edit')).at(-1);
+  assert.equal(lastEditReq.body.undo, true);
+  const tlAfterUndo = await callProjectTool(readProject, 'get_timeline');
+  assert.deepEqual(tlAfterUndo.stage, { w: 1920, h: 1080 });
+  assert.deepEqual(tlAfterUndo.tracks.flatMap((tr) => tr.clips.map((c) => c.id)), ['base-shot', 'shot-b1']);
+
+  // Security boundaries: tampering with assets, extra files, symlinks, or hardlinks is still strictly blocked!
+  const titlePng = join(copy.folder, 'assets', 'title.png');
+  const origPng = readFileSync(titlePng);
+  const tampered = Buffer.from(origPng);
+  tampered[0] ^= 0xff;
+  writeFileSync(titlePng, tampered);
+  assert.throws(() => fixture.acceptDesktopChanges(), /副本内容发生变化/);
+  writeFileSync(titlePng, origPng);
+  fixture.acceptDesktopChanges();
+
+  const rogueFile = join(copy.folder, 'assets', 'rogue.mp4');
+  writeFileSync(rogueFile, 'unlisted');
+  assert.throws(() => fixture.acceptDesktopChanges(), /未选中的额外文件/);
+  rmSync(rogueFile);
+
+  const symTarget = join(tempRoot, 'outside-target-' + randomBytes(4).toString('hex'));
+  mkdirSync(symTarget);
+  t.after(() => rmSync(symTarget, { recursive: true, force: true }));
+  const symLink = join(copy.folder, 'linked-dir');
+  symlinkSync(symTarget, symLink, 'junction');
+  assert.throws(() => fixture.acceptDesktopChanges(), /未选中的额外文件|符号链接|目录联接/);
+  rmSync(symLink, { recursive: true, force: true });
+
+  const hardLinkTarget = join(tempRoot, 'hardlink-' + randomBytes(4).toString('hex') + '.html');
+  linkSync(join(copy.folder, 'film.html'), hardLinkTarget);
+  try {
+    assert.throws(() => fixture.acceptDesktopChanges(), /副本文件类型发生变化/);
+  } finally {
+    rmSync(hardLinkTarget, { force: true });
+  }
+  fixture.acceptDesktopChanges();
+});
+
+test('graceful fallback to isolated workbench Studio when OpenFilm Desktop is unavailable', async (t) => {
+  let applier;
+  const { copy, copyId } = makeIsolatedCopy(t, '桌面降级测试工程', {
+    beforeCleanup: async (c) => {
+      await applier?.close();
+      runLauncher(['stop'], { data: c.paths.data });
+    },
+  });
+  runLauncher(['start', '--no-open'], { data: copy.paths.data });
+
+  const { fixture, readProject } = await prepareAutoApplyProject(copyId, {
+    findDesktop: async () => null,
+  });
+  assert.equal(fixture.desktopMode, false);
+  assert.match(fixture.editorUrl, /^http:\/\/127\.0\.0\.1:\d+\/open\?/);
+
+  applier = createAutoApplier({
+    fixture,
+    readProject,
+    findDesktop: async () => null,
+  });
+
+  const summary = await callProjectTool(readProject, 'get_project_summary');
+  const clipB = summary.assets.find((a) => a.path === 'assets/clip-b.mp4');
+  const plan = JSON.stringify({
+    openfilm_plan: 1,
+    project: summary.project,
+    rev: summary.rev,
+    summary: '无桌面版降级写入副本工作台',
+    ops: [{ op: 'insert', track: 0, at: 2, clip: { id: 'fallback-shot', src: clipB.id, time: [0, 1.5] } }],
+  });
+  assert.equal((await callProjectTool(readProject, 'validate_plan', { plan })).ok, true);
+  const res = await applier.submit(plan);
+  await applier.flush();
+
+  assert.equal(res.ok, true);
+  assert.equal(res.status, 'applied_to_copy');
+  assert.equal(res.desktopPushed, false);
+  assert.equal(res.desktopVisible, false);
+  const tl = await callProjectTool(readProject, 'get_timeline');
+  assert.deepEqual(tl.tracks[0].clips.map((c) => c.id), ['base-shot', 'fallback-shot']);
+});
+
+test('P0.4: mcp-local omits structuredContent when returning preview images, preserves it without images, and sampleVideos produces 6-cell 3x2 contact sheets', async (t) => {
+  const ffmpeg = join(runtimes().ffmpegDir, 'ffmpeg.exe');
+  const ffprobe = join(runtimes().ffmpegDir, 'ffprobe.exe');
+
+  // Create an isolated copy from a source containing both landscape and vertical videos
+  const ws2 = mkdtempSync(join(tempRoot, 'sheet-src-'));
+  const src2 = join(ws2, '双画幅工程');
+  makeMedia(src2);
+  execFileSync(ffmpeg, [
+    '-loglevel', 'error', '-y', '-i', join(src2, 'assets', 'clip-a.mp4'),
+    '-vf', 'transpose=1', '-preset', 'ultrafast', '-c:a', 'copy',
+    join(src2, 'assets', 'vertical.mp4'),
+  ], { windowsHide: true });
+  writeFileSync(join(src2, 'film.html'), '<!doctype html><html><head><meta name="viewport" content="width=1920, height=1080"></head><body></body></html>');
+  const copy2 = prepareProjectCopy(src2);
+  t.after(() => {
+    rmSync(assertInsideWorkbench({ data: tempRoot }, ws2), { recursive: true, force: true });
+    rmSync(copy2.paths.data, { recursive: true, force: true });
+  });
+
+  const mock = await startMockDesktopStudio(t);
+  const { fixture, readProject } = await prepareAutoApplyProject(basename(copy2.paths.data), {
+    findDesktop: mock.findDesktop,
+  });
+  const { input } = await readProject({ preflight: true });
+  const images = await sampleVideos(fixture, input, AbortSignal.timeout(20_000));
+  assert.equal(images.length, 3);
+  for (const img of images) {
+    assert.equal(img.seconds.length, 6, 'each contact sheet must sample 6 timestamps');
+    const raw = Buffer.from(img.data, 'base64');
+    assert.equal(raw.readUInt16BE(), 0xffd8, 'must be a valid JPEG');
+  }
+
+  const summaryData = await callProjectTool(readProject, 'get_project_summary');
+  const byId = new Map(summaryData.assets.map((a) => [a.id, a]));
+  for (const img of images) {
+    const asset = byId.get(img.asset);
+    const dims = execFileSync(ffprobe, [
+      '-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', '-i', 'pipe:0',
+    ], { input: Buffer.from(img.data, 'base64'), windowsHide: true }).toString().trim();
+    if (asset.h > asset.w) {
+      assert.equal(dims, '540,640', 'vertical 3x2 sheet must be 540x640');
+    } else {
+      assert.equal(dims, '960,360', 'landscape 3x2 sheet must be 960x360');
+    }
+  }
+
+  // Test mcp-local with previewImages (OAuth projectReviewScope + autoApply: true) vs without previewImages
+  const token = randomBytes(24).toString('hex');
+  const oauthCfg = {
+    resource: 'https://openfilm.example.test/project/mcp',
+    issuer: 'https://auth.example.test',
+    introspection: 'https://auth.example.test/introspect',
+    clientId: 'openfilm-project',
+    subject: 'local-workbench-operator',
+    introspectionId: 'openfilm-resource',
+    introspectionSecret: randomBytes(24).toString('hex'),
+    scope: projectReviewScope,
+  };
+  const oauth = createMcpOAuth(oauthCfg, async (url, request) => {
+    if (String(url).endsWith('/.well-known/oauth-authorization-server')) {
+      return Response.json({
+        issuer: oauthCfg.issuer,
+        introspection_endpoint: oauthCfg.introspection,
+        authorization_endpoint: oauthCfg.issuer + '/auth',
+        token_endpoint: oauthCfg.issuer + '/token',
+        response_types_supported: ['code'],
+        code_challenge_methods_supported: ['S256'],
+      });
+    }
+    return Response.json(request.body.get('token') === token ? {
+      active: true,
+      iss: oauthCfg.issuer,
+      aud: [oauthCfg.resource],
+      client_id: oauthCfg.clientId,
+      sub: oauthCfg.subject,
+      scope: projectReviewScope,
+      exp: Math.floor(Date.now() / 1000) + 300,
+      token_type: 'Bearer',
+    } : { active: false });
+  });
+
+  const withImages = await startLocalMcp(readProject, {
+    oauth,
+    autoApply: true,
+    previewImages: images,
+    submitReview: async () => ({ ok: true, status: 'applied_to_copy' }),
+  });
+  t.after(() => withImages.server.close());
+
+  const rpc = async (mcpUrl, method, params = {}, bearer = token) => {
+    const res = await fetch(mcpUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'mcp-protocol-version': '2025-11-25',
+        ...(bearer ? { authorization: 'Bearer ' + bearer } : {}),
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    });
+    assert.equal(res.status, 200);
+    return (await res.json()).result;
+  };
+
+  const initRes = await rpc(withImages.url, 'initialize', { protocolVersion: '2025-11-25' });
+  assert.match(initRes.instructions, /applied_to_copy/);
+  const listRes = await rpc(withImages.url, 'tools/list');
+  const submitDef = listRes.tools.find((tool) => tool.name === 'submit_plan');
+  assert.match(submitDef.description, /applied_to_copy/);
+
+  const summaryWithImg = await rpc(withImages.url, 'tools/call', { name: 'get_project_summary', arguments: {} });
+  assert.equal(Object.hasOwn(summaryWithImg, 'structuredContent'), false, 'with images, structuredContent MUST be omitted');
+  assert.equal(summaryWithImg.content.length, 1 + images.length);
+  assert.equal(summaryWithImg.content[0].type, 'text');
+  const parsedSummary = JSON.parse(summaryWithImg.content[0].text);
+  assert.equal(parsedSummary.preview.length, images.length);
+  assert.equal(parsedSummary.preview[0].grid, '3x2');
+  assert.equal(parsedSummary.preview[0].readingOrder, 'row-major');
+  assert.equal(parsedSummary.preview[0].timestamps.length, 6);
+  assert.deepEqual(parsedSummary.preview[0].leftToRightSeconds, parsedSummary.preview[0].timestamps);
+  for (const block of summaryWithImg.content.slice(1)) {
+    assert.equal(block.type, 'image');
+    assert.equal(block.mimeType, 'image/jpeg');
+  }
+
+  // Calls without images still retain structuredContent
+  const timelineRes = await rpc(withImages.url, 'tools/call', { name: 'get_timeline', arguments: {} });
+  assert.equal(Object.hasOwn(timelineRes, 'structuredContent'), true, 'without images, structuredContent must remain');
+  assert.equal(timelineRes.structuredContent.project, fixture.projectId);
+
+  const withoutImages = await startLocalMcp(readProject);
+  t.after(() => withoutImages.server.close());
+  const summaryNoImg = await rpc(withoutImages.url, 'tools/call', { name: 'get_project_summary', arguments: {} }, null);
+  assert.equal(Object.hasOwn(summaryNoImg, 'structuredContent'), true, 'get_project_summary without previewImages keeps structuredContent');
+});
+
+test('end-to-end CLI worker (--auto-apply) enforces single-Studio exclusivity, keeps single connection open across multi-turn edits, and handles openDesktop + undoLast IPC', { timeout: 60000 }, async (t) => {
+  mkdirSync(join(tempRoot, 'ngrok-runtime'), { recursive: true });
+  const root = mkdtempSync(join(tempRoot, 'lifetime-'));
+  const mock = await startMockDesktopStudio(t);
+  const source = join(root, '多轮直连工程');
+  makeMedia(source);
+  writeFileSync(join(source, 'film.html'), '<!doctype html><html><head><meta name="viewport" content="width=1920, height=1080"></head><body><section><video id="clip0" src="assets/clip-a.mp4#t=0,1.5"></video></section></body></html>');
+  const copy = prepareProjectCopy(source);
+  const copyId = basename(copy.paths.data);
+
+  let ctl;
+  let app;
+  t.after(async () => {
+    await app?.close();
+    runLauncher(['stop'], { data: copy.paths.data });
+    rmSync(assertInsideWorkbench({ data: tempRoot }, root), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+    rmSync(copy.paths.data, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  });
+
+  // Start isolated Studio initially (just as city-cut prepare() does)
+  runLauncher(['start', '--no-open'], { data: copy.paths.data });
+  assert.equal((await inspectStudio(copy.paths)).running, true);
+
+  let loopback;
+  let spawnedArgs;
+  ctl = await projectController(copyId, (args) => {
+    spawnedArgs = args;
+    const child = fork(join(WORKBENCH_ROOT, 'tests', 'remember-local-worker.mjs'), args, {
+      env: { ...process.env, LOCALAPPDATA: root, OPENFILM_DESKTOP_HOME: mock.home },
+      silent: true,
+      execArgv: [],
+      windowsHide: true,
+    });
+    child.stdout.resume();
+    child.stderr.resume();
+    child.on('message', (msg) => { if (msg.type === 'loopback') loopback = msg.url; });
+    return child;
+  }, true, { pickerUrl: 'http://127.0.0.1:1', autoApply: true });
+  app = await serve(ctl, 0, true);
+
+  const html = await (await fetch(app.url)).text();
+  const key = html.match(/name="local-key" content="(\w+)"/)[1];
+  const headers = { 'x-local-key': key, 'content-type': 'application/json', origin: app.url };
+  const snapshot = async () => (await fetch(app.url + '/status', { headers })).json();
+  const command = async (action, value, expected = 200) => {
+    const { run } = await snapshot();
+    const res = await fetch(app.url + '/control', { method: 'POST', headers, body: JSON.stringify({ action, value, run }) });
+    assert.equal(res.status, expected);
+    return res.json();
+  };
+  const until = async (pred) => {
+    const deadline = Date.now() + 25_000;
+    while (Date.now() < deadline) {
+      const s = await snapshot();
+      if (pred(s)) return s;
+      if (s.phase === 'interrupted' || s.reason === 'error') assert.fail('worker failed: ' + s.phase);
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    assert.fail('timed out in ' + (await snapshot()).phase);
+  };
+
+  await command('connect', { autoApply: true, continuous: false, previews: false });
+  assert.ok(spawnedArgs.includes('--auto-apply'));
+  await until((s) => s.phase === 'oauth_ready');
+
+  // Isolated Studio must have been stopped before Desktop took ownership of the copy folder!
+  assert.equal((await inspectStudio(copy.paths)).running, false, 'isolated Studio must stop when Desktop takes exclusive ownership');
+
+  const client = await authorizeLoopback({
+    loopback,
+    canonical: 'https://example.test',
+    clientId: 'openfilm-project',
+    endpoint: '/project/mcp',
+    redirect: 'https://oauth-redirect-test.googleusercontent.com/r/project-test',
+    command,
+    snapshot,
+    until,
+  });
+
+  const callTool = async (name, args = {}) => (await client.rpc('tools/call', { name, arguments: args })).structuredContent;
+  const sum = await callTool('get_project_summary');
+  const clipB = sum.assets.find((a) => a.path === 'assets/clip-b.mp4');
+
+  // Round 1
+  const round1 = JSON.stringify({
+    openfilm_plan: 1,
+    project: sum.project,
+    rev: sum.rev,
+    summary: 'IPC 第一轮自动直推',
+    ops: [{ op: 'insert', track: 0, at: 1.5, clip: { id: 'ipc-b1', src: clipB.id, time: [0, 2] } }],
+  });
+  assert.equal((await callTool('validate_plan', { plan: round1 })).ok, true);
+  const r1 = await callTool('submit_plan', { plan: round1 });
+  assert.equal(r1.status, 'applied_to_copy');
+  assert.equal(r1.desktopPushed, true);
+
+  const afterR1 = await until((s) => s.autoApply?.appliedCount === 1);
+  assert.equal(afterR1.phase, 'oauth_ready', 'tunnel must remain open for multi-turn editing');
+  assert.equal(afterR1.autoApply.canUndo, true);
+
+  // Round 2 over the exact same connection without reconnecting
+  const tl1 = await callTool('get_timeline');
+  assert.equal(tl1.rev, r1.appliedRev);
+  const round2 = JSON.stringify({
+    openfilm_plan: 1,
+    project: sum.project,
+    rev: tl1.rev,
+    summary: 'IPC 第二轮改画幅',
+    ops: [{ op: 'stage', w: 1080, h: 1920 }],
+  });
+  assert.equal((await callTool('validate_plan', { plan: round2 })).ok, true);
+  const r2 = await callTool('submit_plan', { plan: round2 });
+  assert.equal(r2.status, 'applied_to_copy');
+  assert.equal(r2.appliedCount, 2);
+  await until((s) => s.autoApply?.appliedCount === 2);
+
+  // IPC openDesktop and undoLast commands
+  const openCountBefore = mock.requests.filter((r) => r.path === '/api/open' && r.body?.now === true).length;
+  await command('openDesktop');
+  const waitDeadline = Date.now() + 5000;
+  while (mock.requests.filter((r) => r.path === '/api/open' && r.body?.now === true).length === openCountBefore && Date.now() < waitDeadline) {
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  assert.ok(mock.requests.filter((r) => r.path === '/api/open' && r.body?.now === true).length > openCountBefore);
+
+  await command('undoLast');
+  await until((s) => s.autoApply?.canUndo === false);
+  const tlAfterUndo = await callTool('get_timeline');
+  assert.deepEqual(tlAfterUndo.stage, { w: 1920, h: 1080 });
+
+  await command('stop');
+  await until((s) => !s.active);
+});
+
+test('auto-apply writes arbitrary HTML/Canvas/SVG pages + shared modules to isolated copy, preserves projectBinding grant, exposes codeFiles, and rolls back on undoLast', { timeout: 60000 }, async (t) => {
+  const { projectBinding } = await import('../src/project-grant.mjs');
+  const { inspectStudio, studioApi } = await import('../src/studio.mjs');
+
+  let applier;
+  const { source, copy, copyId } = makeIsolatedCopy(t, '代码动效工程', {
+    beforeCleanup: async (c) => {
+      await applier?.close();
+      runLauncher(['stop'], { data: c.paths.data });
+    },
+  });
+  const { paths, folder } = copy;
+  const initialHtml = readFileSync(join(source, 'film.html'), 'utf8');
+  runLauncher(['start', '--no-open'], { data: paths.data });
+
+  // Fallback to isolated real OpenFilm 0.5.8 Studio so real `/api/plugins/film/projects/:id/edit`
+  // AND real headless Chromium `/api/projects/:id/media?what=probe` verify the authored HTML page!
+  const { fixture, readProject } = await prepareAutoApplyProject(copyId, {
+    findDesktop: async () => null,
+  });
+  const initialGrantBinding = projectBinding(copyId, fixture.projectId, false);
+
+  applier = createAutoApplier({
+    fixture,
+    readProject,
+    findDesktop: async () => null,
+    pushToDesktop: false,
+  });
+
+  const sum1 = await callProjectTool(readProject, 'get_project_summary');
+  assert.equal(sum1.capabilities.codePages.supported, true);
+  assert.equal(sum1.codeFiles, undefined);
+
+  const helperJs = 'export function goldAlpha(t) { return Math.sin(Math.min(1, t / 2.5) * Math.PI); }\n';
+  const titleHtmlV1 = `<!doctype html>
+<html>
+<head><meta charset="utf-8"><style>html,body{margin:0;height:100%;overflow:hidden;background:transparent}</style></head>
+<body>
+<canvas id="stage"></canvas>
+<script type="module">
+  import { goldAlpha } from '../shared/flare.mjs';
+  const c = document.getElementById('stage'), ctx = c.getContext('2d');
+  window.film = {
+    duration: 2.5,
+    frame(t) {
+      c.width = innerWidth; c.height = innerHeight;
+      ctx.clearRect(0, 0, c.width, c.height);
+      ctx.fillStyle = \`rgba(255, 215, 0, \${goldAlpha(t).toFixed(3)})\`;
+      ctx.font = 'bold 96px sans-serif';
+      ctx.fillText('北京 · 万象繁华', 180, 540);
+    }
+  };
+</script>
+</body>
+</html>`;
+
+  // Turn 1: Write shared module + HTML Canvas MG page and mount onto top track with mix-blend-mode: screen
+  const plan1 = JSON.stringify({
+    openfilm_plan: 1,
+    project: sum1.project,
+    rev: sum1.rev,
+    summary: '编写金色流光 Canvas 标题并叠加到开头',
+    ops: [
+      { op: 'page', path: 'shared/flare.mjs', content: helperJs },
+      { op: 'page', id: 'goldTitlePage', path: 'scenes/beijing-gold.html', duration: 2.5, html: titleHtmlV1 },
+      {
+        op: 'insert',
+        newTrack: 0,
+        at: 0,
+        clip: {
+          id: 'goldTitleClip',
+          src: 'goldTitlePage',
+          time: [0, 2.5],
+          style: 'mix-blend-mode: screen',
+        },
+      },
+    ],
+  });
+  const check1 = await callProjectTool(readProject, 'validate_plan', { plan: plan1 });
+  assert.equal(check1.ok, true, JSON.stringify(check1.errors));
+  const res1 = await applier.submit(plan1);
+  assert.equal(res1.ok, true, JSON.stringify(res1.errors));
+  assert.equal(res1.status, 'applied_to_copy');
+  assert.deepEqual(res1.stats.pagesWritten, ['shared/flare.mjs', 'scenes/beijing-gold.html']);
+
+  // Verify files landed ONLY in the isolated copy, source project stays 100% untouched
+  assert.equal(existsSync(join(folder, 'scenes', 'beijing-gold.html')), true);
+  assert.equal(existsSync(join(folder, 'shared', 'flare.mjs')), true);
+  assert.equal(existsSync(join(source, 'scenes', 'beijing-gold.html')), false);
+  assert.equal(readFileSync(join(source, 'film.html'), 'utf8'), initialHtml);
+
+  // CRITICAL: Persistent OAuth grant binding must remain bit-for-bit identical after adding code pages!
+  assert.equal(projectBinding(copyId, fixture.projectId, false), initialGrantBinding);
+  fixture.verifyInputs();
+
+  // Real OpenFilm 0.5.8 headless Chromium probe (`pageFacts`) confirms the authored module + Canvas page executes cleanly!
+  const isolated = await inspectStudio(paths);
+  const facts = await studioApi(
+    isolated.run,
+    `/api/projects/${encodeURIComponent(fixture.projectId)}/media?what=probe&path=${encodeURIComponent('scenes/beijing-gold.html')}`,
+    { method: 'GET', key: isolated.run.agentKey ?? isolated.run.key },
+  );
+  assert.equal(facts.duration, 2.5);
+  assert.equal(facts.width, 1920);
+  assert.equal(facts.height, 1080);
+
+  // Turn 2: `get_project_summary` and `get_timeline` expose `codeFiles` with full source code for iterative editing
+  const sum2 = await callProjectTool(readProject, 'get_project_summary');
+  assert.equal(sum2.codeFiles?.length, 2);
+  assert.equal(sum2.codeFiles.find((f) => f.path === 'scenes/beijing-gold.html')?.content, titleHtmlV1);
+  const tl2 = await callProjectTool(readProject, 'get_timeline');
+  assert.equal(tl2.codeFiles?.length, 2);
+
+  // Pure code update (tweaking Canvas color without modifying film.html tracks)
+  const titleHtmlV2 = titleHtmlV1.replace('255, 215, 0', '120, 220, 255');
+  const plan2 = JSON.stringify({
+    openfilm_plan: 1,
+    project: sum2.project,
+    rev: sum2.rev,
+    summary: '将流光标题改为冰蓝色',
+    ops: [{ op: 'page', path: 'scenes/beijing-gold.html', html: titleHtmlV2 }],
+  });
+  const res2 = await applier.submit(plan2);
+  assert.equal(res2.ok, true, JSON.stringify(res2.errors));
+  assert.equal(readFileSync(join(folder, 'scenes', 'beijing-gold.html'), 'utf8'), titleHtmlV2);
+  assert.equal(projectBinding(copyId, fixture.projectId, false), initialGrantBinding);
+
+  // Undo Turn 2 restores Turn 1's exact HTML file
+  const undo2 = await applier.undoLast();
+  assert.equal(undo2.ok, true);
+  assert.equal(readFileSync(join(folder, 'scenes', 'beijing-gold.html'), 'utf8'), titleHtmlV1);
+  fixture.verifyInputs();
+});
+
+test('normal city-cut UI hides web review controls, auto-applies validated plans to copy and pushes Desktop, and preserves autoApply on reconnect', { timeout: 70000 }, async (t) => {
+  mkdirSync(join(tempRoot, 'ngrok-runtime'), { recursive: true });
+  const root = mkdtempSync(join(tempRoot, 'lifetime-'));
+  const mock = await startMockDesktopStudio(t);
+  const source = join(root, '正常直推工程');
+  makeMedia(source);
+  const initialHtml = '<!doctype html><html><head><meta name="viewport" content="width=1920, height=1080"></head><body><section><video id="clip0" src="assets/clip-a.mp4#t=0,1.5"></video></section></body></html>';
+  writeFileSync(join(source, 'film.html'), initialHtml);
+
+  let loopback;
+  let spawnedArgs;
+  const picker = await startCityCut(0, {
+    selectFolder: async () => source,
+    autoApply: true,
+    worker(args) {
+      spawnedArgs = args;
+      const child = fork(join(WORKBENCH_ROOT, 'tests', 'remember-local-worker.mjs'), args, {
+        env: { ...process.env, LOCALAPPDATA: root, OPENFILM_DESKTOP_HOME: mock.home },
+        silent: true,
+        execArgv: [],
+        windowsHide: true,
+      });
+      child.stdout.resume();
+      child.stderr.resume();
+      child.on('message', (msg) => { if (msg.type === 'loopback') loopback = msg.url; });
+      return child;
+    },
+  });
+  let context;
+  let copyDataDir;
+  t.after(async () => {
+    await context?.close();
+    await picker.close();
+    rmSync(assertInsideWorkbench({ data: tempRoot }, root), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+    if (copyDataDir) rmSync(copyDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  });
+
+  ({ context } = await launchBrowser(join(root, 'browser')));
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+
+  await page.goto(picker.url);
+  assert.equal(await page.locator('#pickerTutorial').isVisible(), true);
+  assert.match(await page.locator('#pickerTutorial').textContent(), /全流程操作图/);
+  await page.locator('#choose').click();
+  await page.getByText('正常直推工程', { exact: true }).waitFor();
+  await page.locator('#toggle').click();
+  await page.waitForURL((url) => url.origin !== picker.url);
+  const pickerHtml = await (await fetch(picker.url)).text();
+  const pickerKey = pickerHtml.match(/name="local-key" content="(\w+)"/)[1];
+  const { folder: copyFolder } = await (await fetch(picker.url + '/status', { headers: { 'x-local-key': pickerKey } })).json();
+  copyDataDir = resolve(copyFolder, '..', '..');
+
+  // Normal flow UI must not expose web review toggle or web editor review button
+  await page.locator('#reviewState').filter({ hasText: 'OpenFilm 桌面版' }).waitFor();
+  assert.equal(await page.locator('#flowBanner').isVisible(), true);
+  assert.match(await page.locator('#flowStep1').getAttribute('class'), /\bdone\b/);
+  assert.match(await page.locator('#flowStep2').getAttribute('class'), /\bactive\b/);
+  assert.equal(await page.locator('#tutorialPanel').isVisible(), false);
+  await page.locator('#toggleTutorial').click();
+  assert.equal(await page.locator('#tutorialPanel').isVisible(), true);
+  const svgBox = await page.locator('.arch-svg').boundingBox();
+  assert.ok(svgBox && svgBox.width > 500 && svgBox.height > 100, 'SVG architecture flowchart must render with real dimensions');
+  assert.match(await page.locator('#tutorialPromptText').inputValue(), /正常直推工程/);
+  await page.locator('#toggleTutorial').click();
+  assert.equal(await page.locator('#tutorialPanel').isVisible(), false);
+  assert.equal(await page.locator('#autoApplyOption').isVisible(), false);
+  assert.equal(await page.locator('#editor').isVisible(), false);
+  assert.equal(await page.locator('#desktop').isVisible(), false);
+  assert.match(await page.locator('.tools').textContent(), /应用并推送/);
+  assert.doesNotMatch(await page.locator('.tools').textContent(), /提交待审/);
+
+  const assistantUrl = page.url().replace(/\/$/, '');
+  const html = await (await fetch(assistantUrl)).text();
+  const key = html.match(/name="local-key" content="(\w+)"/)[1];
+  const headers = { 'x-local-key': key, 'content-type': 'application/json', origin: assistantUrl };
+  const snapshot = async () => (await fetch(assistantUrl + '/status', { headers })).json();
+  const command = async (action, value, expected = 200) => {
+    const { run } = await snapshot();
+    const res = await fetch(assistantUrl + '/control', { method: 'POST', headers, body: JSON.stringify({ action, value, run }) });
+    assert.equal(res.status, expected);
+    return res.json();
+  };
+  const until = async (pred) => {
+    const deadline = Date.now() + 25_000;
+    while (Date.now() < deadline) {
+      const s = await snapshot();
+      if (pred(s)) return s;
+      if (s.phase === 'interrupted' || s.reason === 'error') assert.fail('worker failed: ' + s.phase);
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    assert.fail('timed out in ' + (await snapshot()).phase);
+  };
+
+  // Start connection through the real UI button
+  await page.locator('#toggle').click();
+  await until((s) => s.phase === 'oauth_ready');
+  assert.ok(spawnedArgs.includes('--auto-apply'));
+
+  const client = await authorizeLoopback({
+    loopback,
+    canonical: 'https://example.test',
+    clientId: 'openfilm-project',
+    endpoint: '/project/mcp',
+    redirect: 'https://oauth-redirect-test.googleusercontent.com/r/project-test',
+    command,
+    snapshot,
+    until,
+  });
+  const callTool = async (name, args = {}) => (await client.rpc('tools/call', { name, arguments: args })).structuredContent;
+  const sum = await callTool('get_project_summary');
+  const clipB = sum.assets.find((a) => a.path === 'assets/clip-b.mp4');
+  const plan = JSON.stringify({
+    openfilm_plan: 1,
+    project: sum.project,
+    rev: sum.rev,
+    summary: '浏览器正常流程直推',
+    ops: [{ op: 'insert', track: 0, at: 1.5, clip: { id: 'ui-direct', src: clipB.id, time: [0, 2] } }],
+  });
+  assert.equal(await page.locator('#submitGuide').isVisible(), true);
+  assert.match(await page.locator('#submitGuide').textContent(), /要允许 Gemini 使用 “submit plan” 吗？/);
+  assert.match(await page.locator('#submitGuide').textContent(), /始终允许（推荐）/);
+  assert.equal(await page.locator('#submitApprovalAlert').isVisible(), false);
+
+  assert.equal((await callTool('validate_plan', { plan })).ok, true);
+  await page.locator('#submit_plan').filter({ hasText: '待在 Gemini 点允许' }).waitFor();
+  assert.match(await page.locator('#flowStep4').getAttribute('class'), /\bactive\b/);
+  assert.equal(await page.locator('#submitApprovalAlert').isVisible(), true);
+  assert.match(await page.locator('#submitApprovalAlert').textContent(), /始终允许/);
+
+  const res = await callTool('submit_plan', { plan });
+  assert.equal(res.status, 'applied_to_copy');
+  assert.equal(res.desktopPushed, true);
+
+  await page.locator('#reviewState').filter({ hasText: '已自动应用第 1 轮到副本，已同步推送至 OpenFilm 桌面版' }).waitFor();
+  assert.match(await page.locator('#flowStep4').getAttribute('class'), /\bdone\b/);
+  assert.match(await page.locator('#flowStep5').getAttribute('class'), /\bdone\b/);
+  assert.match(await page.locator('#flowHint').textContent(), /全流程已跑通/);
+  assert.equal(await page.locator('#submitApprovalAlert').isVisible(), false);
+  assert.equal(await page.locator('#submit_plan').textContent(), '成功');
+  assert.equal(await page.locator('#desktop').isVisible(), true);
+  assert.equal(await page.locator('#desktop').isEnabled(), true);
+  assert.equal(await page.locator('#undoAuto').isVisible(), false, 'workbench UI must not expose editing/undo buttons');
+  assert.equal(await page.locator('#editor').isVisible(), false);
+  assert.equal(readFileSync(join(source, 'film.html'), 'utf8'), initialHtml, 'source project must stay untouched');
+
+  // Disconnect, then reconnect without passing autoApply in value: info.autoApply must remain true
+  await command('stop');
+  const closed = await until((s) => !s.active && s.phase === 'closed');
+  assert.equal(closed.canReconnect, true);
+  spawnedArgs = null;
+  await command('connect', { continuous: false });
+  await until((s) => s.phase === 'oauth_ready');
+  assert.ok(spawnedArgs.includes('--auto-apply'), 'reconnect without explicit autoApply must keep autoApply enabled');
+
+  await command('stop');
+  await until((s) => !s.active);
+});
+
+test('OpenFilm Desktop empty-folder .gitkeep markers in assets/ are allowed and legacy v1.0 copies upgrade built-ins without changing projectBinding', async (t) => {
+  const mock = await startMockDesktopStudio(t);
+  const ws = mkdtempSync(join(tempRoot, 'gitkeep-legacy-'));
+  const source = join(ws, '空文件夹与旧副本兼容');
+  makeMedia(source);
+  writeFileSync(
+    join(source, 'film.html'),
+    '<!doctype html><html><head><meta name="viewport" content="width=1920, height=1080"></head><body></body></html>',
+  );
+  mkdirSync(join(source, 'assets', '新建文件夹'), { recursive: true });
+  const srcGitkeep = join(source, 'assets', '新建文件夹', '.gitkeep');
+  writeFileSync(srcGitkeep, 'non-empty');
+  assert.throws(() => prepareProjectCopy(source), /工程含链接或隐藏素材/);
+
+  // 0-byte .gitkeep (created by OpenFilm Studio makeFolder) is allowed on import
+  writeFileSync(srcGitkeep, '');
+  const copy = prepareProjectCopy(source);
+  const copyId = basename(copy.paths.data);
+  t.after(() => {
+    rmSync(assertInsideWorkbench({ data: tempRoot }, ws), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+    rmSync(copy.paths.data, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  });
+
+  // Downgrade copy on disk to simulate a legacy v1.0 copy (no baseline, no saved/text-text, no transitions/white.html)
+  rmSync(join(copy.folder, 'saved'), { recursive: true, force: true });
+  rmSync(join(copy.folder, 'transitions'), { recursive: true, force: true });
+  const info0 = projectCopyInfo(copyId);
+  const v1Files = info0.files.filter((f) => !f.rel.startsWith('saved/') && !f.rel.startsWith('transitions/'));
+  writeFileSync(info0.manifest, JSON.stringify({ name: info0.name, files: v1Files }));
+
+  const legacyProjId = 'deskproj-legacyv1';
+  mkdirSync(join(copy.folder, '.openfilm'), { recursive: true });
+  writeFileSync(join(copy.folder, '.openfilm', 'id'), legacyProjId);
+  const bindingBefore = projectBinding(copyId, legacyProjId, true);
+
+  // Simulate user clicking "New Folder" inside OpenFilm Desktop's Media Pane on the isolated copy
+  const copyEmptyDir = join(copy.folder, 'assets', '新建文件夹', '子目录');
+  mkdirSync(copyEmptyDir, { recursive: true });
+  const copyGitkeep = join(copyEmptyDir, '.gitkeep');
+
+  // Non-empty .gitkeep or unauthorized extra files must still be rejected BEFORE any built-ins are seeded
+  writeFileSync(copyGitkeep, 'unexpected');
+  await assert.rejects(
+    () => prepareAutoApplyProject(copyId, { findDesktop: mock.findDesktop }),
+    /副本包含未选中的额外文件/,
+  );
+  assert.equal(existsSync(join(copy.folder, 'transitions', 'white.html')), false, 'must not leave seeded built-ins behind on failed check');
+
+  // 0-byte .gitkeep succeeds, upgrades legacy v1.0 copy with built-ins, and preserves remembered OAuth projectBinding
+  writeFileSync(copyGitkeep, '');
+  const { fixture, readProject } = await prepareAutoApplyProject(copyId, { findDesktop: mock.findDesktop });
+  fixture.verifyInputs();
+
+  const summary = await callProjectTool(readProject, 'get_project_summary');
+  assert.equal(summary.capabilities.text.supported, true, 'legacy v1.0 copy must gain built-in text support');
+  assert.equal(summary.capabilities.transitions.hasWhiteTransition, true, 'legacy v1.0 copy must gain dip-white transition');
+
+  const bindingAfter = projectBinding(copyId, legacyProjId, true);
+  assert.equal(bindingAfter, bindingBefore, 'upgrading legacy copy with built-ins must preserve OAuth projectBinding');
+});

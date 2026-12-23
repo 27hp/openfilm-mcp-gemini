@@ -1,0 +1,11 @@
+{
+  "_说明": "这是一个会被插件拒绝的方案，用于演示校验。每一条都会给出中文错误原因，时间线不会有任何改动。",
+  "openfilm_plan": 1,
+  "project": "<抄写快照中的 project>",
+  "rev": "<抄写快照中的 rev>",
+  "ops": [
+    { "op": "insert", "clip": { "src": "assets/not-exist.mp4", "time": [0, 1] }, "at": 0 },
+    { "op": "insert", "clip": { "src": "assets/shot01.mp4", "time": [3, 99] }, "at": 20 },
+    { "op": "fields", "clip": "shot1", "fields": { "onload": "alert(1)" } }
+  ]
+}

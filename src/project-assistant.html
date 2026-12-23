@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="local-key" content="__KEY__"><title>OpenFilm · 工程剪辑</title>
+<link rel="stylesheet" href="/app.css"><script defer src="/app.js"></script></head>
+<body><header><div class="wrap nav"><div class="brand"><span class="logo">▶</span>OpenFilm <span class="slash">/</span> Gemini 剪辑</div><div class="run"><button type="button" class="flow-toggle" id="navTutorialBtn">教程与流程图</button><span class="pill" id="status">本机就绪</span></div></div></header>
+<main class="wrap"><div class="actions" id="picker" hidden><a id="back">← 工程选择与副本位置</a></div><div class="intro"><div><h1 id="title">独立工程副本</h1><p id="meta"></p></div>
+<div class="run"><span id="window">单次连接 · 最长 2 小时</span><span id="time"></span><button id="toggle" disabled>开启本次连接</button></div></div>
+<div class="modes" id="continuousOption"><label><input type="checkbox" id="continuous"> 记住本工程授权，之后打开此副本自动连接（持续连接，授权最长 30 天，可随时忘记）</label><button id="forget" hidden>忘记此工程授权</button></div>
+<div class="modes" id="autoApplyOption" hidden><label><input type="checkbox" id="autoApply"> 免网页确认：通过预检后自动应用到副本并直推本机 OpenFilm 桌面版（支持多轮连续修改与原生撤销）</label></div>
+<div class="modes" id="previewOption" hidden><label><input type="checkbox" id="previews"> 允许 Gemini 读取抽帧预览（最多 6 段视频，每段 6 格标秒雪碧图，无声）</label></div>
+<p role="alert" id="error" hidden></p>
+<section class="card flow-card" id="flowBanner">
+<div class="flow-head">
+<h2>操作流程图 <span class="flow-sub" id="flowHint">按顺序完成连接，后续多轮修改直接在 Gemini 对话即可</span></h2>
+<button type="button" class="flow-toggle" id="toggleTutorial" aria-expanded="false">展开完整教程与架构图 ▾</button>
+</div>
+<div class="flow-track" id="flowSteps">
+<div class="flow-node done" id="flowStep1"><div class="flow-top"><span class="flow-idx">1</span><span>准备独立副本</span></div><div class="flow-desc">已隔离复制工程，原工程全程不受影响。</div></div>
+<div class="flow-node" id="flowStep2"><div class="flow-top"><span class="flow-idx">2</span><span>连接并授权</span></div><div class="flow-desc">开启连接并在 Gemini 关联 @OpenFilmCut（记住后 30 天免重绑）。</div></div>
+<div class="flow-node" id="flowStep3"><div class="flow-top"><span class="flow-idx">3</span><span>抽关键帧与音频</span></div><div class="flow-desc">一键导出标秒拼图/音乐，Ctrl+A 拖入 Gemini 并粘贴附图说明。</div></div>
+<div class="flow-node" id="flowStep4"><div class="flow-top"><span class="flow-idx">4</span><span>剪辑与点允许</span></div><div class="flow-desc">Gemini 预检通过后，在聊天框 submit plan 提示卡点「始终允许」。</div></div>
+<div class="flow-node" id="flowStep5"><div class="flow-top"><span class="flow-idx">5</span><span>桌面版预览与续改</span></div><div class="flow-desc">自动直推 OpenFilm 桌面版播放；同对话继续说修改意见即可迭代。</div></div>
+</div>
+<div class="tutorial-body" id="tutorialPanel" hidden>
+<div class="arch-wrap">
+<div class="arch-title">双通道协同架构流程图（原生附件看画面听节奏 + MCP 自动剪辑与代码动效直推桌面版）</div>
+<svg class="arch-svg" viewBox="0 0 860 210" role="img" aria-label="OpenFilm 与网页版 Gemini 双通道操作流程图">
+<defs>
+<marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#3c46ca"/></marker>
+<marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#057558"/></marker>
+</defs>
+<rect x="12" y="28" width="230" height="154" rx="14" fill="#ffffff" stroke="#cfd8e6" stroke-width="1.5"/>
+<rect x="26" y="42" width="84" height="22" rx="6" fill="#ebedff"/>
+<text x="68" y="57" font-size="12" font-weight="700" fill="#3c46ca" text-anchor="middle">本机工作台</text>
+<text x="26" y="84" font-size="14" font-weight="700" fill="#1c283a">独立工程副本 &amp; 助手</text>
+<text x="26" y="108" font-size="12" fill="#5a6b80">• 隔离保护原工程，校验版本 rev</text>
+<text x="26" y="128" font-size="12" fill="#5a6b80">• 一键抽 1~36 帧拼图 + 波形/MP3</text>
+<text x="26" y="148" font-size="12" fill="#5a6b80">• 开启 @OpenFilmCut 加密 MCP</text>
+<text x="26" y="168" font-size="12" fill="#5a6b80">• 预检方案并原子写入代码与时间线</text>
+
+<rect x="330" y="28" width="220" height="154" rx="14" fill="#ffffff" stroke="#aeb8f5" stroke-width="2"/>
+<rect x="344" y="42" width="96" height="22" rx="6" fill="#ebedff"/>
+<text x="392" y="57" font-size="12" font-weight="700" fill="#3c46ca" text-anchor="middle">网页版 Gemini</text>
+<text x="344" y="84" font-size="14" font-weight="700" fill="#1c283a">视觉选镜 &amp; 剪辑决策</text>
+<text x="344" y="108" font-size="12" fill="#5a6b80">• 看拼图时间戳选最佳镜头区间</text>
+<text x="344" y="128" font-size="12" fill="#5a6b80">• 听音乐/看波形对齐鼓点高潮</text>
+<text x="344" y="148" font-size="12" fill="#5a6b80">• 编排镜头、转场、标题与 HTML 动效</text>
+<text x="344" y="168" font-size="12" fill="#5a6b80">• 自动 validate_plan → submit_plan</text>
+
+<rect x="636" y="28" width="212" height="154" rx="14" fill="#ffffff" stroke="#bde5d7" stroke-width="2"/>
+<rect x="650" y="42" width="112" height="22" rx="6" fill="#e4f6ef"/>
+<text x="706" y="57" font-size="12" font-weight="700" fill="#057558" text-anchor="middle">OpenFilm 桌面版</text>
+<text x="650" y="84" font-size="14" font-weight="700" fill="#1c283a">实时预览 &amp; 成片导出</text>
+<text x="650" y="108" font-size="12" fill="#5a6b80">• 自动弹窗/刷新最新时间线</text>
+<text x="650" y="128" font-size="12" fill="#5a6b80">• 实时播放音画、转场与代码动效</text>
+<text x="650" y="148" font-size="12" fill="#5a6b80">• 支持手动微调、Ctrl+Z 版本历史</text>
+<text x="650" y="168" font-size="12" fill="#5a6b80">• 渲染导出最终高清成片视频</text>
+
+<path d="M 244 74 L 326 74" stroke="#3c46ca" stroke-width="2" fill="none" marker-end="url(#arrBlue)"/>
+<text x="285" y="65" font-size="11" font-weight="700" fill="#3c46ca" text-anchor="middle">通道 A：拖入附件</text>
+<text x="285" y="90" font-size="10.5" fill="#5a6b80" text-anchor="middle">关键帧 PNG / MP3</text>
+
+<path d="M 326 142 L 246 142" stroke="#3c46ca" stroke-width="2" fill="none" marker-start="url(#arrBlue)" marker-end="url(#arrBlue)"/>
+<text x="285" y="133" font-size="11" font-weight="700" fill="#3c46ca" text-anchor="middle">通道 B：MCP 协议</text>
+<text x="285" y="158" font-size="10.5" fill="#5a6b80" text-anchor="middle">读工程 / 预检 / 提交</text>
+
+<path d="M 552 105 L 632 105" stroke="#057558" stroke-width="2.2" fill="none" marker-end="url(#arrGreen)"/>
+<text x="592" y="95" font-size="11" font-weight="700" fill="#057558" text-anchor="middle">本机自动直推</text>
+<text x="592" y="122" font-size="10.5" fill="#5a6b80" text-anchor="middle">免网页审核秒刷新</text>
+</svg>
+</div>
+<div class="tut-grid">
+<div class="tut-box">
+<h3><span class="tut-tag">教程 1</span> 首次连接与 30 天免绑复连</h3>
+<ul class="tut-list">
+<li><b>首次绑定</b>：先勾选上方「记住本工程授权」，点右上角 <b>开启本次连接</b> → 点「打开 Gemini 连接器」→ 选 <code>+ Custom</code>，名称填 <b>OpenFilmCut</b>，填入本页的 MCP Server URL 与 Client ID（<code>openfilm-project</code>，密钥留空）。</li>
+<li><b>回调与核对</b>：展开连接器的 Additional settings 复制 Google Redirect URI，粘回本页第 1 步点「提交回调」；再点 Gemini 的 Next，在弹出核对页把 16 位编号粘回第 2 步批准即可。</li>
+<li><b>日常秒连</b>：同一工程下次直接从选择页点 <b>「继续上次剪辑」</b> 自动复连；若右侧「工具同步」长时间显示“待同步”，去 <code>gemini.google.com/devmode</code> → Tool schemas 点一次 <b>Sync schema</b>。</li>
+</ul>
+</div>
+<div class="tut-box">
+<h3><span class="tut-tag">教程 2</span> 关键帧与音频抽法怎么选？</h3>
+<ul class="tut-list">
+<li><b>先粗后精</b>：常规混剪用默认 <b>6～12 帧</b> 即可看清全片；需要卡准快切动作时展开「调整抽帧与音频」调到 <b>12～24 帧</b>；想每条视频固定格数，把最少与最多填同一个数（如 <code>12</code> 和 <code>12</code>）。</li>
+<li><b>音频模式</b>：纯画面/看鼓点选默认 <b>拼图带波形</b>（最省附件名额）；有 BGM 要卡副歌高潮选 <b>导出独立音乐 (.mp3)</b>；有口播/台词选 <b>提取全部视频原声与音乐 (.mp3)</b>。</li>
+<li><b>快速上传</b>：点「生成关键帧并打开文件夹」后，在弹出的窗口按 <code>Ctrl+A</code> 全选拖进 Gemini（注意网页版单次最多 10 个附件），再回本页点 <b>「复制附图说明」</b> 粘贴到输入框。</li>
+</ul>
+</div>
+<div class="tut-box">
+<h3><span class="tut-tag">教程 3</span> 发起剪辑与 submit plan 授权</h3>
+<ul class="tut-list">
+<li>在 Gemini 新对话输入 <code>@OpenFilmCut</code> 并选中，附上关键帧图与附图说明，直接描述时长、风格、转场、标题或自定义 HTML/Canvas 光学动效。</li>
+<li>当聊天框弹出 <b>「要允许 Gemini 使用 “submit plan” 吗？」</b> 时，建议点 <b>「始终允许」</b>：本轮与后续多轮修改都会在预检通过后直接推送到 OpenFilm 桌面版，无需每轮手点。</li>
+</ul>
+<div class="tut-prompt-bar">
+<span>可直接复制已填好当前工程名的实战提示词模板：</span>
+<button type="button" data-copy="tutorialPromptText" id="copyTutorialPrompt">复制实战剪辑提示词</button>
+</div>
+<textarea id="tutorialPromptText" readonly hidden></textarea>
+</div>
+<div class="tut-box">
+<h3><span class="tut-tag">教程 4</span> 桌面版查看、连续修改与排障</h3>
+<ul class="tut-list">
+<li><b>查看与精修</b>：右侧回执显示「已自动应用第 N 轮到副本」后，直接切到 <b>OpenFilm 桌面版</b> 播放检查（也可点右侧「在 OpenFilm 桌面版查看 ↗」唤起）。</li>
+<li><b>多轮对话迭代</b>：不用重开连接，直接在同一个 Gemini 对话继续说 <i>“把开头换成航拍”“第二镜加推进转场”“片尾加印章落版动效”</i>，Gemini 会自动读取最新 <code>rev</code> 连续修改。</li>
+<li><b>撤销与安全</b>：所有操作只改 <code>data\sessions\review-*</code> 独立副本，原工程零改动；想回退上一版可在 OpenFilm 桌面版按 <code>Ctrl+Z</code> 或在「版本历史」一键恢复。</li>
+</ul>
+</div>
+</div>
+</div>
+</section>
+<details class="card" id="offline" hidden><summary>已有 Gemini 方案？粘贴 JSON，无需联网</summary>
+<p>只在本机校验副本和版本。通过后点「打开副本看方案」，核对改动后再决定是否应用。</p>
+<textarea id="planText" rows="6" aria-label="Gemini 剪辑方案" placeholder="在这里粘贴完整的 openfilm_plan JSON"></textarea>
+<button id="pastePlan">预检并送到本机待审</button></details>
+<div class="grid"><section class="card steps">
+<div class="step" id="one"><div class="number">1</div><div><h2>添加本次连接器</h2>
+<p id="guide">连接后在 Gemini 对话中直接描述想要的剪辑效果。</p>
+<div id="setup" hidden><a id="connect" target="_blank" rel="noreferrer">打开 Gemini 连接器 ↗</a>
+<div class="field"><label for="url">MCP Server URL</label><button data-copy="url">复制地址</button><input id="url" readonly></div>
+<div class="field"><label for="client">Client ID · 密钥留空</label><button data-copy="client">复制 ID</button><input id="client" readonly value="openfilm-project"></div>
+<div id="callback"><p>已有连接器若只显示 Disconnect，先断开再点 Connect。提交回调后刷新授权页。首次登记时，在 Additional settings 里点 Copy redirect URI，提交后再点 Next。请勿粘贴 MCP URL 或浏览器地址栏里的完整链接。</p>
+<div class="line"><input id="redirect" placeholder="粘贴 Google Redirect URI" autocomplete="off"><button id="submit">提交回调</button></div></div></div>
+</div></div>
+<div class="step" id="two"><div class="number">2</div><div><h2>核对授权</h2><p id="auth">确认域名后，将等待页的 16 位编号粘贴到这里。</p>
+<div class="line" id="confirm" hidden><input id="code" placeholder="粘贴核对编号" autocomplete="off"><button id="approve">核对并批准</button></div></div></div>
+<div class="step" id="three"><div class="number">3</div><div><h2>让 Gemini 大胆重剪</h2>
+<p>保存为 <b>OpenFilmCut</b>。在新对话输入 @ 并选中它。可手动附上原片预览，再粘贴剪辑指令。遇到 submit_plan 提示，选「允许一次」。</p>
+<div class="kf-box" id="keyframeBox">
+<div class="kf-bar">
+<button type="button" id="exportKeyframes">生成关键帧并打开文件夹</button>
+<button type="button" id="toggleKfOpts" aria-expanded="false">调整抽帧与音频 ▾</button>
+<span class="kf-summary" id="kfSummary">6～12 帧 · 拼图带波形</span>
+</div>
+<div class="kf-opts" id="kfOpts" hidden>
+<div class="kf-presets"><span>快捷档位：</span><button type="button" data-kf-preset="4,8,4">快速粗看 (4～8帧)</button><button type="button" data-kf-preset="6,12,2.5">均衡选镜 (6～12帧)</button><button type="button" data-kf-preset="12,12,2.5">固定 12 帧 (4×3)</button><button type="button" data-kf-preset="12,24,1.5">精细卡点 (12～24帧)</button></div>
+<div class="kf-grid">
+<label for="kfMinFrames">最少帧数（短片保底）<input type="number" id="kfMinFrames" min="1" max="36" step="1" value="6"></label>
+<label for="kfMaxFrames">最多帧数（长片上限）<input type="number" id="kfMaxFrames" min="1" max="36" step="1" value="12"></label>
+<label for="kfInterval">抽帧间隔（每几秒 1 帧）<input type="number" id="kfInterval" min="0.5" max="30" step="0.5" value="2.5"></label>
+<label for="kfAudio">音频怎么抽<select id="kfAudio">
+<option value="waveform">拼图底部附带波形图（推荐 · 省附件名额）</option>
+<option value="waveform_bgm">拼图带波形 + 导出独立音乐文件 (.mp3)</option>
+<option value="waveform_all">拼图带波形 + 提取全部视频原声与音乐 (.mp3)</option>
+<option value="audio_only">仅提取音频与波形 (.mp3 · 不重抽画面)</option>
+<option value="none">不抽音频（纯画面无波形拼图）</option>
+</select></label>
+</div>
+<small class="kf-tip">按每条视频时长在「最少～最多帧数」间自动伸缩；若最少与最多填同一数字即固定抽该帧数。导出目录仅含图片与音频，弹出后可直接 Ctrl+A 全选拖入 Gemini。</small>
+</div>
+<div class="kf-result" id="kfResult" hidden>
+<div class="kf-status" id="kfStatus"></div>
+<div class="kf-actions">
+<button type="button" id="openKeyframesDir" hidden>打开文件夹 ↗</button>
+<button type="button" data-copy="kfPathValue" id="copyKfPath" hidden>复制文件夹地址</button>
+<button type="button" data-copy="kfNoteValue" id="copyKfNote" hidden>复制附图说明（发给 Gemini）</button>
+</div>
+<input id="kfPathValue" type="text" readonly hidden>
+<textarea id="kfNoteValue" readonly hidden></textarea>
+</div>
+</div>
+<div class="submit-guide" id="submitGuide">
+<div class="sg-title">当 Gemini 弹出「要允许 Gemini 使用 “submit plan” 吗？」时怎么选？</div>
+<div class="sg-item"><span class="sg-badge rec">始终允许（推荐）</span><span>本轮及后续多轮连续修改预检通过后直接写入本机独立副本并同步到 OpenFilm 桌面版，无需每轮重点（原工程不受影响；随时可在提示卡「查看权限」或 Gemini 连接器设置中更改）。</span></div>
+<div class="sg-item"><span class="sg-badge">允许一次</span><span>仅批准当前这一次应用，下次让 Gemini 修改时会再次弹窗询问。</span></div>
+<div class="sg-item"><span class="sg-badge muted">不允许</span><span>取消本次写入，本机副本保持不变。</span></div>
+</div>
+<div class="actions"><button data-copy="prompt" id="copyPrompt">复制剪辑指令</button><a href="https://gemini.google.com/app" target="_blank" rel="noreferrer">打开 Gemini ↗</a></div>
+<details><summary>查看剪辑指令</summary><p id="prompt"></p></details></div></div></section>
+<aside><div class="card monitor"><div class="heading"><h2>本机回执</h2><span id="progress">0 / 4</span></div>
+<div class="checks"><div>授权<span id="token">等待中</span></div><div>工具同步<span id="toolsReady">等待中</span></div></div>
+<p id="connectionDetail" hidden></p>
+<div class="tools"><div>工程摘要<span id="get_project_summary"></span></div><div>时间线<span id="get_timeline"></span></div>
+<div>方案预检<span id="validate_plan"></span></div><div>提交待审<span id="submit_plan"></span></div></div>
+<div id="editorBox"><div class="submit-alert" id="submitApprovalAlert" hidden><b>预检已通过，等待你在 Gemini 授权写入</b><span>请切回 Gemini 对话页，在「要允许 Gemini 使用 “submit plan” 吗？」卡片点击 <b>始终允许</b>（推荐）或 <b>允许一次</b>。</span></div><button id="desktop" hidden style="width:100%;margin-bottom:8px;background:var(--accent);color:white;border:none">在 OpenFilm 桌面版查看 ↗</button><button id="undoAuto" hidden style="width:100%;margin-bottom:8px">撤销上次 AI 修改</button><button id="editor" disabled>打开副本看方案 ↗</button><p id="reviewState"></p></div></div>
+<div class="scope"><b id="scopeTitle">单个独立副本 · 权限隔离</b><p>Gemini 可读取工程名、素材相对路径、时长和时间线。原视频和音频文件留在本机。</p><p id="previewNotice"></p><p id="scopeNotice">本次连接收到方案后自动关闭公网入口，仍可在本机确认或丢弃。关标签页不会结束本次连接。修改只保存在副本中。</p></div>
+</aside></div></main></body></html>

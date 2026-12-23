@@ -1,0 +1,118 @@
+﻿# One-click local environment bootstrapper for OpenFilm AI Workbench (Windows 10/11).
+# Installs gitignored runtime dependencies inside tests/.tmp and configures user-scoped DPAPI ngrok token.
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+
+$Root = Split-Path -Parent $PSScriptRoot
+Set-Location -LiteralPath $Root
+
+Write-Host "==========================================================" -ForegroundColor Cyan
+Write-Host "  OpenFilm AI 剪辑工作台 v0.2.0 · 首次运行环境检测与配置" -ForegroundColor Cyan
+Write-Host "==========================================================" -ForegroundColor Cyan
+Write-Host ""
+
+# 1. Check OpenFilm 0.5.7 / 0.5.8
+$OpenFilmBase = if ($env:OPENFILM_DIR) { Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $env:OPENFILM_DIR)) } else { Join-Path $env:ProgramFiles 'OpenFilm' }
+$BundledNode = Join-Path $OpenFilmBase 'resources\runtime\node\node.exe'
+$NodeExe = if (Test-Path -LiteralPath $BundledNode) { $BundledNode } elseif (Get-Command node -ErrorAction SilentlyContinue) { (Get-Command node).Source } else { $null }
+
+if (-not (Test-Path -LiteralPath $OpenFilmBase)) {
+  Write-Host "[!] 未在默认位置检测到 OpenFilm ($OpenFilmBase)。" -ForegroundColor Yellow
+  Write-Host "    请先安装 OpenFilm 0.5.7 或 0.5.8 桌面版后再运行工作台。" -ForegroundColor Yellow
+} else {
+  Write-Host "[1/4] 已检测到 OpenFilm 安装目录: $OpenFilmBase" -ForegroundColor Green
+}
+
+# 2. Install oidc-provider@9.16.2 into tests/.tmp/oidc-runtime
+$OidcDir = Join-Path $Root 'tests\.tmp\oidc-runtime'
+$OidcEntry = Join-Path $OidcDir 'node_modules\oidc-provider\lib\index.js'
+if (Test-Path -LiteralPath $OidcEntry) {
+  Write-Host "[2/4] OAuth 运行时依赖 (oidc-provider@9.16.2) 已就绪。" -ForegroundColor Green
+} else {
+  $NpmCmd = Get-Command npm.cmd -ErrorAction SilentlyContinue
+  if (-not $NpmCmd) {
+    throw "未找到 npm.cmd。请先安装 Node.js (https://nodejs.org) 以完成首次 oidc-provider@9.16.2 依赖安装。"
+  }
+  Write-Host "[2/4] 正在安装本机 OAuth 依赖 oidc-provider@9.16.2 ..." -ForegroundColor Cyan
+  $null = New-Item -ItemType Directory -Force -Path $OidcDir
+  & $NpmCmd.Source install --prefix $OidcDir --no-save --no-audit --no-fund oidc-provider@9.16.2
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $OidcEntry)) {
+    throw "oidc-provider@9.16.2 安装失败，请检查网络连接后重试。"
+  }
+  Write-Host "      oidc-provider@9.16.2 安装完成。" -ForegroundColor Green
+}
+
+# 3. Verify or download signed Windows x64 ngrok 3.39.16
+$NgrokDir = Join-Path $Root 'tests\.tmp\ngrok-runtime'
+$NgrokExe = Join-Path $NgrokDir 'ngrok.exe'
+$ExpectedSha256 = '34864cb39e1b7652f1047bcf812630617e2c90066df9fcd67659c6d9ec9bb4b4'
+
+function Test-VerifiedNgrok([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path)) { return $false }
+  $Actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+  return ($Actual -eq $ExpectedSha256)
+}
+
+if (Test-VerifiedNgrok $NgrokExe) {
+  Write-Host "[3/4] 已校验签名版 ngrok 3.39.16 (SHA-256 匹配)。" -ForegroundColor Green
+} else {
+  Write-Host "[3/4] 正在下载官方 Windows x64 ngrok 3.39.16 并核对 SHA-256 ..." -ForegroundColor Cyan
+  $null = New-Item -ItemType Directory -Force -Path $NgrokDir
+  $TempZip = Join-Path $NgrokDir ("ngrok-download-" + [Guid]::NewGuid().ToString('N') + ".zip")
+  $TempExtract = Join-Path $NgrokDir ("ngrok-extract-" + [Guid]::NewGuid().ToString('N'))
+  $Urls = @(
+    'https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-3.39.16-windows-amd64.zip',
+    'https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-windows-amd64.zip'
+  )
+  $Installed = $false
+  foreach ($Url in $Urls) {
+    try {
+      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+      Invoke-WebRequest -Uri $Url -OutFile $TempZip -UseBasicParsing
+      Expand-Archive -LiteralPath $TempZip -DestinationPath $TempExtract -Force
+      $Candidate = Join-Path $TempExtract 'ngrok.exe'
+      if (Test-VerifiedNgrok $Candidate) {
+        Move-Item -LiteralPath $Candidate -Destination $NgrokExe -Force
+        $Installed = $true
+        break
+      }
+    } catch {
+      # Try next candidate URL
+    } finally {
+      Remove-Item -LiteralPath $TempZip -Force -ErrorAction SilentlyContinue
+      Remove-Item -LiteralPath $TempExtract -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+  if ($Installed) {
+    Write-Host "      ngrok 3.39.16 下载并通过 SHA-256 完整性校验。" -ForegroundColor Green
+  } else {
+    Write-Host "[!] 自动下载未能匹配固定校验版 ngrok 3.39.16。" -ForegroundColor Yellow
+    Write-Host "    请手动将官方 Windows x64 ngrok 3.39.16 (SHA-256: $ExpectedSha256)" -ForegroundColor Yellow
+    Write-Host "    放入: $NgrokExe" -ForegroundColor Yellow
+  }
+}
+
+# 4. Configure user-scoped DPAPI ngrok Authtoken if missing
+$DpapiFile = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'OpenFilmAIWorkbench\ngrok.dpapi'
+if (Test-Path -LiteralPath $DpapiFile) {
+  Write-Host "[4/4] 已检测到当前 Windows 账户加密保存的 ngrok Authtoken。" -ForegroundColor Green
+} else {
+  Write-Host "[4/4] 即将弹出本机 ngrok Authtoken 加密配置窗口（仅加密保存在当前 Windows 账户，不写入项目目录）..." -ForegroundColor Cyan
+  & (Join-Path $PSScriptRoot 'configure-ngrok.ps1')
+  if (Test-Path -LiteralPath $DpapiFile) {
+    Write-Host "      ngrok Authtoken 已加密保存。" -ForegroundColor Green
+  } else {
+    Write-Host "[!] 尚未保存 ngrok Authtoken；需要联网连接 Gemini 前请再次运行本脚本或 scripts\configure-ngrok.ps1。" -ForegroundColor Yellow
+  }
+}
+
+if ($NodeExe) {
+  Write-Host ""
+  Write-Host "正在运行工作台自检 (doctor) ..." -ForegroundColor Cyan
+  & $NodeExe (Join-Path $Root 'src\launcher.mjs') doctor
+}
+
+Write-Host ""
+Write-Host "==========================================================" -ForegroundColor Green
+Write-Host "  配置完成！日常使用请直接双击：用 Gemini 剪辑工程.cmd" -ForegroundColor Green
+Write-Host "==========================================================" -ForegroundColor Green
