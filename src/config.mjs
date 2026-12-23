@@ -8,6 +8,7 @@
  * the selected folder. The workbench never installs its plugin into the desktop app.
  */
 import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,11 +25,61 @@ export function isSupportedHostPlatform(platform = process.platform) {
   return platform === 'win32' || platform === 'darwin';
 }
 
+function registryOpenfilmInstallDirs({
+  exec = execFileSync,
+  env = process.env,
+  platform = process.platform,
+} = {}) {
+  if (platform !== 'win32') return [];
+  const roots = [
+    'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+  ];
+  const found = [];
+  for (const root of roots) {
+    try {
+      const text = exec('reg.exe', ['query', root, '/s'], { encoding: 'utf8', windowsHide: true });
+      let keyName = '';
+      let displayName = '';
+      let installLocation = '';
+      const flush = () => {
+        if (/openfilm/i.test(`${keyName}\n${displayName}`) && installLocation) found.push(installLocation);
+        displayName = '';
+        installLocation = '';
+      };
+      for (const rawLine of String(text).split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (/^HKEY_/i.test(line)) { flush(); keyName = line; continue; }
+        const display = line.match(/^DisplayName\s+REG_SZ\s+(.+)/i);
+        const install = line.match(/^InstallLocation\s+REG_(?:EXPAND_)?SZ\s+(.+)/i);
+        if (display) displayName = display[1].trim();
+        if (install) {
+          installLocation = install[1].trim().replace(/%([^%]+)%/g, (_, name) => env[name] ?? `%${name}%`);
+        }
+      }
+      flush();
+    } catch { /* registry access is optional */ }
+  }
+  return found;
+}
+
+function openfilmPackageCandidates(installDir) {
+  if (!installDir) return [];
+  const value = String(installDir).trim().replace(/[\\/]$/, '');
+  if (!value) return [];
+  return /[\\/]resources[\\/]app\.asar\.unpacked[\\/]node_modules[\\/]openfilm$/i.test(value)
+    ? [value]
+    : [join(value, 'resources/app.asar.unpacked/node_modules/openfilm')];
+}
+
 export function defaultOpenfilmDir({
   platform = process.platform,
   home = homedir(),
   exists = existsSync,
   env = process.env,
+  registryInstallDirs,
+  registryExec = execFileSync,
 } = {}) {
   if (platform === 'darwin') {
     const candidates = [
@@ -38,12 +89,19 @@ export function defaultOpenfilmDir({
     return candidates.find((p) => exists(p)) ?? candidates[0];
   }
   if (platform === 'win32') {
+    const explicit = env.OPENFILM_DIR ? [env.OPENFILM_DIR] : [];
+    if (explicit.length) return explicit[0];
+    const registry = registryInstallDirs ?? registryOpenfilmInstallDirs({ exec: registryExec, env, platform });
     const candidates = [
+      ...explicit,
+      ...registry.flatMap(openfilmPackageCandidates),
+      env.ProgramW6432 ? join(env.ProgramW6432, 'OpenFilm/resources/app.asar.unpacked/node_modules/openfilm') : '',
       env.ProgramFiles ? join(env.ProgramFiles, 'OpenFilm/resources/app.asar.unpacked/node_modules/openfilm') : '',
+      env['ProgramFiles(x86)'] ? join(env['ProgramFiles(x86)'], 'OpenFilm/resources/app.asar.unpacked/node_modules/openfilm') : '',
       'C:/Program Files/OpenFilm/resources/app.asar.unpacked/node_modules/openfilm',
       env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'Programs/OpenFilm/resources/app.asar.unpacked/node_modules/openfilm') : '',
     ].filter(Boolean);
-    return candidates.find((p) => exists(p)) ?? 'C:/Program Files/OpenFilm/resources/app.asar.unpacked/node_modules/openfilm';
+    return candidates.find((p) => exists(p)) ?? candidates[0] ?? 'C:/Program Files/OpenFilm/resources/app.asar.unpacked/node_modules/openfilm';
   }
   return '/opt/OpenFilm/resources/app.asar.unpacked/node_modules/openfilm';
 }

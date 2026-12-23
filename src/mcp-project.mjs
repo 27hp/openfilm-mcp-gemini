@@ -162,11 +162,19 @@ function durationReader(project) {
   };
 }
 
-// Studio lists literal file names. OpenFilm escapes # as %23 when serializing
-// a clip. Keep rejecting URL fragments in unbound timeline references.
+// Studio lists literal file names. OpenFilm writes film sources as URL paths, so normalize Windows separators before
+// checking them. A page may carry a query string, which is part of its iframe URL and must survive the snapshot.
 const safeRelative = (path, listedFile = false) => typeof path === 'string' && (listedFile || !path.includes('#'))
-  && /^[^\\/:?%\x00-\x1f]+(?:\/[^\\/:?%\x00-\x1f]+)*$/.test(path)
-  && path.split('/').every((part) => part === part.trim() && !part.endsWith('.'));
+  && /^[^\\/:?%\x00-\x1f]+(?:\/[^\\/:?%\x00-\x1f]+)*$/.test(path.replace(/\\/g, '/'))
+  && path.replace(/\\/g, '/').split('/').every((part) => part === part.trim() && !part.endsWith('.'));
+
+export function safeFilmSrc(path) {
+  if (typeof path !== 'string') return false;
+  const normalized = path.replace(/\\/g, '/');
+  const file = normalized.split(/[?#]/, 1)[0];
+  if (!/\.html?$/i.test(file)) return safeRelative(normalized);
+  return safeRelative(file, true) && !file.startsWith('/') && !file.includes(':');
+}
 
 function refuseLinkedFiles(folder) {
   for (const entry of readdirSync(folder, { withFileTypes: true })) {
@@ -483,7 +491,8 @@ export async function callProjectTool(readProject, tool, args = {}) {
     for (const track of timeline.tracks) {
       if (track.captions && !safeRelative(track.captions)) delete track.captions;
       for (const clip of track.clips ?? []) {
-        if (!safeRelative(clip.src)) delete clip.src;
+        if (!safeFilmSrc(clip.src)) delete clip.src;
+        else clip.src = clip.src.replace(/\\/g, '/');
         if (!isClipId(clip.id)) delete clip.id;
         delete clip.name;
       }

@@ -19,6 +19,7 @@ import { blockFree, choosePort, portFree } from '../src/ports.mjs';
 import { ensurePluginAllowed, pluginState, syncPlugin, treeHash } from '../src/plugin.mjs';
 import { homeTag, inspectStudio, stopStudio } from '../src/studio.mjs';
 import { detectWindowsDefaultBrowser, openBrowser } from '../src/browser.mjs';
+import { safeFilmSrc } from '../src/mcp-project.mjs';
 
 const temp = (prefix) => mkdtempSync(join(tmpdir(), `ofwb-${prefix}-`));
 
@@ -252,6 +253,34 @@ test('macOS cross-platform paths, runtime bin layout, settings dir, and OpenFilm
       : null,
   });
   assert.deepEqual(target, { platform: 'darwin', bundle: '/Applications/OpenFilm.app' });
+});
+
+test('Windows OpenFilm discovery accepts a D: registry install and keeps explicit OPENFILM_DIR first', () => {
+  const dPackage = join('D:/Program Files/OpenFilm', 'resources/app.asar.unpacked/node_modules/openfilm');
+  assert.equal(defaultOpenfilmDir({
+    platform: 'win32',
+    env: { ProgramFiles: 'C:/Program Files', LOCALAPPDATA: 'C:/Users/alice/AppData/Local' },
+    registryInstallDirs: ['D:/Program Files/OpenFilm'],
+    exists: (p) => p === dPackage,
+  }), dPackage);
+  assert.equal(defaultOpenfilmDir({
+    platform: 'win32',
+    env: { OPENFILM_DIR: 'E:/Tools/OpenFilm/resources/app.asar.unpacked/node_modules/openfilm' },
+    registryInstallDirs: ['D:/Program Files/OpenFilm'],
+    exists: () => false,
+  }).replace(/\\/g, '/'), 'E:/Tools/OpenFilm/resources/app.asar.unpacked/node_modules/openfilm');
+  assert.equal(defaultOpenfilmDir({
+    platform: 'win32',
+    env: { ProgramFiles: 'C:/Program Files' },
+    registryExec: () => 'HKEY_LOCAL_MACHINE\\Software\\...\\{GUID}\\\r\n    DisplayName    REG_SZ    OpenFilm\\\r\n    InstallLocation    REG_EXPAND_SZ    D:\\Program Files\\OpenFilm\\\r\n',
+    exists: (p) => p.replace(/\\/g, '/') === 'D:/Program Files/OpenFilm/resources/app.asar.unpacked/node_modules/openfilm',
+  }).replace(/\\/g, '/'), 'D:/Program Files/OpenFilm/resources/app.asar.unpacked/node_modules/openfilm');
+});
+
+test('film source checks normalize Windows separators and preserve page query strings', () => {
+  assert.equal(safeFilmSrc('scenes\\123-title.html?take=wide&id=7'), true);
+  assert.equal(safeFilmSrc('assets\\clip.mp4?take=wide'), false);
+  assert.equal(safeFilmSrc('C:\\Projects\\123-title.html'), false);
 });
 
 test('a Studio that is not this workbench is reported as a conflict and never signalled or deleted', async () => {

@@ -11,8 +11,30 @@ Write-Host "  OpenFilm AI 剪辑工作台 v0.3.2 · 首次运行环境检测与�
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host ""
 
-# 1. Check OpenFilm 0.5.7 / 0.5.8
-$OpenFilmBase = if ($env:OPENFILM_DIR) { Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $env:OPENFILM_DIR)) } else { Join-Path $env:ProgramFiles 'OpenFilm' }
+# 1. Check OpenFilm 0.5.7 / 0.5.8. OPENFILM_DIR points at the bundled openfilm package.
+function Find-OpenFilmBase {
+  if ($env:OPENFILM_DIR) {
+    $package = [IO.Path]::GetFullPath($env:OPENFILM_DIR)
+    return (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $package))))
+  }
+  $roots = @()
+  foreach ($base in @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+    if ($base) { $roots += Join-Path $base 'OpenFilm' }
+  }
+  if ($env:LOCALAPPDATA) { $roots += Join-Path $env:LOCALAPPDATA 'Programs\OpenFilm' }
+  foreach ($key in @(
+    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+  )) {
+    Get-ItemProperty $key -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'OpenFilm' -and $_.InstallLocation } | ForEach-Object { $roots += $_.InstallLocation }
+  }
+  foreach ($root in ($roots | Select-Object -Unique)) {
+    if (Test-Path -LiteralPath (Join-Path $root 'resources\app.asar.unpacked\node_modules\openfilm\package.json')) { return $root }
+  }
+  return (Join-Path $env:ProgramFiles 'OpenFilm')
+}
+$OpenFilmBase = Find-OpenFilmBase
 $BundledNode = Join-Path $OpenFilmBase 'resources\runtime\node\node.exe'
 $NodeExe = if (Test-Path -LiteralPath $BundledNode) { $BundledNode } elseif (Get-Command node -ErrorAction SilentlyContinue) { (Get-Command node).Source } else { $null }
 
