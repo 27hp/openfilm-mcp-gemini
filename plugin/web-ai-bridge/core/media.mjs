@@ -14,13 +14,24 @@ export const SPEED_MAX = 100;
 /** OpenFilm lets a media out point exceed the probed duration by 50 ms of source time (SPEC §1). */
 export const END_TOLERANCE = 0.05;
 
+/** Keep film sources URL-shaped on every host. Query strings belong to a page URL and are not Windows path syntax. */
+export function normalizeFilmSrc(src) {
+  return typeof src === 'string' ? src.replace(/\\/g, '/') : src;
+}
+
+/** The file portion is what OpenFilm uses to determine the media kind. */
+function srcFilePart(src) {
+  return normalizeFilmSrc(src).split(/[?#]/, 1)[0];
+}
+
 /** 'page' | 'video' | 'still' | 'sound' | null, from the file name (OpenFilm's clipKind). @param {unknown} src */
 export function fileKind(src) {
   if (typeof src !== 'string') return null;
-  if (/\.html?$/i.test(src)) return 'page';
-  const dot = src.lastIndexOf('.');
+  const file = srcFilePart(src);
+  if (/\.html?$/i.test(file)) return 'page';
+  const dot = file.lastIndexOf('.');
   if (dot <= 0) return null;
-  const ext = src.slice(dot + 1).toLowerCase();
+  const ext = file.slice(dot + 1).toLowerCase();
   if (STILL.has(ext)) return 'still';
   if (VIDEO.has(ext)) return 'video';
   if (SOUND.has(ext)) return 'sound';

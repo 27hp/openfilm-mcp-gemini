@@ -14,7 +14,7 @@
  */
 import {
   END_TOLERANCE, SPEED_MAX, SPEED_MIN,
-  assetId, clipFade, clipIds, clipKind, clipLength, clipSpeed, fileKind, findClip, isClipId, newClipId, round, stable, trackKind,
+  assetId, clipFade, clipIds, clipKind, clipLength, clipSpeed, fileKind, findClip, isClipId, newClipId, normalizeFilmSrc, round, stable, trackKind,
 } from './media.mjs';
 import {
   ALL_TRANSITIONS, BUILTIN_ASSET_SRCS, BUILTIN_TEXT_SRC, BUILTIN_WHITE_SRC,
@@ -598,7 +598,7 @@ function makeOps(
     if (typeof src !== 'string' || !src) {
       throw new Wrong(`${where} 缺少 src（素材）`, { code: 'MISSING_FIELD', path, opIndex, op: 'insert', field: 'src' });
     }
-    const norm = src.replace(/\\/g, '/');
+    const norm = normalizeFilmSrc(src);
     const a = byKey.get(src) ?? byKey.get(norm) ?? byKey.get(norm.replace(/^\.?\//, '')) ?? byKey.get(norm.replace(/^@/, ''))
       ?? (!norm.includes('/') ? byName.get(norm) : null);
     if (!a) {
@@ -726,9 +726,9 @@ function makeOps(
           }
           onlyKeys(c, CLIP_FIELDS, `${where} 的 clip`, { basePath: `${basePath}.clip`, opIndex: i, op: 'insert', clipInnerCheck: true });
           const asset = srcOf(c.src, where, `${basePath}.clip.src`, i);
-          src = asset.path;
+          src = normalizeFilmSrc(asset.path);
           /** @type {any} */
-          const clip = { src: asset.path };
+          const clip = { src: normalizeFilmSrc(asset.path) };
           let time = c.time;
           if (time == null && (c.in != null || c.out != null)) time = c.out != null ? [c.in ?? 0, c.out] : [c.in];
           if (time != null) { checkTime(time, where, `${basePath}.clip.time`, i); clip.time = time.map(round); }
@@ -1629,10 +1629,12 @@ function makeOps(
           });
         }
         if (o.id != null) {
-          if (!isClipId(o.id)) {
-            throw new Wrong(`${where} 的 id 不合法：须以英文字母开头，只含字母、数字、- 和 _`, {
+          /* Page aliases are file lookup keys, so OpenFilm accepts numeric-leading names here. Clip ids remain
+             letter-leading when an iframe is inserted onto the timeline. */
+          if (typeof o.id !== 'string' || !/^[A-Za-z0-9][\w-]{0,63}$/.test(o.id)) {
+            throw new Wrong(`${where} 的 id 不合法：须以英文字母或数字开头，只含字母、数字、- 和 _`, {
               code: 'INVALID_VALUE', path: `${basePath}.id`, opIndex: i, op: 'page', field: 'id',
-              reason: 'page.id 须以英文字母开头，最多 64 个字母、数字、下划线或短横线',
+              reason: 'page.id 须以英文字母或数字开头，最多 64 个字母、数字、下划线或短横线',
             });
           }
           if (!isHtml) {

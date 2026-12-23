@@ -9,7 +9,7 @@ import { readPlan, relaxJson, PlanError } from '../plugin/web-ai-bridge/core/pla
 import { snapshotOf, contextText, assetsOf } from '../plugin/web-ai-bridge/core/context.mjs';
 import { compilePlan, planHash } from '../plugin/web-ai-bridge/core/compile.mjs';
 import { restoreOps } from '../plugin/web-ai-bridge/core/restore.mjs';
-import { assetId, stable } from '../plugin/web-ai-bridge/core/media.mjs';
+import { assetId, fileKind, normalizeFilmSrc, stable } from '../plugin/web-ai-bridge/core/media.mjs';
 
 const OPENFILM = process.env.OPENFILM_DIR || 'C:/Program Files/OpenFilm/resources/app.asar.unpacked/node_modules/openfilm';
 const film = (p) => import(pathToFileURL(join(OPENFILM, 'plugins/film', p)).href);
@@ -79,6 +79,20 @@ test('accepts track:0 on an empty film, a unique file name and Windows slashes; 
   assert.equal(added.after.tracks[3].clips[0].id, 'x');
   const dup = assetsOf([...FILES, { path: 'other/shot1.mp4', kind: 'video', durationMs: 5000 }]);
   bad(compilePlan(plan([{ op: 'insert', clip: { src: 'shot1.mp4', time: [0, 1] }, at: 0 }]), { ...env(null), assets: dup }), /不在当前工程中/);
+});
+
+test('normalizes Windows page paths, keeps query parameters, and accepts numeric-leading page aliases', () => {
+  assert.equal(normalizeFilmSrc('scenes\\123-title.html?take=wide'), 'scenes/123-title.html?take=wide');
+  assert.equal(fileKind('scenes/123-title.html?take=wide'), 'page');
+  const pageAssets = assetsOf([{ path: 'scenes/123-title.html', name: '123-title.html', kind: 'mg', durationMs: 2000 }]);
+  const pageEnv = { projectId: 'p1', rev: 'r1', film: null, assets: pageAssets, applyOps };
+  const html = '<!doctype html><html><body><script>window.film = { frame(t) {} };</script></body></html>';
+  const result = ok(compilePlan(plan([
+    { op: 'page', path: 'scenes\\123-title.html', id: '123-title', html },
+    { op: 'insert', clip: { id: 'pageClip', src: '123-title', time: [0, 1] }, at: 0, newTrack: 0 },
+  ]), pageEnv));
+  assert.equal(result.after.tracks[0].clips[0].src, 'scenes/123-title.html');
+  assert.equal(result.pageWrites[0].path, 'scenes/123-title.html');
 });
 
 test('the snapshot is compact, stable and private', () => {
