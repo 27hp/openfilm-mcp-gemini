@@ -32,7 +32,10 @@ import {
 
 const runFile = promisify(execFile);
 
-export async function projectController(id, worker, existing=false, {pickerUrl, previews=false, autoApply, onOwnerChange, openFolder=openFolderInExplorer, onQuit} = {}) {
+export async function projectController(id, worker, existing=false, {
+  pickerUrl, previews=false, autoApply, onOwnerChange, openFolder=openFolderInExplorer,
+  onQuit, openCredentialDialog=openNgrokCredentialDialog,
+} = {}) {
   // Project sessions are intended to apply validated plans locally. Keep the
   // manual inbox available for offline and explicit fallback sessions, while
   // making a connected project default to the direct Desktop path.
@@ -47,6 +50,7 @@ export async function projectController(id, worker, existing=false, {pickerUrl, 
   let importing=false, inbox, local, expiry, kfAbort=null, previewAbort=null;
   let preview = { running:false, outDir:'', file:'', name:'', frameCount:0, note:'', error:'' };
   let ngrokTask = { running:false, phase:'', received:0, total:null, percent:null, error:'', ok:false };
+  let ngrokCredential = { phase: 'idle' };
   let saveTask = { running:false, done:false, error:'', result:null };
   let keyframes = {
     running: false,
@@ -132,7 +136,7 @@ export async function projectController(id, worker, existing=false, {pickerUrl, 
     const state = {...inner.snapshot(),...local,info,
       keyframes:{...keyframes,options:{...keyframes.options},files:[...keyframes.files]},
       preview:{...preview},
-      ngrok:{...ngrokSetupStatus(),task:{...ngrokTask}},
+      ngrok:{...ngrokSetupStatus(),task:{...ngrokTask},credential:{...ngrokCredential}},
       saveProject:{...saveTask,result:saveTask.result?{...saveTask.result}:null}};
     state.canReconnect = !!pickerUrl && !state.active && state.phase === 'closed' &&
       (!state.reviewStage || ['discarded','pending'].includes(state.reviewStage) || (info.continuous && state.reviewStage==='applied') || info.autoApply);
@@ -140,7 +144,7 @@ export async function projectController(id, worker, existing=false, {pickerUrl, 
   }
   return {
     snapshot,
-    async command({action,value,run}) {
+    async command({action,value,run,...extra}) {
       if(importing) throw Error('正在校验方案，请稍候。');
       if (action === 'exportKeyframes') {
         if (keyframes.running) throw Error('正在生成关键帧与音频，请稍候。');
@@ -303,6 +307,7 @@ export async function projectController(id, worker, existing=false, {pickerUrl, 
       }
       if (action === 'downloadNgrok') {
         if (ngrokTask.running) throw Error('正在下载并校验 ngrok，请稍候。');
+        if (ngrokCredential.phase === 'awaiting_user') throw Error('请先完成或关闭本机安全输入框。');
         ngrokTask = { running: true, phase: 'download', received: 0, total: null, percent: null, error: '', ok: false };
         void (async () => {
           try {
@@ -335,9 +340,22 @@ export async function projectController(id, worker, existing=false, {pickerUrl, 
         return;
       }
       if (action === 'configureNgrokToken') {
-        const res = await openNgrokCredentialDialog();
-        if (!res.ok) throw Error(res.error || '未完成 ngrok Authtoken 配置。');
-        ngrokTask = { ...ngrokTask, error: '', ok: false };
+        if (value !== undefined || run !== undefined || Object.keys(extra).length) {
+          throw Error('请在本机安全输入框中输入 Authtoken。');
+        }
+        if (ngrokTask.running) throw Error('正在下载并校验 ngrok，请稍候。');
+        if (ngrokCredential.phase === 'awaiting_user') return;
+        ngrokCredential = { phase: 'awaiting_user' };
+        void (async () => {
+          try {
+            const result = await openCredentialDialog();
+            ngrokCredential = result.ok ? { phase: 'saved' }
+              : result.code === 'cancelled' ? { phase: 'cancelled' }
+              : { phase: 'error', error: result.error };
+          } catch {
+            ngrokCredential = { phase: 'error', error: '无法打开本机安全输入框。' };
+          }
+        })();
         return;
       }
       if (action === 'openNgrokDashboard') {
@@ -348,8 +366,10 @@ export async function projectController(id, worker, existing=false, {pickerUrl, 
         return;
       }
       if (action === 'forgetNgrokToken') {
+        if (ngrokCredential.phase === 'awaiting_user') throw Error('请先完成或关闭本机安全输入框。');
         const res = forgetNgrokAuthtoken();
         if (!res.ok) throw Error(res.error || '删除 ngrok Authtoken 失败。');
+        ngrokCredential = { phase: 'idle' };
         return;
       }
       if (action === 'quitWorkbench') {
@@ -376,6 +396,7 @@ export async function projectController(id, worker, existing=false, {pickerUrl, 
         return;
       }
       if (action==='connect') {
+        if (ngrokCredential.phase === 'awaiting_user') throw Error('请先完成或关闭本机安全输入框。');
         const state = snapshot();
         if (run!==state.run || (state.run && !state.canReconnect))
           throw Error('本次连接已使用。');

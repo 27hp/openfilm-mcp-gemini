@@ -577,6 +577,8 @@ test('end-to-end CLI worker (--auto-apply) enforces single-Studio exclusivity, k
 
   let loopback;
   let spawnedArgs;
+  let credentialDialogCount = 0;
+  let finishCredentialDialog;
   ctl = await projectController(copyId, (args) => {
     spawnedArgs = args;
     const child = fork(join(WORKBENCH_ROOT, 'tests', 'remember-local-worker.mjs'), args, {
@@ -589,7 +591,14 @@ test('end-to-end CLI worker (--auto-apply) enforces single-Studio exclusivity, k
     child.stderr.resume();
     child.on('message', (msg) => { if (msg.type === 'loopback') loopback = msg.url; });
     return child;
-  }, true, { pickerUrl: 'http://127.0.0.1:1', autoApply: true });
+  }, true, {
+    pickerUrl: 'http://127.0.0.1:1',
+    autoApply: true,
+    openCredentialDialog: () => {
+      credentialDialogCount++;
+      return new Promise(resolve => { finishCredentialDialog = resolve; });
+    },
+  });
   app = await serve(ctl, 0, true);
 
   const html = await (await fetch(app.url)).text();
@@ -612,6 +621,31 @@ test('end-to-end CLI worker (--auto-apply) enforces single-Studio exclusivity, k
     }
     assert.fail('timed out in ' + (await snapshot()).phase);
   };
+
+  const setup = async (input = {}, expected = 200) => {
+    const response = await fetch(app.url + '/control', {
+      method: 'POST', headers, body: JSON.stringify({ action: 'configureNgrokToken', ...input }),
+      signal: AbortSignal.timeout(3000),
+    });
+    assert.equal(response.status, expected);
+    return response.json();
+  };
+  for (const field of ['value', 'token', 'run']) {
+    const denied = await setup({ [field]: 'synthetic-input-must-be-rejected' }, 409);
+    assert.doesNotMatch(JSON.stringify(denied), /synthetic-input-must-be-rejected/);
+  }
+  assert.equal(credentialDialogCount, 0);
+  assert.equal((await setup()).ngrok.credential.phase, 'awaiting_user');
+  assert.equal((await snapshot()).ngrok.credential.phase, 'awaiting_user');
+  assert.equal((await setup()).ngrok.credential.phase, 'awaiting_user');
+  assert.equal(credentialDialogCount, 1);
+  await command('connect', undefined, 409);
+  await command('forgetNgrokToken', undefined, 409);
+  finishCredentialDialog({ ok: false, code: 'cancelled' });
+  await until(s => s.ngrok.credential.phase === 'cancelled');
+  assert.equal((await setup()).ngrok.credential.phase, 'awaiting_user');
+  finishCredentialDialog({ ok: true });
+  await until(s => s.ngrok.credential.phase === 'saved');
 
   await command('connect', { autoApply: true, continuous: false, previews: false });
   assert.ok(spawnedArgs.includes('--auto-apply'));

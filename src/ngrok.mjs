@@ -7,11 +7,9 @@ import { inflateRawSync } from 'node:zlib';
 import { assertInsideWorkbench, WORKBENCH_ROOT, workbenchSettingsDir } from './config.mjs';
 import { geminiRedirect } from './mcp-oidc.mjs';
 import {
-  NGROK_AUTHTOKEN_RE,
   forgetNgrokCredential,
   hasNgrokCredential,
   readNgrokCredential,
-  saveNgrokCredential,
 } from './platform-secrets.mjs';
 
 const runtime = join(WORKBENCH_ROOT, 'tests', '.tmp', 'ngrok-runtime');
@@ -258,25 +256,6 @@ export function ngrokSetupStatus({
     ready: supported && binaryReady && credentialReady,
     binaryPath,
   };
-}
-
-/** Validate and save the Authtoken through Windows DPAPI / macOS Keychain. Returns `{ ok }`. */
-export function saveNgrokAuthtoken(token, {
-  dir = settings(),
-  platform = process.platform,
-  execFn = execFileSync,
-  env = process.env,
-} = {}) {
-  const value = typeof token === 'string' ? token.trim() : '';
-  if (!NGROK_AUTHTOKEN_RE.test(value)) {
-    return { ok: false, error: 'Authtoken 格式无效（应为 24~200 位字母、数字、下划线或短横线）。' };
-  }
-  try {
-    saveNgrokCredential(dir, value, { platform, execFn, env });
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : '保存 ngrok 凭据失败。' };
-  }
 }
 
 /** Delete the saved Authtoken from the OS credential store and remove its non-secret marker. */
@@ -580,27 +559,26 @@ export function openNgrokCredentialDialog({
     : '/bin/bash';
   const args = isWindows
     ? ['-NoProfile', '-STA', '-File', script]
-    : [script];
+    : [script, '--dialog-only'];
+  const launchFailed = { ok: false, code: 'launch_failed', error: '无法打开本机安全输入框。' };
   return new Promise((resolve) => {
     let child;
     try {
       child = spawnFn(command, args, {
         cwd: root,
-        windowsHide: false,
+        windowsHide: true,
         stdio: 'ignore',
-        env: { ...process.env },
       });
-    } catch (error) {
-      resolve({ ok: false, code: 'launch_failed', error: error instanceof Error ? error.message : '无法打开本机安全输入框。' });
+    } catch {
+      resolve(launchFailed);
       return;
     }
-    child.once('error', (error) => resolve({
-      ok: false,
-      code: 'launch_failed',
-      error: error instanceof Error ? error.message : '无法打开本机安全输入框。',
-    }));
-    child.once('exit', (code) => resolve(code === 0
-      ? { ok: true }
-      : { ok: false, code: 'cancelled', error: '用户取消了 Authtoken 配置。' }));
+    child.once('error', () => resolve(launchFailed));
+    child.once('exit', (code) => {
+      if (code === 0) return resolve({ ok: true });
+      if (code === 2) return resolve({ ok: false, code: 'cancelled' });
+      resolve({ ok: false, code: 'setup_failed', error: '未能保存 ngrok Authtoken，请检查本机安全输入与系统安全存储后重试。' });
+    });
+    child.unref();
   });
 }

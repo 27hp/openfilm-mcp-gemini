@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { isVerifiedNgrokBinary, ngrokBinaryPath, ngrokOrigin, redirectCache, verifyMacCodesignNgrok, waitForNgrok } from '../src/ngrok.mjs';
+import { isVerifiedNgrokBinary, ngrokBinaryPath, ngrokOrigin, openNgrokCredentialDialog, redirectCache, verifyMacCodesignNgrok, waitForNgrok } from '../src/ngrok.mjs';
 import {
   ensureGrantMasterKey,
   forgetStoredGrantKey,
@@ -16,6 +16,33 @@ import { controller, serve, resumeConnection } from '../src/gemini-assistant.mjs
 const origin = 'https://stable-demo.ngrok-free.dev';
 const redirect = 'https://oauth-redirect.googleusercontent.com/r/demo';
 const fake = () => Object.assign(new EventEmitter(), {stdout:new PassThrough(),stderr:new PassThrough()});
+
+test('native ngrok setup starts with no credential input and distinguishes save, cancellation and failure', async () => {
+  const root = join(tmpdir(), 'native ngrok fixture');
+  for (const platform of ['win32', 'darwin']) {
+    for (const [exitCode, resultCode] of [[0, undefined], [2, 'cancelled'], [1, 'setup_failed'], [null, 'setup_failed']]) {
+      const child = Object.assign(new EventEmitter(), { unref() {} });
+      const result = openNgrokCredentialDialog({ platform, root, spawnFn: (file, args, options) => {
+        assert.deepEqual(args, platform === 'win32'
+          ? ['-NoProfile', '-STA', '-File', join(root, 'scripts', 'configure-ngrok.ps1')]
+          : [join(root, 'scripts', 'configure-ngrok-mac.sh'), '--dialog-only']);
+        assert.ok(file.endsWith(platform === 'win32' ? 'powershell.exe' : '/bash'));
+        assert.deepEqual(options, { cwd: root, windowsHide: true, stdio: 'ignore' });
+        return child;
+      } });
+      child.emit('exit', exitCode);
+      const status = await result;
+      assert.equal(status.ok, exitCode === 0);
+      assert.equal(status.code, resultCode);
+    }
+  }
+  const child = Object.assign(new EventEmitter(), { unref() {} });
+  const result = openNgrokCredentialDialog({ platform: 'win32', root, spawnFn: () => child });
+  child.emit('error', Error('private native diagnostic'));
+  const failure = await result;
+  assert.equal(failure.code, 'launch_failed');
+  assert.doesNotMatch(failure.error, /private native diagnostic/);
+});
 
 test('dedicated launcher resumes only the isolated creative mode, once, and cannot forget a live grant',async t=>{
   let runs=0, forgotten=0;

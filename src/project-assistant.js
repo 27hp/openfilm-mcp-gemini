@@ -40,8 +40,7 @@ function renderFirstBindGuide(s) {
     startBar.hidden = !canStart;
     if (canStart) {
       $('step1ConnectBtn').textContent = retry ? '立即重新连接' : '立即开启本次连接';
-      $('step1ConnectBtn').disabled = phase === 'closing' || busy || !!s.ngrok?.task?.running;
-      if ($('ngrokPrecheck')) $('ngrokPrecheck').hidden = s.ngrok ? !!s.ngrok.ready : s.ngrokReady !== false;
+      $('step1ConnectBtn').disabled = $('toggle').disabled || !!s.ngrok?.task?.running;
       if ($('step1RememberHint')) {
         $('step1RememberHint').textContent = $('continuous')?.checked
           ? '✓ 已勾选记住本工程授权（30 天内同一工程免重绑）'
@@ -193,13 +192,16 @@ function renderNgrok(s) {
   if (!pre) return;
   const info = s.ngrok || {};
   const task = info.task || {};
+  const credential = info.credential || {};
+  const awaitingUser = credential.phase === 'awaiting_user';
+  const hasCredentialStatus = !!credential.phase && credential.phase !== 'idle';
   const ready = info.ready !== undefined ? !!info.ready : s.ngrokReady !== false;
-  pre.hidden = ready;
-  if (ready) return;
+  pre.hidden = ready && !hasCredentialStatus;
+  if (pre.hidden) return;
   const binOk = !!info.binaryReady;
   const credOk = !!info.credentialReady;
   $('downloadNgrok').hidden = binOk;
-  $('downloadNgrok').disabled = !!task.running || busy;
+  $('downloadNgrok').disabled = !!task.running || busy || awaitingUser;
   $('ngrokBinaryStatus').textContent = binOk
     ? '✓ 官方 ngrok 已下载并通过校验'
     : task.running
@@ -213,15 +215,22 @@ function renderNgrok(s) {
       ? `已下载 ${percent}%` + (task.total ? `（${formatSize(task.received)} / ${formatSize(task.total)}）` : '')
       : '正在下载…';
   }
-  $('ngrokTokenRow').hidden = !binOk;
-  $('ngrokTokenStatus').textContent = credOk
-    ? '✓ Authtoken 已加密保存到当前用户的系统安全存储'
-    : '请由用户接管并在本机安全输入框中保存 ngrok Authtoken';
-  $('configureNgrokToken').disabled = !!task.running || busy;
+  $('ngrokTokenRow').hidden = !binOk && !hasCredentialStatus;
+  const tokenStatus = ({
+    awaiting_user: '等待你在本机安全输入框保存或取消。',
+    saved: '本次 Authtoken 已加密保存到系统安全存储。',
+    cancelled: '已取消。本次未保存 Authtoken。',
+    error: '本次 Authtoken 配置未完成。',
+  })[credential.phase] || (credOk
+    ? 'Authtoken 已加密保存到系统安全存储。'
+    : '请接管并在本机安全输入框保存 Authtoken。');
+  if ($('ngrokTokenStatus').textContent !== tokenStatus) $('ngrokTokenStatus').textContent = tokenStatus;
+  $('configureNgrokToken').disabled = !!task.running || busy || awaitingUser;
   $('forgetNgrokToken').hidden = !credOk;
-  $('forgetNgrokToken').disabled = !!task.running || busy;
-  $('ngrokTaskError').hidden = !task.error;
-  $('ngrokTaskError').textContent = task.error || '';
+  $('forgetNgrokToken').disabled = !!task.running || busy || awaitingUser;
+  const error = credential.error || task.error;
+  $('ngrokTaskError').hidden = !error;
+  $('ngrokTaskError').textContent = error || '';
 }
 function renderPreviewSheet(s) {
   const box = $('previewSheetBox');
@@ -418,7 +427,8 @@ function render(s) {
   $('one').hidden=$('two').hidden=!!s.offline;
   $('status').textContent=local?'已断开公网 · 本机待审':closed?'连接已结束':ready?(s.token?'已授权':'等待授权'):waiting?'等待回调':s.active?'正在连接':'本机就绪';
   $('toggle').textContent=retry?'重新连接':closed?'已结束':local?'结束待审':s.active?'断开连接':'开启本次连接';
-  $('toggle').disabled=(closed&&!retry)||phase==='closing'||busy;
+  $('toggle').disabled=(closed&&!retry)||phase==='closing'||busy||
+    (!s.active && s.ngrok?.credential?.phase === 'awaiting_user');
   $('toggle').className=s.active?'stop':'';
   const n=Math.max(0,Math.ceil((s.expires-Date.now())/1000));
   $('time').textContent=s.expires?(local?'待审剩余 ':'')+[Math.floor(n/60),n%60].map(x=>String(x).padStart(2,'0')).join(':'):'';
@@ -515,8 +525,9 @@ async function sync(action,value) {
     if (action === 'exportKeyframes' || action === 'openKeyframesDir') keyframeUiError = '';
   }
   try {
+    const command = action === 'configureNgrokToken' ? {action} : {action,run:state?.run,value};
     const r=await fetch(action?'/control':'/status',{method:action?'POST':'GET',headers:{'x-local-key':key,'content-type':'application/json'},
-      body:action?JSON.stringify({action,run:state?.run,value}):undefined,signal:AbortSignal.timeout(action==='pastePlan'?30000:action==='configureNgrokToken'?120000:6500)});
+      body:action?JSON.stringify(command):undefined,signal:AbortSignal.timeout(action==='pastePlan'?30000:6500)});
     const s=await r.json();
     if (request!==seq) return;
     if(!r.ok) {

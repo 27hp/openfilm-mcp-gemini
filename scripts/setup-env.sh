@@ -157,7 +157,11 @@ if [[ "${1:-}" != "--reconfigure" && -f "$MARKER_FILE" ]] && /usr/bin/security f
   echo "[4/4] 已检测到当前 macOS 登录钥匙串加密保存的 ngrok Authtoken。"
 else
   echo "[4/4] 即将弹出本机 ngrok Authtoken 钥匙串加密配置框..."
-  bash "$SCRIPT_DIR/configure-ngrok-mac.sh"
+  bash "$SCRIPT_DIR/configure-ngrok-mac.sh" || {
+    credential_exit=$?
+    echo "[!] 尚未完成 ngrok Authtoken 配置。请在工作台重新打开本机安全输入框。" >&2
+    exit "$credential_exit"
+  }
 fi
 
 if [[ -n "$NODE_BIN" ]]; then

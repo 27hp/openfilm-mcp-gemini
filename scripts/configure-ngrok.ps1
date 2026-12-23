@@ -14,7 +14,7 @@ $form.TopMost = $true
 $form.Font = New-Object System.Drawing.Font('Segoe UI',10)
 $label = New-Object System.Windows.Forms.Label
 $label.SetBounds(20,14,472,50)
-$label.Text = "Paste your ngrok Authtoken below. It will be encrypted for this Windows account. Saving does not start a tunnel."
+$label.Text = "Your turn: paste your ngrok Authtoken here. Save it locally for this Windows account."
 $box = New-Object System.Windows.Forms.TextBox
 $box.UseSystemPasswordChar = $true
 $box.SetBounds(20,68,472,28)
@@ -41,15 +41,26 @@ $save.Add_Click({
     $null = [IO.Directory]::CreateDirectory($dir)
     $secret = ConvertTo-SecureString $box.Text.Trim() -AsPlainText -Force
     $sealed = ConvertFrom-SecureString -SecureString $secret
-    [IO.File]::WriteAllText((Join-Path $dir 'ngrok.dpapi'),$sealed,[Text.Encoding]::ASCII)
+    $target = Join-Path $dir 'ngrok.dpapi'
+    $temp = Join-Path $dir ([Guid]::NewGuid().ToString('N') + '.dpapi')
+    [IO.File]::WriteAllText($temp, $sealed, [Text.Encoding]::ASCII)
+    if ([IO.File]::Exists($target)) {
+      [IO.File]::Replace($temp, $target, [NullString]::Value)
+    } else {
+      [IO.File]::Move($temp, $target)
+    }
     $form.DialogResult = 'OK'
-    $form.Close()
   } catch {
     $hint.Text = 'Could not save this credential. Check Windows permissions.'
   } finally {
     $box.Clear()
     if ($secret) { $secret.Dispose() }
+    if ($temp -and [IO.File]::Exists($temp)) {
+      Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
+    }
   }
 })
 $form.Add_Shown({$form.Activate(); $box.Focus()})
-try { $null = $form.ShowDialog() } finally { $box.Clear(); $form.Dispose() }
+try { $result = $form.ShowDialog() } finally { $box.Clear(); $form.Dispose() }
+if ($result -eq [System.Windows.Forms.DialogResult]::OK) { exit 0 }
+exit 2

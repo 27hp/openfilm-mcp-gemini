@@ -119,7 +119,7 @@
 <p id="guide">连接后在 Gemini 对话中直接描述想要的剪辑效果。</p>
 <div class="step1-start" id="step1StartBar" hidden>
 <div class="ngrok-precheck" id="ngrokPrecheck" hidden>
-<b>首次使用提醒：本机尚未就绪 ngrok 隧道环境</b>
+<b>准备本机 ngrok</b>
 <div class="ngrok-step">
 <span id="ngrokBinaryStatus">正在检测官方 ngrok…</span>
 <button type="button" id="downloadNgrok">一键下载并校验官方 ngrok</button>
@@ -129,9 +129,9 @@
 <span id="ngrokProgressText"></span>
 </div>
 <div class="ngrok-step" id="ngrokTokenRow" hidden>
-<span id="ngrokTokenStatus">请由用户接管并在本机安全输入框中保存 ngrok Authtoken</span>
+<span id="ngrokTokenStatus" role="status">请接管并在本机安全输入框保存 Authtoken。</span>
 <div class="line"><button type="button" id="openNgrokDashboard">打开 ngrok 官方控制台</button><button type="button" id="configureNgrokToken">打开本机安全输入框</button></div>
-<small>Agent 只负责打开官方控制台和本机输入框，不会登录、读取密码或接触 Token。请你接管浏览器登录并复制 Token，再粘贴到本机安全输入框。页面和 Agent 只收到“已保存”或“未完成”。无需安装 Node.js / npm，也无需先运行环境脚本。</small>
+<small>请接管浏览器，在官方控制台登录并复制 Authtoken，再粘贴到本机安全输入框。密码只在官方站点输入，Authtoken 只在本机窗口输入。Agent 可以打开入口并查看配置状态。</small>
 <button type="button" id="forgetNgrokToken" hidden>忘记已保存的 Authtoken</button>
 </div>
 <p role="alert" id="ngrokTaskError" class="wb-alert" hidden></p>

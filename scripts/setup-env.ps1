@@ -110,10 +110,13 @@ if (Test-Path -LiteralPath $DpapiFile) {
 } else {
   Write-Host "[4/4] 即将弹出本机 ngrok Authtoken 加密配置窗口（仅加密保存在当前 Windows 账户，不写入项目目录）..." -ForegroundColor Cyan
   & (Join-Path $PSScriptRoot 'configure-ngrok.ps1')
+  $CredentialExit = $LASTEXITCODE
   if (Test-Path -LiteralPath $DpapiFile) {
     Write-Host "      ngrok Authtoken 已加密保存。" -ForegroundColor Green
   } else {
     Write-Host "[!] 尚未保存 ngrok Authtoken；需要联网连接 Gemini 前请再次运行本脚本或 scripts\configure-ngrok.ps1。" -ForegroundColor Yellow
+    if ($CredentialExit -eq 2) { exit 2 }
+    exit 1
   }
 }
 
