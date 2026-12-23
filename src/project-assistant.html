@@ -75,7 +75,7 @@
 <h3><span class="tut-tag">教程 1</span> 首次连接与 30 天免绑复连（已支持自动注册）</h3>
 <ul class="tut-list">
 <li><b>首次绑定只需 2 步</b>：先勾选上方「记住本工程授权」，点 <b>开启本次连接</b> → 点「打开 Gemini 连接器」→ 选 <code>+ Custom</code>，粘贴本页的 <b>MCP Server URL</b> 直接点 <b>「下一个 / Next」</b>（已内置 Google 回调白名单自动注册，无需填客户端 ID 或手动复制回调）。</li>
-<li><b>核对编号保存</b>：等待页出现后回到本页第 2 步，直接点 <b>「核对一致，一键批准」</b>，等待页会自动回跳完成授权；最后把连接器保存为 <b>OpenFilmCut</b> 即可。</li>
+<li><b>核对授权</b>。在等待页点「到本机工作台确认」，编号会自动填入。确认工程与授权范围后点「核对并批准」，再回 Gemini 保存连接器。</li>
 <li><b>日常秒连</b>：同一工程下次直接从选择页点 <b>「继续上次剪辑」</b> 自动复连；若右侧「工具同步」显示“待同步”，去 <code>gemini.google.com/devmode</code> → Tool schemas 点一次 <b>Sync schema</b>。</li>
 </ul>
 </div>
@@ -150,10 +150,10 @@
 </div>
 <div class="bind-steps">
 <div class="bind-sub" id="bindSub1"><span class="bind-num">1</span><div><b>开启本机连接</b><span>勾选「记住本工程授权」，点击上方 <b>「立即开启本次连接」</b>，下方自动生成你的专属 <code>MCP Server URL</code>。</span></div></div>
-<div class="bind-sub" id="bindSub2"><span class="bind-num">2</span><div><b>在 Gemini 粘贴网址直接点「下一个」</b><span>点击 <a href="https://gemini.google.com/customize/connectors" target="_blank" rel="noreferrer">打开 Gemini 连接器 ↗</a> → 点 <code>+ Custom</code> → 将下方 <code>MCP Server URL</code> 粘贴进「MCP 服务器网址」框，<b>无需展开其他设置，直接点右下角「下一个 / Next」</b>（本机自动完成 Google 官方回调白名单注册）。</span></div></div>
-<div class="bind-sub" id="bindSub3"><span class="bind-num">3</span><div><b>本机一键批准并保存为 OpenFilmCut</b><span>等待页出现后回到本页第 2 步，直接点 <b>「核对一致，一键批准」</b>（无需复制粘贴 16 位编号），等待页会自动回跳完成授权；也可在下方手动粘贴编号作为备用。最后将连接器名称保存为 <b>OpenFilmCut</b>。右侧回执 <b>授权 = 已通过</b>、<b>工具同步 = 已同步</b> 即完成！</span></div></div>
+<div class="bind-sub" id="bindSub2"><span class="bind-num">2</span><div><b>接管 Gemini 并添加连接器</b><span>打开 <a href="https://gemini.google.com/customize/connectors" target="_blank" rel="noreferrer">Gemini 连接器 ↗</a>，如有登录提示请亲自登录。选择 <code>+ Custom</code>，粘贴本页的 <code>MCP Server URL</code>，无需展开其他设置，点击 <b>「下一个 / Next」</b>。</span></div></div>
+<div class="bind-sub" id="bindSub3"><span class="bind-num">3</span><div><b>核对并批准</b><span>在等待页点「到本机工作台确认」，编号会自动填入。确认工程与授权范围后点「核对并批准」，再回 Gemini 保存为 <b>OpenFilmCut</b>。若无法打开本机页面，可把等待页的 16 位编号粘贴到下方。</span></div></div>
 </div>
-<div class="bind-relink"><b>已有 OpenFilmCut 换新工程？</b> 在连接器页对已有 <code>OpenFilmCut</code> 先点 <code>Disconnect</code> 再点 <code>Connect</code>，按提示粘回 16 位核对码即可（旧版手动连接器如需手动交回调，可展开下方兼容选项）。</div>
+<div class="bind-relink"><b>已有 OpenFilmCut 换新工程？</b> 在连接器页对已有 <code>OpenFilmCut</code> 先点 <code>Disconnect</code> 再点 <code>Connect</code>，随后在等待页点「到本机工作台确认」。旧版手动连接器如需填写回调，可展开下方兼容选项。</div>
 </div>
 </details>
 <div id="setup" hidden>
@@ -170,8 +170,8 @@
 </div></div>
 <div class="step" id="two"><div class="number">2</div><div><h2>核对授权</h2><p id="auth">确认域名后，将等待页的 16 位编号粘贴到这里。</p>
 <div class="sync-action" id="devmodeSyncBox" hidden><a href="https://gemini.google.com/devmode" target="_blank" rel="noreferrer">打开 Gemini Developer Mode → Tool schemas 点 Sync schema ↗</a></div>
-<div class="line" id="confirm" hidden><input id="code" placeholder="备用：粘贴核对编号" autocomplete="off" autocapitalize="off" spellcheck="false" translate="no"><button id="approve">核对并批准</button></div>
-<button type="button" id="approvePending" class="primary-btn" hidden>核对一致，一键批准</button></div></div>
+<div class="line" id="confirm" hidden><input id="code" aria-label="16 位核对编号" placeholder="粘贴核对编号" autocomplete="off" autocapitalize="off" spellcheck="false" translate="no"><button id="approve" class="primary-btn">核对并批准</button></div>
+</div></div>
 <div class="step" id="three"><div class="number">3</div><div><h2>让 Gemini 大胆重剪</h2>
 <p>保存为 <b>OpenFilmCut</b>。在新对话输入 @ 并选中它。可手动附上原片预览，再粘贴剪辑指令。遇到 submit_plan 提示，选「允许一次」。</p>
 <div class="kf-box" id="keyframeBox">

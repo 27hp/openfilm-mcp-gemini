@@ -554,10 +554,11 @@ export async function generateProjectKeyframes(copy, assets, rawOptions = {}, { 
   const options = { ...normalizeKeyframeOptions(rawOptions), maxAttachments };
   const { ffmpegDir } = runtimes();
   if (!ffmpegDir) throw Error('未找到 OpenFilm 随附的 FFmpeg 运行时。');
-  const ffmpegBin = join(ffmpegDir, 'ffmpeg.exe');
-  const ffprobeBin = join(ffmpegDir, 'ffprobe.exe');
+  const executableSuffix = process.platform === 'win32' ? '.exe' : '';
+  const ffmpegBin = join(ffmpegDir, `ffmpeg${executableSuffix}`);
+  const ffprobeBin = join(ffmpegDir, `ffprobe${executableSuffix}`);
   if (!existsSync(ffmpegBin) || !existsSync(ffprobeBin)) {
-    throw Error('未找到本机 ffmpeg.exe 或 ffprobe.exe。');
+    throw Error('未找到本机 ffmpeg 或 ffprobe。');
   }
 
   const scoped = { data: copy.folder };

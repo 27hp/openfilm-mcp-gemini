@@ -1,4 +1,4 @@
-# OpenFilm AI 剪辑工作台 v0.3.2（网页版 Gemini × OpenFilm 0.5.7 / 0.5.8 · Windows & macOS）
+# OpenFilm AI 剪辑工作台 v0.3.3（网页版 Gemini × OpenFilm 0.5.7 / 0.5.8 · Windows & macOS）
 
 让 **网页版 Gemini** 通过「**原生附件看画面/听节奏 + `@OpenFilmCut` MCP 自动控时间线与编写 HTML/Canvas 代码动效**」双通道，在安全隔离的独立工程副本上完成剪辑，并**免网页审核自动直推本机 OpenFilm 桌面版**实时预览与多轮迭代。
 
@@ -15,43 +15,36 @@
 ### 前置环境
 
 1. 已安装 **OpenFilm 0.5.7 或 0.5.8** 桌面版（Windows 默认 `C:\Program Files\OpenFilm`，macOS 默认 `/Applications/OpenFilm.app`，工作台直接复用其自带的 Node 与 FFmpeg 运行时）。
-2. 已安装 **Node.js**（仅首次运行环境脚本安装 `oidc-provider` 依赖时需要 `npm`）。
-3. 拥有一个免费的 **[ngrok](https://dashboard.ngrok.com/) Authtoken**（每台电脑使用自己的凭据：Windows 加密保存在当前账户 `%LOCALAPPDATA%\OpenFilmAIWorkbench\ngrok.dpapi`，macOS 加密保存在当前登录用户的**系统钥匙串 Keychain**，绝不进入代码仓库）。
-4. 网页版 Gemini 账号已开启自定义连接器入口（打开 `https://gemini.google.com/devmode` 开启 Developer Mode 后可访问 `https://gemini.google.com/customize/connectors`）。
+2. 拥有一个免费的 **[ngrok](https://dashboard.ngrok.com/) Authtoken**。工作台使用 Windows DPAPI 或 macOS 钥匙串加密保存凭据。
+3. 网页版 Gemini 已开启自定义连接器入口。打开 `https://gemini.google.com/devmode` 开启 Developer Mode。
 
-### 第一步：首次配置环境（仅需运行一次）
+发布包自带 OAuth 依赖，复用 OpenFilm 自带的 Node，解压后可直接启动。若从源码运行，可用 `npm ci --prefix runtime/oidc --ignore-scripts` 安装依赖。
 
-克隆仓库或解压发布包后：
-- **Windows**：双击根目录的 **`首次配置运行环境.cmd`**（自动执行 `scripts\setup-env.ps1`）
-- **macOS**：双击根目录的 **`首次配置运行环境.command`**（自动执行 `scripts/setup-env.sh`；*若首次双击浏览器下载的解压包提示“无法验证开发者”，在 Finder 中按住 `Control` 右键点击该文件 → 选「打开」即可，或在终端运行一次 `xattr -cr .`*）
-
-自动完成以下 4 步：
-- 自动检测本机 OpenFilm 安装路径（Windows `Program Files` / macOS `/Applications/OpenFilm.app`）；
-- 自动安装 OAuth 依赖 `oidc-provider@9.16.2` 到 `tests/.tmp/oidc-runtime`；
-- 自动下载并校验官方签名版 `ngrok`（Windows 核对 `ngrok, Inc.` Authenticode 数字签名，macOS 自动匹配 `arm64`/`amd64` 并核对 Apple Developer ID `codesign` 数字签名）；
-- 自动弹出本机密码框加密保存你的 `ngrok Authtoken`（Windows DPAPI / macOS Keychain），并执行 `doctor` 环境自检。
-
-### 第二步：选择工程并连接 `@OpenFilmCut`
+### 第一步：启动并选择工程
 
 1. 在 OpenFilm 桌面版中将素材导入工程 `assets/` 并保存。
 2. 启动连接工作台：
    - **Windows**：双击 **`用 Gemini 剪辑工程.cmd`**
    - **macOS**：双击 **`用 Gemini 剪辑工程.command`**
-   - 可直接在输入框粘贴工程文件夹路径（或 `film.html` 路径），也可点「浏览文件夹…」在系统窗口（Windows 地址栏窗口 / macOS 原生 Finder）中选择；
+   - 点击最近工程卡片，或粘贴工程文件夹及 `film.html` 路径。也可以点「浏览文件夹…」。
    - 若之前勾选过记住授权，直接点顶部的 **「继续上次剪辑」** 即可秒连。
-3. **准备 ngrok。** Agent 可以下载并校验官方 ngrok、打开官方控制台和本机安全输入框。请接管浏览器，亲自在 ngrok 登录并复制 Authtoken，只粘贴到本机安全输入框。凭据由 Windows DPAPI 或 macOS 钥匙串保存，工作台页面只显示配置状态。等待输入期间可以刷新工作台。若取消，可重新打开安全输入框。
-4. 进入连接工作台后（页面顶部带有实时高亮的 **5 步操作流程图**，第 1 步内置 **自动注册首次绑定向导** 与 `ngrok` 环境自检提醒）：
-   - 勾选「记住本工程授权（最长 30 天）」，点击 **「开启本次连接」**（或第 1 步内的「立即开启本次连接」）；
-   - **首次登记连接器（已支持 Google 回调白名单自动注册）**：若看不到 `+ Custom`，先点页面上的 `打开 Gemini Developer Mode ↗` 开启开发者模式；随后打开 `gemini.google.com/customize/connectors` → `+ Custom`，粘贴工作台显示的 **`MCP Server URL`** 直接点 **「下一个 / Next」**（无需展开其他设置填写 Client ID 或手动复制回调 URI），将弹出的 **16 位核对编号**粘回工作台第 2 步批准，最后保存名称为 **`OpenFilmCut`** 即可（同时向下兼容旧版手动 `openfilm-project` 连接器）。
+### 第二步：配置 ngrok 并连接 `@OpenFilmCut`
+
+1. **准备 ngrok。** Agent 可以下载并校验官方 ngrok、打开官方控制台和本机安全输入框。请接管浏览器，亲自在 ngrok 登录并复制 Authtoken，只粘贴到本机安全输入框。凭据由 Windows DPAPI 或 macOS 钥匙串保存，工作台页面只显示配置状态。等待输入期间可以刷新工作台。若取消，可重新打开安全输入框。
+2. **由你确认连接。** 点击「开启本次连接」，可自行决定是否勾选「记住本工程授权（最长 30 天）」。
+   - Agent 可以打开 Gemini 连接器页并指示要使用的 **`MCP Server URL`**。如需登录，请接管并亲自在 Gemini 登录。选择 `+ Custom`，粘贴地址并点击「下一个 / Next」。
+   - 核对等待页域名后，点「到本机工作台确认」自动带入编号。确认工程与授权范围后点「核对并批准」，再回 Gemini 保存为 **`OpenFilmCut`**。若链接无法打开本机工作台，可手动粘贴等待页上的 16 位编号。
    - *提示：若重连旧 `OpenFilmCut` 时右侧「工具同步」显示“待同步”，点击第 2 步自动出现的 `打开 Gemini Developer Mode → Sync schema ↗` 同步一次即可。*
 
 ### 第三步：一键抽关键帧/音频 → Gemini 剪辑 → 直推桌面版
 
 1. 在工作台第 3 步点击 **「生成关键帧并打开文件夹」**（需要调帧数或提取 `.mp3` 音乐/口播时，先点旁边的 **「调整抽帧与音频 ▾」**）。
-2. 在自动弹出的资源管理器窗口按 `Ctrl+A` 全选图片/音频拖入网页版 Gemini 对话框（注意网页版单次上限 10 个附件），再回工作台点 **「复制附图说明（发给 Gemini）」** 粘贴。
+2. 在文件夹里全选图片和音频，拖入网页版 Gemini。工作台会按 10 个附件的上限打包，并在附图说明中列出输出内容。把附图说明一并粘贴到对话里。
 3. 在 Gemini 输入 `@OpenFilmCut` 并选中，发送剪辑与动效需求（可直接复制工作台教程里的实战提示词模板）。
 4. 当 Gemini 预检通过、弹出 **「要允许 Gemini 使用 “submit plan” 吗？」** 卡片时（此时工作台右侧也会实时高亮提醒），点击 **「始终允许」**（推荐，后续多轮连续修改免重复点击）或 **「允许一次」**。
 5. 方案会自动写入独立副本并**直推刷新到本机 OpenFilm 桌面版**；想改节奏、换镜头、加转场或改代码动效，**直接在同一个 Gemini 对话里继续说修改要求**即可连续迭代。需要回退可在 OpenFilm 桌面版按 `Ctrl+Z` 或使用「版本历史」。
+6. 点击 **「导出当前成片画面拼图」**，可把当前时间线的画面发回 Gemini 审片。确认后点 **「另存为正式工程」**，将副本保存到 OpenFilm 工程库。同名时会自动加后缀。
+7. 完成后点 **「关闭隧道并退出工作台」**。工程选择页还提供旧临时副本清理。
 
 ---
 
@@ -86,7 +79,7 @@
 2. 确认本轮域名和风险提示，将原授权页的 16 位编号粘回助手，点「核对并批准」，再回到原页点「检查确认结果」。等待页编号约 2 分钟有效。保存时给应用起一个可辨认的新名称。
 3. 在 Gemini 新对话键入 @ 并选中本轮应用，发送助手里的测试指令。只有工程摘要、时间线、方案预检三个工具实际返回成功才显示 3 / 3。测试完成请点「结束联调」。仅关闭网页不会停止隧道。Cloudflare 每轮最长 2 小时，下一轮需换新地址和回调。
 
-助手只在本机提供控制界面。默认只读模式开放三项工具。三种待审模式额外允许提交方案，必须在本机编辑器确认才会应用。依赖本机 `tests/.tmp/oidc-runtime/node_modules/oidc-provider` 9.16.2 和已校验的 `tests/.tmp/cloudflared-2026.12.2.exe`。这两个运行依赖未打进通用 ZIP。可通过 `npm run test:gemini` 在不开放公网的情况下验证。脱敏结果在 `tests/.tmp/gemini-assistant-status.json`，不存回调地址、核对编号或令牌。
+助手只在本机提供控制界面。默认只读模式开放三项工具。三种待审模式额外允许提交方案，必须在本机编辑器确认才会应用。通用 ZIP 已包含 OAuth 运行时。使用 Cloudflare 联调时仍需本机已校验的 `tests/.tmp/cloudflared-2026.12.2.exe`。可通过 `npm run test:gemini` 在本地回环验证。脱敏结果在 `tests/.tmp/gemini-assistant-status.json`。
 
 ### TrailerVerify 单轮纠错与待审
 
@@ -236,6 +229,6 @@ node --test --test-concurrency=1 tests/editor-review.test.mjs tests/gemini-revie
 | `src\config.mjs` / `src\launcher.mjs` / `src\studio.mjs` | 数据目录、隔离环境变量、运行时定位、路径保护与 Studio 生命周期 |
 | `plugin\web-ai-bridge\` | `openfilm_plan` 核心协议编译器（原生转场、内置标题、`op: "page"` 代码动效） |
 | `tests\` | 单元、协议、启动器、关键帧、自动直推与端到端回归测试 |
-| `scripts\package.mjs` | 生成带 UTF-8 文件名与 Unix `0755` 可执行权限位的跨平台交付 ZIP（`../dist/openfilm-ai-workbench-0.3.2.zip`） |
+| `npm run package` | 生成含 OAuth 运行时、带 UTF-8 文件名与 Unix `0755` 权限位的 ZIP（`../dist/openfilm-ai-workbench-0.3.3.zip`） |
 | `docs\` | 2.0 协议事实索引、路线图、测试报告与提示词模板 |
 | `HANDOFF.md` | 开发与验收里程碑记录 |

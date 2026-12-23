@@ -660,7 +660,13 @@ test('end-to-end CLI worker (--auto-apply) enforces single-Studio exclusivity, k
     clientId: 'openfilm-project',
     endpoint: '/project/mcp',
     redirect: 'https://oauth-redirect-test.googleusercontent.com/r/project-test',
-    command,
+    command: async (action, value, expected = 200) => {
+      if (action === 'approve' && value.startsWith('approve ')) {
+        await command('approvePending', undefined, 409);
+        assert.ok((await snapshot()).pending);
+      }
+      return command(action, value, expected);
+    },
     snapshot,
     until,
   });

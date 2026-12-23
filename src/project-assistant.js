@@ -2,7 +2,13 @@ const $=id=>document.getElementById(id);
 const key=document.querySelector('meta[name="local-key"]').content;
 const defaultThreeHtml=document.querySelector('#three p').innerHTML;
 const syncHint='授权已通过，但尚未收到 Gemini 同步工具列表。若是重新连接已有 OpenFilmCut，请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema，确认工具同步变为「已同步」后再到新对话用 @OpenFilmCut 发起剪辑。';
-let state, busy=false, seq=0, userToggledBindBox=false, keyframeUiError='';
+let state, busy=false, quitting=false, seq=0, userToggledBindBox=false, keyframeUiError='';
+const linkedApproval = /^#approve=([a-f0-9]{16})$/.exec(location.hash)?.[1];
+let focusApproval = Boolean(linkedApproval);
+if (linkedApproval) {
+  $('code').value = linkedApproval;
+  history.replaceState(null, '', location.pathname + location.search);
+}
 function showError(text='') { $('error').hidden=!text; $('error').textContent=text; }
 function showKeyframeError(text='') {
   if (!text || !$('kfResult') || !$('kfStatus')) return false;
@@ -77,8 +83,8 @@ function renderFirstBindGuide(s) {
     badge.className = 'bind-badge active';
     badge.textContent = s.reused ? '重新关联步骤' : '自动注册已完成';
     summary.textContent = s.reused
-      ? '已有 OpenFilmCut：在连接器页重连后点下方第 2 栏「核对一致，一键批准」（点击展开首次新建教程）'
-      : '等待页出现后点下方第 2 栏「核对一致，一键批准」（无需复制粘贴），最后保存名称为 OpenFilmCut';
+      ? '重新关联 OpenFilmCut 后，在等待页点「到本机工作台确认」'
+      : '在等待页点「到本机工作台确认」，批准后回 Gemini 保存为 OpenFilmCut';
   } else if (waiting) {
     badge.className = 'bind-badge active';
     badge.textContent = '绑定第 2 步';
@@ -447,19 +453,24 @@ function render(s) {
         : '收到有效方案就会断开。本次连接最长 2 小时。请使用工程连接器 OpenFilmCut。');
   const pendingNow = ready && s.pending && s.pending > Date.now();
   $('confirm').hidden = !pendingNow;
-  $('approvePending').hidden = !pendingNow;
-  $('approvePending').disabled = busy || s.approval === 'checking';
-  $('approvePending').textContent = s.approval === 'checking' ? '正在批准…' : '核对一致，一键批准';
+  $('approve').disabled = busy || s.approval === 'checking';
   $('auth').textContent=needsSync?'授权已通过，等待工具列表同步。请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema，确认右侧「工具同步」变为「已同步」。':s.token?'授权成功。首次添加请保存连接器，已有 OpenFilmCut 可直接回到原对话。':s.pending&&s.pending<=Date.now()?'编号已过期，回 Gemini 重新连接。':
-    ({checking:'正在批准，等待授权页自动回跳…',approved:'已批准。等待页会自动回跳；若未自动跳转，请回原授权页点「检查确认结果」。',duplicate:'已批准，等待页会自动回跳；也可回原页检查。',unknown:'编号不匹配，请重试。',expired:'编号过期，请重新连接。'})[s.approval]||'确认域名后，请直接点下方「核对一致，一键批准」；也可将等待页的 16 位编号粘贴到这里。';
+    ({checking:'正在批准，等待授权页自动回跳…',approved:'已批准。等待页会自动回跳。如未跳转，请回原授权页点「检查确认结果」。',duplicate:'已批准，等待页会自动回跳。',unknown:'编号不匹配，请重试。',expired:'编号过期，请重新连接。'})[s.approval]||'在等待页点「到本机工作台确认」可带入编号，也可以手动粘贴编号。';
   if(s.reused){
     $('setup').hidden=true;
     if(s.token) $('auth').textContent=needsSync
       ? '授权已通过，等待工具列表同步。请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema，确认右侧「工具同步」变为「已同步」。'
       : continuous?'已授权。提交后可继续剪辑。':autoApply?'本次授权成功。方案通过预检后将自动应用并推送至桌面版。':'本次授权成功。项目提交后自动断开。';
-    if(!s.token&&!s.pending&&!s.approval&&!closed) $('auth').textContent='若出现授权核对页，直接点下方「核对一致，一键批准」。';
+    if(!s.token&&!s.pending&&!s.approval&&!closed) $('auth').textContent='请在 Gemini 重新关联，等待出现授权核对页。';
   }
   if (waiting) $('auth').textContent='在 Gemini 粘贴地址点「下一个」后将自动弹出 16 位核对码（若已打开旧授权页，请保留该页并在第一步提交回调）。';
+  if (pendingNow && linkedApproval === $('code').value && !s.approval) {
+    $('auth').textContent='已带入授权等待页的编号。确认工程与授权范围后，点击「核对并批准」。';
+    if (focusApproval) {
+      $('approve').focus();
+      focusApproval = false;
+    }
+  }
   if (closed || local) $('auth').textContent='连接已断开。';
   if(s.cacheFailed && s.token && !closed && !local) $('guide').textContent='本次授权已通过，未能保存工程连接器的回调地址。';
   $('token').textContent=local||closed?'已断开':s.token?'已通过':'等待中';
@@ -518,7 +529,7 @@ function render(s) {
   $('quitWorkbench').disabled = false;
 }
 async function sync(action,value) {
-  if (busy) return;
+  if (busy || quitting) return;
   const request=++seq;
   if(action){
     busy=true;showError();
@@ -538,7 +549,7 @@ async function sync(action,value) {
     busy=false; render(s);
   } catch {
     if(request!==seq) return;
-    const message = '本机助手未响应（请确认启动工作台的黑色命令行窗口未关闭；若已关闭请重新双击「用 Gemini 剪辑工程.cmd」）。';
+    const message = '本机助手未响应。请重新打开「用 Gemini 剪辑工程」。';
     if (action === 'exportKeyframes' || action === 'openKeyframesDir') showKeyframeError(message);
     else showError(message);
   }
@@ -564,19 +575,26 @@ $('desktop').onclick=()=>sync('openDesktop');
 $('undoAuto').onclick=()=>{if(confirm('撤销最近一次 AI 修改，恢复到上一版本？'))sync('undoLast');};
 $('editor').onclick=()=>sync('openEditor');
 $('forget').onclick=()=>{if(confirm('清除此工程的本机授权？下次需要重新授权。'))sync('forget');};
-if ($('approvePending')) $('approvePending').onclick=()=>sync('approvePending');
 if ($('quitWorkbench')) $('quitWorkbench').onclick=async()=>{
+  if (!state || quitting) return;
   if(!confirm('关闭隧道并退出本机工作台？当前副本工作台也会停止。')) return;
+  quitting = true;
+  seq++;
   for(const button of document.querySelectorAll('button')) button.disabled=true;
   $('status').textContent='正在关闭隧道并退出工作台…';
   try {
-    await fetch('/control',{
+    const response = await fetch('/control',{
       method:'POST',
       headers:{'x-local-key':key,'content-type':'application/json'},
-      body:JSON.stringify({action:'quitWorkbench',run:state?.run}),
+      body:JSON.stringify({action:'quitWorkbench',run:state.run}),
     });
-  } catch {}
-  $('status').textContent='工作台已退出，可以关闭此页面。';
+    if (!response.ok) throw Error((await response.json()).error);
+    $('status').textContent='已请求退出，可以关闭此页面。';
+  } catch (error) {
+    quitting = false;
+    render(state);
+    showError(error instanceof TypeError ? '无法连接本机助手，请确认工作台是否已结束。' : error.message);
+  }
 };
 if ($('downloadNgrok')) $('downloadNgrok').onclick=()=>sync('downloadNgrok');
 if ($('openNgrokDashboard')) $('openNgrokDashboard').onclick=()=>sync('openNgrokDashboard');
@@ -586,6 +604,7 @@ if ($('forgetNgrokToken')) $('forgetNgrokToken').onclick=()=>{
 };
 if ($('exportPreviewSheet')) $('exportPreviewSheet').onclick=()=>sync('exportPreviewSheet',{count:12});
 if ($('openPreviewDir')) $('openPreviewDir').onclick=()=>sync('openPreviewDir');
+$('saveAsProject').onclick=()=>sync('saveAsProject');
 if ($('toggleTutorial')) {
   const applyTutorialOpen = (open) => {
     $('tutorialPanel').hidden = !open;

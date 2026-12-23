@@ -1,9 +1,10 @@
 import { execFile, fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { WORKBENCH_ROOT, assertInsideWorkbench, runtimes } from './config.mjs';
+import { WORKBENCH_ROOT, assertInsideWorkbench, oidcRuntimeEntry, runtimes } from './config.mjs';
 import { controller, serve } from './gemini-assistant.mjs';
 import { bindProjectSession } from './project-copy.mjs';
 import { bindDesktopProject, openCopyInDesktop } from './auto-apply.mjs';
@@ -33,7 +34,7 @@ import {
 const runFile = promisify(execFile);
 
 export async function projectController(id, worker, existing=false, {
-  pickerUrl, previews=false, autoApply, onOwnerChange, openFolder=openFolderInExplorer,
+  pickerUrl, projectLibrary, previews=false, autoApply, onOwnerChange, openFolder=openFolderInExplorer,
   onQuit, openCredentialDialog=openNgrokCredentialDialog,
 } = {}) {
   // Project sessions are intended to apply validated plans locally. Keep the
@@ -48,6 +49,7 @@ export async function projectController(id, worker, existing=false, {
     videoCount:assets.filter(asset => asset.kind === 'video').length,
     audioCount:assets.filter(asset => asset.kind === 'audio').length};
   let importing=false, inbox, local, expiry, kfAbort=null, previewAbort=null;
+  let localUrl = '';
   let preview = { running:false, outDir:'', file:'', name:'', frameCount:0, note:'', error:'' };
   let ngrokTask = { running:false, phase:'', received:0, total:null, percent:null, error:'', ok:false };
   let ngrokCredential = { phase: 'idle' };
@@ -127,9 +129,11 @@ export async function projectController(id, worker, existing=false, {
     if (info.continuous) args.push('--remember');
     if (info.autoApply) args.push('--auto-apply');
     if (worker) return worker(args);
+    if (!existsSync(oidcRuntimeEntry())) throw Error('缺少 OAuth 运行依赖。请使用完整发布包，或运行首次配置脚本。');
     checkAgent();
     return fork(join(WORKBENCH_ROOT,'src/mcp-oidc-cli.mjs'),args,{
       cwd:WORKBENCH_ROOT,windowsHide:true,stdio:['ignore','ignore','ignore','ipc'],execArgv:[],
+      env: { ...process.env, OPENFILM_LOCAL_APPROVAL_URL: localUrl },
     });
   },()=>{},{hasGrants:()=>!!pickerUrl && hasGrants(projectGrantDir(id)), forgetGrants:()=>forgetProject(id)});
   function snapshot() {
@@ -144,6 +148,7 @@ export async function projectController(id, worker, existing=false, {
   }
   return {
     snapshot,
+    setLocalUrl(url) { localUrl = url; },
     async command({action,value,run,...extra}) {
       if(importing) throw Error('正在校验方案，请稍候。');
       if (action === 'exportKeyframes') {
@@ -290,7 +295,7 @@ export async function projectController(id, worker, existing=false, {
         saveTask = { running: true, done: false, error: '', result: null };
         void (async () => {
           try {
-            const res = await saveCopyAsProject({ copyId: id, ...(name ? { name } : {}) });
+            const res = await saveCopyAsProject({ copyId: id, library: projectLibrary, ...(name ? { name } : {}) });
             saveTask = { running: false, done: true, error: '', result: res };
           } catch (err) {
             saveTask = {
@@ -402,6 +407,7 @@ export async function projectController(id, worker, existing=false, {
           throw Error('本次连接已使用。');
         const wantAutoApply = typeof value?.autoApply === 'boolean' ? value.autoApply : info.autoApply;
         if (state.run || state.forgotten) {
+          copy.reloadInputs();
           copy.acceptDesktopChanges();
           if (!wantAutoApply) {
             const fresh = await ensureIsolatedStudio();
@@ -418,7 +424,7 @@ export async function projectController(id, worker, existing=false, {
         await openCopyInDesktop(copy);
         return;
       }
-      if (!['stop','openEditor','openDesktop','undoLast','redirect','approve','approvePending'].includes(action)) throw Error('本页仅用于已选副本。');
+      if (!['stop','openEditor','openDesktop','undoLast','redirect','approve'].includes(action)) throw Error('本页仅用于已选副本。');
       return inner.command({action,value,run});
     },
     async close(){ kfAbort?.abort(); previewAbort?.abort(); await finishLocal(); await inner.close(); },
@@ -426,9 +432,19 @@ export async function projectController(id, worker, existing=false, {
 }
 
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
-  const control=await projectController(process.argv[2],undefined,!process.argv.includes('--fresh'),{onQuit:()=>process.exit(0)});
+  const control=await projectController(process.argv[2],undefined,!process.argv.includes('--fresh'),{
+    onQuit: () => setTimeout(() => void close(), 80),
+  });
   const app=await serve(control,0,true);
+  let closing;
+  const close = () => {
+    closing ??= app.close().catch(() => {
+      console.error('本机助手未能正常退出。');
+      process.exitCode = 1;
+    });
+    return closing;
+  };
   console.log('单次工程助手 '+app.url);
-  for (const signal of ['SIGTERM','SIGINT']) process.once(signal,()=>void app.close());
+  for (const signal of ['SIGTERM','SIGINT']) process.once(signal,()=>void close());
   if (!process.argv.includes('--no-open')) await openBrowser(app.url);
 }

@@ -45,11 +45,11 @@ test('real oidc-provider authorization code, operator decision, PKCE and revocat
   const traces = [];
   const canonical = 'https://workbench.example.test';
   const redirectUri = 'https://oauth-redirect-test.googleusercontent.com/r/openfilm-test';
-  const fixture = { gate, readProject: await bindProject(folder, paths), origin: canonical, redirectUri,
+  const localApprovalUrl = 'http://127.0.0.1:4797';
+  const fixture = { gate, readProject: await bindProject(folder, paths), origin: canonical, redirectUri, localApprovalUrl,
     notify: (notice) => notices.push(notice), record: (event) => events.push(event), trace: (event) => traces.push(event) };
   let active = await activateLocalOidc(fixture);
   t.after(() => active.close());
-  assert.equal(active.approvePending(), 'unknown');
   const jar = new Map();
   const local = async (input, options = {}) => {
     const { jar: cookies = jar, ...init } = options;
@@ -105,7 +105,7 @@ test('real oidc-provider authorization code, operator decision, PKCE and revocat
   assert.equal(resource.resource, active.mcpUrl);
   assert.throws(() => geminiRedirect('https://oauth-redirect-test.googleusercontent.com/r/openfilm-test?x=other'));
 
-  async function obtainCode({ letExpire = false, useDefault = false, scope = mcpReadScope, approveWith = 'receipt' } = {}) {
+  async function obtainCode({ letExpire = false, useDefault = false, scope = mcpReadScope } = {}) {
     jar.clear();
     const verifier = randomBytes(32).toString('base64url');
     const state = randomBytes(18).toString('base64url');
@@ -181,7 +181,6 @@ test('real oidc-provider authorization code, operator decision, PKCE and revocat
           t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 121_000 });
           try {
             assert.equal(active.approve(notice.receipt), 'expired');
-            assert.equal(active.approvePending(), 'expired');
             assert.deepEqual(await (await local(statusUrl)).json(), { state: 'expired' });
             const expired = await local(next);
             assert.equal(expired.status, 410);
@@ -193,13 +192,8 @@ test('real oidc-provider authorization code, operator decision, PKCE and revocat
           return;
         }
         // The fixture simulates the local terminal operator. HTTP cannot call approve().
-        if (approveWith === 'pending') {
-          assert.equal(active.approvePending(), 'approved');
-          assert.equal(active.approvePending(), 'duplicate');
-        } else {
-          assert.equal(active.approve(notice.receipt), 'approved');
-          assert.equal(active.approve(notice.receipt), 'duplicate');
-        }
+        assert.equal(active.approve(notice.receipt), 'approved');
+        assert.equal(active.approve(notice.receipt), 'duplicate');
         assert.deepEqual(await (await local(statusUrl)).json(), { state: 'approved' });
         response = await local(next);
         assert.equal(response.status, 303);
@@ -237,13 +231,14 @@ test('real oidc-provider authorization code, operator decision, PKCE and revocat
         const waiting = await response.text();
         const receipt = waiting.match(/<code>([a-f0-9]{16})<\/code>/)?.[1];
         assert.ok(receipt);
-        return { next, verifier, receipt, state };
+        const link = waiting.match(/href="([^"]+)" target="_blank"/)?.[1];
+        assert.equal(link, localApprovalUrl + '/#approve=' + receipt);
+        return { next, verifier, receipt, state, link };
       }
     }
     assert.fail('no pending interaction');
   }
-  // One-click approval approves the newest pending interaction and the status
-  // endpoint drives the waiting page's automatic reload.
+  // Concurrent requests must be distinguished by their displayed receipt.
   assert.deepEqual(await (await local('/interaction/missing/status')).json(), { state: 'missing' });
   const firstJar = new Map();
   const secondJar = new Map();
@@ -254,7 +249,7 @@ test('real oidc-provider authorization code, operator decision, PKCE and revocat
   const secondStatus = secondPending.next.pathname + '/status';
   assert.deepEqual(await (await local(firstStatus, { jar: firstJar })).json(), { state: 'pending' });
   assert.deepEqual(await (await local(secondStatus, { jar: secondJar })).json(), { state: 'pending' });
-  assert.equal(active.approvePending(), 'approved');
+  assert.equal(active.approve(new URL(secondPending.link).hash.slice('#approve='.length)), 'approved');
   assert.deepEqual(await (await local(firstStatus, { jar: firstJar })).json(), { state: 'pending' });
   assert.deepEqual(await (await local(secondStatus, { jar: secondJar })).json(), { state: 'approved' });
   const secondReload = await local(secondPending.next, { jar: secondJar });
@@ -269,8 +264,8 @@ test('real oidc-provider authorization code, operator decision, PKCE and revocat
   }
   assert.equal(secondCode.origin + secondCode.pathname, redirectUri);
   assert.equal(secondCode.searchParams.get('state'), secondPending.state);
-  assert.equal(active.approvePending(), 'approved');
-  assert.equal(active.approvePending(), 'duplicate');
+  assert.equal(active.approve(firstPending.receipt), 'approved');
+  assert.equal(active.approve(firstPending.receipt), 'duplicate');
   const firstReload = await local(firstPending.next, { jar: firstJar });
   assert.equal(firstReload.status, 303);
   assert.deepEqual(await (await local(firstStatus, { jar: firstJar })).json(), { state: 'submitted' });

@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { readFileSync, existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { WORKBENCH_ROOT, isSupportedHostPlatform, readOpenfilmVersion, SUPPORTED_OPENFILM_VERSIONS, runtimes } from './config.mjs';
+import { WORKBENCH_ROOT, isSupportedHostPlatform, oidcRuntimeEntry, readOpenfilmVersion, SUPPORTED_OPENFILM_VERSIONS, runtimes } from './config.mjs';
 import { geminiRedirect } from './mcp-oidc.mjs';
 import { createRunStatus } from './mcp-oidc-console.mjs';
 import { trailerOps } from './trailer-check.mjs';
@@ -22,7 +22,7 @@ const empty = () => ({ phase: 'idle', calls: Object.fromEntries(tools.map(t => [
 function launch(reviewMode = false, trailerMode = false, creativeMode = false, provider = 'cloudflare', fresh = false, remember = false) {
   if (!SUPPORTED_OPENFILM_VERSIONS.includes(readOpenfilmVersion()) || !runtimes().ffmpegDir)
     throw new Error('请检查 OpenFilm 0.5.7 或 0.5.8 和随附的 ffmpeg。');
-  if (!existsSync(join(temp, 'oidc-runtime/node_modules/oidc-provider/lib/index.js')))
+  if (!existsSync(oidcRuntimeEntry()))
     throw new Error('本机缺少联调依赖 oidc-provider，请查看工作台说明。');
   if (provider === 'ngrok') checkAgent();
   else if (!existsSync(exe) || createHash('sha256').update(readFileSync(exe)).digest('hex') !== sha256)
@@ -188,14 +188,6 @@ export function controller(spawnWorker = launch, save = () => {}, storage = {for
       send({ type: action });
       return;
     }
-    if (action === 'approvePending') {
-      if (state.phase === 'oauth_ready' && state.pending && state.approval !== 'checking') {
-        state.approval = 'checking';
-        send({ value: 'approve-pending' });
-        return;
-      }
-      throw new Error('此步骤已完成或尚未就绪。');
-    }
     if (typeof value !== 'string') throw new Error('缺少输入。');
     if (action === 'redirect' && state.phase === 'awaiting_redirect') {
       let uri;
@@ -255,7 +247,9 @@ export async function serve(control, listenPort = port, projectPage = false) {
   });
   await new Promise((resolve,reject) => { server.once('error',reject); server.listen(listenPort,'127.0.0.1',resolve); });
   host = '127.0.0.1:' + server.address().port;
-  return { url: 'http://' + host, async close() { server.close(); server.closeAllConnections(); await control.close(); } };
+  const url = 'http://' + host;
+  control.setLocalUrl?.(url);
+  return { url, async close() { server.close(); server.closeAllConnections(); await control.close(); } };
 }
 
 export async function resumeConnection(url, page) {

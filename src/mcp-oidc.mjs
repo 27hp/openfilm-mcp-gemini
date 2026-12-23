@@ -1,8 +1,7 @@
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
-import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { WORKBENCH_ROOT } from './config.mjs';
+import { oidcRuntimeEntry } from './config.mjs';
 import { startLocalMcp } from './mcp-local.mjs';
 import { createMcpOAuth, isDynamicClientId, mcpReadScope, mcpReviewScope, projectReviewScope, projectEndpoint, sessionWindowMs } from './mcp-oauth.mjs';
 import { openGrantStore, grantSeconds } from './remember-grant.mjs';
@@ -149,8 +148,7 @@ export function projectRedirectHint(params, resource) {
 }
 
 export async function loadOidcProvider() {
-  const entry = join(WORKBENCH_ROOT, 'tests', '.tmp', 'oidc-runtime', 'node_modules', 'oidc-provider', 'lib', 'index.js');
-  return import(pathToFileURL(entry).href);
+  return import(pathToFileURL(oidcRuntimeEntry()).href);
 }
 
 function listen(server, port = 0) {
@@ -189,7 +187,7 @@ export async function startLocalOidcGate(port = 0) {
   };
 }
 
-export async function activateLocalOidc({ gate, readProject, submitReview, onValidated, previewImages, origin, redirectUri, ttlMs = sessionWindowMs, remember = false, projectCopy = false, autoApply = false, dynamicRegistration = false, binding, storeDir, notify = () => {}, record, trace = () => {} }) {
+export async function activateLocalOidc({ gate, readProject, submitReview, onValidated, previewImages, origin, redirectUri, ttlMs = sessionWindowMs, remember = false, projectCopy = false, autoApply = false, dynamicRegistration = false, binding, storeDir, localApprovalUrl, notify = () => {}, record, trace = () => {} }) {
   if (projectCopy && (!submitReview || (remember && (!storeDir || !/^[a-f0-9]{64}$/.test(binding))))) throw Error('工程授权必须绑定独立副本。');
   // Gemini keeps the original scope on reconnect. Never borrow the test registration.
   const clientId = projectCopy ? 'openfilm-project' : 'openfilm-synthetic';
@@ -306,6 +304,9 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
   }
 
   function interactionPage(res, status, message, receipt, poll = false) {
+    const returnLink = receipt && /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(localApprovalUrl ?? '')
+      ? `<p><a href="${localApprovalUrl}/#approve=${receipt}" target="_blank" rel="noopener noreferrer">到本机工作台确认</a></p>`
+      : '';
     const nonce = poll ? randomBytes(16).toString('base64url') : null;
     const script = nonce ? `<script nonce="${nonce}">(() => {
       const check = async () => {
@@ -322,11 +323,11 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
       setTimeout(check, 1000);
     })();</script>` : '';
     return res.writeHead(status, {
-      'content-type': 'text/html; charset=utf-8', 'referrer-policy': 'no-referrer',
+      'content-type': 'text/html; charset=utf-8', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store',
       'content-security-policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
         + (nonce ? `; script-src 'nonce-${nonce}'; connect-src 'self'` : ''),
     }).end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>OpenFilm 授权</title>
-      <p>${message}</p>${receipt ? `<p>核对编号 <code>${receipt}</code></p><p>在本机助手点「批准」后，此页会自动返回 Gemini；也可将编号复制到本机联调助手或在终端确认，然后回到此页，<a href="">检查确认结果</a>。</p>` : ''}${script}</html>`);
+      <p>${message}</p>${returnLink}${receipt ? `<p>核对编号 <code>${receipt}</code></p><p>批准后此页会自动返回 Gemini。也可以将编号复制到本机助手或在终端确认，再回到此页<a href="">检查确认结果</a>。</p>` : ''}${script}</html>`);
   }
 
   async function resolveRegisteredClient(candidateId) {
@@ -560,15 +561,6 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
         if (!entry) return 'unknown';
         if (entry.exp <= Date.now()) return 'expired';
         if (entry.state !== 'pending') return 'duplicate';
-        entry.state = 'approved';
-        return 'approved';
-      },
-      approvePending() {
-        if (closed || Date.now() >= expiresAt) return 'closed';
-        if (!intake.size) return 'unknown';
-        const entry = [...intake.values()].reverse().find((item) => item.state === 'pending');
-        if (!entry) return 'duplicate';
-        if (entry.exp <= Date.now()) return 'expired';
         entry.state = 'approved';
         return 'approved';
       },

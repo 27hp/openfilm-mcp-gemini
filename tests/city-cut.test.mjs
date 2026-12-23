@@ -2,11 +2,11 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync, fork} from 'node:child_process';
 import {basename, dirname, join} from 'node:path';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync, utimesSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
-import {WORKBENCH_ROOT, runtimes, dataPaths} from '../src/config.mjs';
+import {assertInsideWorkbench, WORKBENCH_ROOT, runtimes, dataPaths} from '../src/config.mjs';
 import {startCityCut} from '../src/city-cut.mjs';
-import {bindProjectSession} from '../src/project-copy.mjs';
+import {bindProjectSession, cleanupProjectCopies, prepareProjectCopyAsync, sessionRoot} from '../src/project-copy.mjs';
 import {bindProject} from '../src/mcp-project.mjs';
 import {inspectStudio} from '../src/studio.mjs';
 import {launchBrowser, makeMedia} from './helpers.mjs';
@@ -468,4 +468,93 @@ test('picker quitWorkbench closes the listener and invokes the background exit c
   }
   assert.equal(quitCalled, true);
   await assert.rejects(fetch(picker.url));
+});
+
+test('project card opens an assistant that exports the current cut, saves a separate project and exits', { timeout: 90000 }, async (t) => {
+  const tmp = join(WORKBENCH_ROOT, 'tests', '.tmp');
+  mkdirSync(tmp, { recursive: true });
+  const root = mkdtempSync(join(tmp, 'workflow-'));
+  const library = join(root, 'Projects');
+  const source = join(library, '风景');
+  makeMedia(source);
+  const film = '<!doctype html><html><head><meta name="viewport" content="width=640, height=360"></head><body><section><video id="clip" src="assets/clip-a.mp4#t=0,2"></video></section></body></html>';
+  writeFileSync(join(source, 'film.html'), film);
+  let context, picker, copyRoot;
+  const opened = [];
+  t.after(async () => {
+    await context?.close();
+    await picker?.close();
+    if (copyRoot) rmSync(assertInsideWorkbench({ data: sessionRoot }, copyRoot), { recursive: true, force: true });
+    rmSync(assertInsideWorkbench({ data: tmp }, root), { recursive: true, force: true });
+  });
+  picker = await startCityCut(0, {
+    projectsRoot: library,
+    worker: () => new EventEmitter(),
+    openFolder: (dir) => { opened.push(dir); return { ok: true }; },
+  });
+  ({ context } = await launchBrowser(join(root, 'browser'), {
+    executablePath: process.env.OPENFILM_TEST_EDGE,
+    viewport: { width: 560, height: 920 },
+  }));
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  await page.goto(picker.url);
+  await page.getByRole('button', { name: /风景/ }).click();
+  await page.locator('#title').filter({ hasText: '风景' }).waitFor();
+  const pickerClient = await localPage(picker.url);
+  const { folder: copyFolder } = await pickerClient.snapshot();
+  copyRoot = dirname(dirname(copyFolder));
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+  await page.locator('#exportPreviewSheet').click();
+  await page.locator('#previewSheetStatus').filter({ hasText: /已导出当前成片画面拼图/ }).waitFor({ timeout: 45000 });
+  const preview = join(copyFolder, '.openfilm', 'preview', 'preview-sheet.png');
+  assert.equal(readFileSync(preview).subarray(1, 4).toString(), 'PNG');
+  assert.deepEqual(opened, [dirname(preview)]);
+
+  await page.locator('#saveAsProject').click();
+  await page.locator('#saveProjectState').filter({ hasText: /已另存为正式工程/ }).waitFor();
+  const saved = join(library, '风景-剪辑版');
+  assert.equal(readFileSync(join(source, 'film.html'), 'utf8'), film);
+  assert.deepEqual(readFileSync(join(saved, 'film.html')), readFileSync(join(copyFolder, 'film.html')));
+  assert.equal(existsSync(join(saved, '.openfilm', 'preview')), false);
+  assert.ok(existsSync(join(saved, 'assets', 'clip-a.mp4')));
+  assert.deepEqual(pageErrors, []);
+
+  page.once('dialog', dialog => void dialog.accept());
+  await page.locator('#quitWorkbench').click();
+  await page.locator('#status').filter({ hasText: /退出/ }).waitFor();
+  await picker.close();
+  assert.equal((await inspectStudio(dataPaths(copyRoot))).running, false);
+  await assert.rejects(fetch(picker.url));
+});
+
+test('copy reports byte progress and cleanup protects owners and remembered copies', async (t) => {
+  const tmp = join(WORKBENCH_ROOT, 'tests', '.tmp');
+  mkdirSync(tmp, { recursive: true });
+  const source = mkdtempSync(join(tmp, 'copy-progress-'));
+  const roots = [];
+  t.after(() => {
+    for (const path of roots) rmSync(assertInsideWorkbench({ data: sessionRoot }, path), { recursive: true, force: true });
+    rmSync(assertInsideWorkbench({ data: tmp }, source), { recursive: true, force: true });
+  });
+  const film = '<!doctype html><html><body></body></html>';
+  writeFileSync(join(source, 'film.html'), film);
+  const progress = [];
+  const older = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+  for (let index = 0; index < 3; index++) {
+    const copy = await prepareProjectCopyAsync(source, index === 0 ? { onProgress: event => progress.push(event) } : {});
+    roots.push(copy.paths.data);
+    if (index === 0) writeFileSync(join(copy.paths.data, 'assistant-owner.json'), JSON.stringify({ pid: process.pid }));
+    utimesSync(copy.paths.data, older, older);
+  }
+  const [owned, remembered, unused] = roots.map(path => basename(path));
+  assert.equal(progress[0].copiedBytes, 0);
+  assert.equal(progress.at(-1).copiedBytes, Buffer.byteLength(film));
+  assert.equal(progress.at(-1).done, progress.at(-1).total);
+  const result = await cleanupProjectCopies({ onlyIds: [owned, remembered, unused], rememberedId: remembered });
+  assert.deepEqual(result.deletedIds, [unused]);
+  assert.ok(result.kept.some(item => item.id === owned && item.reason === 'live-owner'));
+  assert.ok(result.kept.some(item => item.id === remembered && item.reason === 'remembered'));
 });

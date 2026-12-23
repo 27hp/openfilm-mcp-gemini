@@ -1,6 +1,6 @@
 {
   "name": "openfilm-ai-workbench",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "type": "module",
   "description": "OpenFilm 0.5.7 / 0.5.8 × Web Gemini dual-channel AI video & motion-graphics editing workbench with direct Desktop push.",
@@ -16,7 +16,7 @@
     "test:launcher": "node --test tests/launcher.test.mjs",
     "test:e2e": "node tests/e2e.mjs",
     "test:handoff": "node tests/handoff.mjs",
-    "package": "node scripts/package.mjs"
+    "package": "npm ci --prefix runtime/oidc --ignore-scripts --no-audit --no-fund && node scripts/package.mjs"
   },
   "license": "MIT"
 }

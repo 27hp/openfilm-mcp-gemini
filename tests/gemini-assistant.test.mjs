@@ -90,7 +90,7 @@ test('only approved HTTP stage codes are kept, and errors cannot count as succes
   assert.equal(controller().snapshot().http,undefined);
 });
 
-test('controller approvePending sends one-click approval without exposing the receipt', async () => {
+test('approval link fills its own receipt and waits for the local approval button', { timeout: 30000 }, async (t) => {
   const sent = [];
   const child = new EventEmitter();
   child.connected = true;
@@ -99,6 +99,7 @@ test('controller approvePending sends one-click approval without exposing the re
     if (msg.type === 'stop') queueMicrotask(() => child.emit('close'));
   };
   const ctl = controller(() => child, () => {}, { hasGrants: () => false, forgetGrants() {} });
+  t.after(() => ctl.close());
   ctl.command({ action: 'start', run: ctl.snapshot().run });
   child.emit('message', { type: 'status', phase: 'oauth_ready', mcpUrl: 'https://workbench.example.test/mcp',
     expiresAt: new Date(Date.now() + 60_000).toISOString() });
@@ -107,16 +108,36 @@ test('controller approvePending sends one-click approval without exposing the re
   assert.ok(ctl.snapshot().pending);
   assert.equal(JSON.stringify(ctl.snapshot()).includes('0123456789abcdef'), false);
   const run = ctl.snapshot().run;
-  ctl.command({ action: 'approvePending', run });
-  assert.deepEqual(sent.at(-1), { value: 'approve-pending' });
+  assert.throws(() => ctl.command({ action: 'approvePending', run }), /缺少输入/);
+  const app = await serve({
+    ...ctl,
+    snapshot: () => ({
+      ...ctl.snapshot(),
+      info: { name: 'Synthetic', stage: { w: 1920, h: 1080 }, duration: 0, trackCount: 0, clipCount: 0 },
+    }),
+  }, 0, true);
+  t.after(() => app.close());
+  const root = mkdtempSync(join(WORKBENCH_ROOT, 'tests', '.tmp', 'approval-link-'));
+  const { context } = await launchBrowser(join(root, 'browser'));
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(app.url + '/#approve=0123456789abcdef');
+  await page.locator('#approve').waitFor();
+  assert.equal(await page.locator('#code').inputValue(), '0123456789abcdef');
+  assert.equal(new URL(page.url()).hash, '');
+  assert.deepEqual(sent, []);
+  await Promise.all([
+    page.waitForResponse(response => response.url() === app.url + '/control' && response.ok()),
+    page.locator('#approve').click(),
+  ]);
+  assert.deepEqual(sent.at(-1), { value: 'approve 0123456789abcdef' });
   assert.equal(ctl.snapshot().approval, 'checking');
-  assert.throws(() => ctl.command({ action: 'approvePending', run }), /此步骤已完成或尚未就绪/);
+  assert.throws(() => ctl.command({ action: 'approve', run, value: '0123456789abcdef' }), /此步骤已完成或尚未就绪/);
   child.emit('message', { type: 'approval', result: 'approved' });
   assert.equal(ctl.snapshot().approval, 'approved');
   assert.equal(ctl.snapshot().pending, undefined);
   assert.equal(JSON.stringify(ctl.snapshot()).includes('0123456789abcdef'), false);
-  assert.throws(() => ctl.command({ action: 'approvePending', run }), /此步骤已完成或尚未就绪/);
-  await ctl.close();
+  assert.throws(() => ctl.command({ action: 'approve', run, value: '0123456789abcdef' }), /此步骤已完成或尚未就绪/);
 });
 
 test('offline recovery validates a pasted plan without a tunnel, then waits for editor consent', {timeout:45000},async t=>{

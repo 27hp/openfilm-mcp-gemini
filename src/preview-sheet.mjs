@@ -1,7 +1,8 @@
 // Render a contact sheet of the current (composited) timeline with OpenFilm's own look renderer:
 // final frames with titles/motion graphics/transitions plus the mixed audio waveform and time labels.
 import { spawn } from 'node:child_process';
-import { copyFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { copyFileSync, lstatSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertInsideWorkbench, buildEnv, OPENFILM_DIR, runtimes } from './config.mjs';
@@ -35,7 +36,7 @@ export async function generatePreviewSheet(folder, {
   const payload = await new Promise((resolve, reject) => {
     const child = spawn(node, [WORKER, safeFolder, String(frames)], {
       cwd: safeFolder,
-      env,
+    env: { ...env, OPENFILM_DIR: openfilmDir },
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -72,14 +73,22 @@ export async function generatePreviewSheet(folder, {
   if (!result.ok || !Array.isArray(result.files) || !result.files.length) {
     throw Error('导出当前成片画面拼图失败，请检查时间线是否包含可播放画面。');
   }
-  const source = result.files[0];
+  const cacheDir = assertInsideWorkbench({ data: safeFolder }, join(safeFolder, '.openfilm', 'cache', 'look'));
+  const source = assertInsideWorkbench({ data: cacheDir }, result.files[0]);
+  const sourceStat = lstatSync(source);
+  if (!source.endsWith('.png') || !sourceStat.isFile() || sourceStat.nlink !== 1) {
+    throw Error('OpenFilm 没有生成可用的成片拼图。');
+  }
   const outDir = assertInsideWorkbench({ data: safeFolder }, join(safeFolder, '.openfilm', 'preview'));
   mkdirSync(outDir, { recursive: true });
-  for (const name of readdirSync(outDir)) {
-    rmSync(assertInsideWorkbench({ data: outDir }, join(outDir, name)), { recursive: true, force: true });
-  }
   const dest = assertInsideWorkbench({ data: outDir }, join(outDir, OUTPUT_NAME));
-  copyFileSync(source, dest);
+  const temp = join(outDir, `.preview-${randomUUID()}.png`);
+  try {
+    copyFileSync(source, temp);
+    renameSync(temp, dest);
+  } finally {
+    rmSync(temp, { force: true });
+  }
 
   const framesLine = (result.lines ?? []).find((line) => typeof line === 'string' && line.startsWith('  frames  '))?.trim() ?? '';
   const frameCount = (framesLine.match(/#\d+/g) ?? []).length || frames;

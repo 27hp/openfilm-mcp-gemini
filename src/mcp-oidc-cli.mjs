@@ -458,6 +458,7 @@ try {
     if (values.ngrok && !presetRedirect) rememberRedirect = () => redirectCache(undefined,registration).save(origin,redirectUri);
     try {
       session = await activateLocalOidc({ gate, readProject, previewImages, origin, redirectUri, projectCopy, autoApply, dynamicRegistration: true, remember:values.remember, ttlMs: stopAt - Date.now(),
+        ...(assistant && projectCopy && { localApprovalUrl: process.env.OPENFILM_LOCAL_APPROVAL_URL }),
         ...(continuous && {binding:rememberProject.binding,storeDir:projectGrantDir(values.copy)}),
         notify: ({ receipt, scope, expiresAt }) => assistant ? report({ type: 'pending', expiresAt }) : terminal.notify(`待确认编号 ${receipt} · ${scope}`),
         record: diagnostic, trace: diagnostic, submitReview: correction?.submit ?? review?.submit,
@@ -484,12 +485,8 @@ try {
           const opened = await openBrowser(fixture.editorUrl);
           if (!opened.ok) terminal.notify('无法打开本机编辑器。');
         } else if (assistant) {
-          if (input === 'approve-pending') {
-            report({ type: 'approval', result: session.approvePending() });
-          } else {
-            const code = input.match(/^approve ([a-f0-9]{16})$/)?.[1];
-            report({ type: 'approval', result: code ? session.approve(code) : 'unknown' });
-          }
+          const code = input.match(/^approve ([a-f0-9]{16})$/)?.[1];
+          report({ type: 'approval', result: code ? session.approve(code) : 'unknown' });
         } else terminal.notify(approvalFeedback(input, session.approve));
       }
     }

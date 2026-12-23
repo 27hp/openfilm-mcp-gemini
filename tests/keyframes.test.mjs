@@ -19,9 +19,10 @@ import { launchBrowser, makeMedia, runLauncher } from './helpers.mjs';
 
 const tempRoot = join(WORKBENCH_ROOT, 'tests', '.tmp');
 mkdirSync(tempRoot, { recursive: true });
+const exeSuffix = process.platform === 'win32' ? '.exe' : '';
 
 function probeJson(filePath) {
-  const ffprobe = join(runtimes().ffmpegDir, 'ffprobe.exe');
+  const ffprobe = join(runtimes().ffmpegDir, `ffprobe${exeSuffix}`);
   const out = execFileSync(ffprobe, [
     '-v', 'error',
     '-show_entries', 'format=format_name,duration:stream=codec_type,codec_name,width,height',
@@ -54,7 +55,7 @@ test('adjustable keyframe & audio generator scales frame counts within [minFrame
   const ws = mkdtempSync(join(tempRoot, 'kf-gen-'));
   const source = join(ws, '多时长音画素材工程');
   const assetsDir = makeMedia(source);
-  const ffmpeg = join(runtimes().ffmpegDir, 'ffmpeg.exe');
+  const ffmpeg = join(runtimes().ffmpegDir, `ffmpeg${exeSuffix}`);
 
   // Add a 16s portrait video with sound and a 6s silent video
   execFileSync(ffmpeg, [
@@ -251,16 +252,18 @@ async function setupKeyframeReloadCase(t, name, { autoApply, stopStudio }) {
 
   const openedDirs = [];
   let copyDataDir;
+  let connection;
   const picker = await startCityCut(0, {
     project: source,
     autoApply,
-    worker: () => new EventEmitter(),
+    worker: () => (connection = new EventEmitter()),
     openFolder: (dir) => {
       openedDirs.push(dir);
       return { ok: true, skipped: false };
     },
   });
   t.after(async () => {
+    connection?.emit('close');
     await picker.close();
     if (copyDataDir) rmSync(copyDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
     rmSync(assertInsideWorkbench({ data: tempRoot }, ws), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
@@ -274,6 +277,22 @@ async function setupKeyframeReloadCase(t, name, { autoApply, stopStudio }) {
   const pickerStatus = await (await fetch(picker.url + '/status', { headers: { 'x-local-key': pickerKey } })).json();
   copyDataDir = dirname(dirname(pickerStatus.folder));
   const copyId = basename(copyDataDir);
+  const headers = { 'x-local-key': assistantKey, 'content-type': 'application/json', origin: assistantUrl };
+  const status = async () => (await fetch(assistantUrl + '/status', { headers })).json();
+  async function connect() {
+    const { run } = await status();
+    const response = await fetch(assistantUrl + '/control', {
+      method: 'POST', headers, body: JSON.stringify({ action: 'connect', run, value: { autoApply } }),
+    });
+    assert.equal(response.status, 200, JSON.stringify(await response.json()));
+  }
+  function finishConnection() {
+    connection.emit('message', { type: 'review', stage: 'applied' });
+    connection.emit('message', { type: 'status', phase: 'closed' });
+    connection.emit('close');
+    connection = undefined;
+  }
+  if (autoApply) await connect();
 
   // Simulate the child MCP worker importing builtin short SFX into the copy
   // after the parent controller started (updates inputs.json on disk).
@@ -288,9 +307,13 @@ async function setupKeyframeReloadCase(t, name, { autoApply, stopStudio }) {
     runLauncher(['stop'], { data: child.paths.data });
     assert.equal((await inspectStudio(child.paths)).running, false);
   }
+  if (autoApply) {
+    finishConnection();
+    assert.equal((await status()).canReconnect, true);
+    await connect();
+    finishConnection();
+  }
 
-  const headers = { 'x-local-key': assistantKey, 'content-type': 'application/json', origin: assistantUrl };
-  const status = async () => (await fetch(assistantUrl + '/status', { headers: { 'x-local-key': assistantKey } })).json();
   const res = await fetch(assistantUrl + '/control', {
     method: 'POST',
     headers,
@@ -418,7 +441,7 @@ test('reserves attachment slots for .mp3 audio first and deterministically trims
   const root = mkdtempSync(join(tempRoot, 'kf-pack-audio-'));
   const source = join(root, '音频超限工程');
   const assetsDir = makeMedia(source);
-  const ffmpeg = join(runtimes().ffmpegDir, 'ffmpeg.exe');
+  const ffmpeg = join(runtimes().ffmpegDir, `ffmpeg${exeSuffix}`);
   t.after(() => {
     rmSync(assertInsideWorkbench({ data: tempRoot }, root), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
   });
@@ -478,7 +501,7 @@ test('packs mixed-size PNG sheets with vstack into the remaining slots after res
   const root = mkdtempSync(join(tempRoot, 'kf-pack-mixed-'));
   const source = join(root, '混合打包工程');
   const assetsDir = makeMedia(source);
-  const ffmpeg = join(runtimes().ffmpegDir, 'ffmpeg.exe');
+  const ffmpeg = join(runtimes().ffmpegDir, `ffmpeg${exeSuffix}`);
   t.after(() => {
     rmSync(assertInsideWorkbench({ data: tempRoot }, root), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
   });

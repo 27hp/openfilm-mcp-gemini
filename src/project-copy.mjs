@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { renameSync } from 'node:fs';
 import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync, openSync, readSync, closeSync } from 'node:fs';
+import { copyFile, open } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve, relative, sep } from 'node:path';
 import { assertInsideWorkbench, dataPaths, isInside, OPENFILM_DIR, WORKBENCH_ROOT } from './config.mjs';
 import { desktopStudio } from './desktop-target.mjs';
-import { inspectStudio, openInStudio, pidAlive } from './studio.mjs';
+import { inspectStudio, openInStudio, pidAlive, studioApi } from './studio.mjs';
 import { isEditableCodePath } from '../plugin/web-ai-bridge/core/capabilities.mjs';
 
 export const sessionRoot = join(WORKBENCH_ROOT,'data','sessions');
@@ -183,7 +184,7 @@ export function prepareProjectCopy(source) {
   }
 }
 
-function validateProjectCopySource(source) {
+function listProjectCopySource(source) {
   if (!isAbsolute(source)) throw Error('请选择工程文件夹。');
   source = resolve(source);
   if (isInside(source,sessionRoot) || isInside(sessionRoot,source)) throw Error('请选择独立原工程。');
@@ -212,7 +213,7 @@ function validateProjectCopySource(source) {
   const files = list.map(rel=>{
     const path = from(rel), stat = lstatSync(path);
     if (!stat.isFile() || stat.nlink !== 1) throw Error('工程内不能使用链接。');
-    return {rel,hash:digest(path)};
+    return {rel,size:stat.size};
   });
   return {source, hasFilm, files, from};
 }
@@ -240,7 +241,31 @@ function planBuiltinCopy(files) {
   return { seeded, whiteNeeded };
 }
 
-const yieldToEventLoop = () => new Promise(resolve => setImmediate(resolve));
+async function digestAsync(path, signal) {
+  const handle = await open(path, 'r');
+  const hash = createHash('sha256');
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.nlink !== 1) throw Error('工程内不能使用链接。');
+    for (;;) {
+      throwIfAborted(signal);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (!bytesRead) return hash.digest('hex');
+      hash.update(buffer.subarray(0, bytesRead));
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+async function registeredDesktopProjects() {
+  const desktop = await desktopStudio();
+  if (!desktop) return [];
+  const { projects } = await studioApi(desktop, '/api/projects?all=1', { method: 'GET' });
+  if (!Array.isArray(projects)) throw Error('无法核对 OpenFilm 桌面版当前工程。');
+  return projects.filter(project => typeof project.path === 'string' && !project.missing).map(project => project.path);
+}
 
 function throwIfAborted(signal) {
   if (!signal?.aborted) return;
@@ -253,12 +278,14 @@ function throwIfAborted(signal) {
 export async function prepareProjectCopyAsync(source, { onProgress, signal } = {}) {
   if (onProgress !== undefined && typeof onProgress !== 'function') throw Error('进度回调必须是函数。');
   throwIfAborted(signal);
-  const { source: resolvedSource, hasFilm, files: sourceFiles, from } = validateProjectCopySource(source);
-  const files = sourceFiles.map(f => ({ ...f }));
-  const plan = planBuiltinCopy(files);
-  const total = files.length + (hasFilm ? 0 : 1) + plan.seeded.length + (plan.whiteNeeded ? 1 : 0);
+  const { source: resolvedSource, hasFilm, files: sourceFiles, from } = listProjectCopySource(source);
+  const plan = planBuiltinCopy(sourceFiles);
+  const files = [];
+  const total = sourceFiles.length + (hasFilm ? 0 : 1) + plan.seeded.length + (plan.whiteNeeded ? 1 : 0);
+  const totalBytes = sourceFiles.reduce((sum, file) => sum + file.size, 0);
+  let copiedBytes = 0;
   let done = 0;
-  const report = (current) => { if (onProgress) onProgress({ done, total, current }); };
+  const report = (current) => onProgress?.({ done, total, current, copiedBytes, totalBytes });
   report(null);
   assertInsideWorkbench({data:WORKBENCH_ROOT},sessionRoot);
   mkdirSync(sessionRoot,{recursive:true});
@@ -266,21 +293,22 @@ export async function prepareProjectCopyAsync(source, { onProgress, signal } = {
   const name = basename(resolvedSource);
   const folder = join(paths.library,name);
   try {
-    for (const {rel,hash} of files) {
+    for (const {rel,size} of sourceFiles) {
       throwIfAborted(signal);
-      await yieldToEventLoop();
-      throwIfAborted(signal);
+      const hash = await digestAsync(from(rel), signal);
       const path = assertInsideWorkbench(paths,join(folder,rel));
       mkdirSync(dirname(path),{recursive:true});
-      copyFileSync(from(rel),path,constants.COPYFILE_EXCL);
-      if (digest(path)!==hash) throw Error('复制中原工程发生变化。');
+      await copyFile(from(rel),path,constants.COPYFILE_EXCL);
+      if (await digestAsync(path, signal)!==hash) throw Error('复制中原工程发生变化。');
+      files.push({rel,hash});
+      copiedBytes += size;
       done++;
       report(rel);
     }
-    if (files.some(({rel,hash}) => digest(from(rel)) !== hash)) throw Error('复制中原工程发生变化。');
+    for (const {rel,hash} of files) {
+      if (await digestAsync(from(rel), signal) !== hash) throw Error('复制中原工程发生变化。');
+    }
     if (!hasFilm) {
-      throwIfAborted(signal);
-      await yieldToEventLoop();
       throwIfAborted(signal);
       const main = join(folder,'film.html');
       writeFileSync(main,'<!doctype html><html><head><meta name="viewport" content="width=1920, height=1080"></head><body></body></html>',{flag:'wx'});
@@ -290,18 +318,14 @@ export async function prepareProjectCopyAsync(source, { onProgress, signal } = {
     }
     for (const item of plan.seeded) {
       throwIfAborted(signal);
-      await yieldToEventLoop();
-      throwIfAborted(signal);
       const destPath = assertInsideWorkbench(paths, join(folder, item.rel));
       mkdirSync(dirname(destPath), { recursive: true });
-      copyFileSync(item.srcPath, destPath, constants.COPYFILE_EXCL);
-      files.push({ rel: item.rel, hash: digest(destPath) });
+      await copyFile(item.srcPath, destPath, constants.COPYFILE_EXCL);
+      files.push({ rel: item.rel, hash: await digestAsync(destPath, signal) });
       done++;
       report(item.rel);
     }
     if (plan.whiteNeeded) {
-      throwIfAborted(signal);
-      await yieldToEventLoop();
       throwIfAborted(signal);
       const whitePath = assertInsideWorkbench(paths, join(folder, 'transitions', 'white.html'));
       mkdirSync(dirname(whitePath), { recursive: true });
@@ -310,6 +334,7 @@ export async function prepareProjectCopyAsync(source, { onProgress, signal } = {
       done++;
       report('transitions/white.html');
     }
+    throwIfAborted(signal);
     writeFileSync(join(paths.data,'inputs.json'),JSON.stringify({name,files,baseline:files}),{flag:'wx'});
     return {paths,folder};
   } catch (error) {
@@ -328,7 +353,7 @@ function hasLiveAssistantOwner(copyDir) {
   if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) return true;
   try {
     const raw = JSON.parse(readFileSync(ownerFile, 'utf8'));
-    return Number.isInteger(raw?.pid) && raw.pid !== process.pid && pidAlive(raw.pid);
+    return Number.isInteger(raw?.pid) && pidAlive(raw.pid);
   } catch {
     return false;
   }
@@ -381,6 +406,7 @@ export async function cleanupProjectCopies(options = {}) {
   const onlySet = onlyIds ? new Set(onlyIds) : null;
   const keepSet = new Set(keepIds);
   const now = Date.now();
+  let desktopProjects;
   for (const ent of readdirSync(sessionRoot, { withFileTypes: true })) {
     const id = ent.name;
     if (!REVIEW_COPY_ID.test(id)) continue;
@@ -404,7 +430,9 @@ export async function cleanupProjectCopies(options = {}) {
     if (minAgeMs > 0 && ageMs < minAgeMs) { keep('too-new'); continue; }
     try {
       const studio = await inspectStudio(dataPaths(copyDir));
-      if (studio.running) { keep('running-studio'); continue; }
+      if (studio.running || studio.alive.length) { keep('running-studio'); continue; }
+      desktopProjects ??= registeredDesktopProjects();
+      if ((await desktopProjects).some(path => isInside(copyDir, path))) { keep('desktop-project'); continue; }
     } catch {
       keep('studio-check-failed'); continue;
     }
@@ -413,6 +441,7 @@ export async function cleanupProjectCopies(options = {}) {
       if (dirname(safeDir) !== resolve(sessionRoot) || basename(safeDir) !== id) { keep('unsafe-path'); continue; }
       const tree = treeInfo(safeDir);
       if (tree.link) { keep('symlink'); continue; }
+      if (hasLiveAssistantOwner(safeDir)) { keep('live-owner'); continue; }
       rmSync(safeDir, { recursive: true, force: true });
       report.deletedIds.push(id);
       report.deleted.push({ id, bytes: tree.bytes });

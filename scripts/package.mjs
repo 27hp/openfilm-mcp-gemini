@@ -1,7 +1,7 @@
 // Builds the deliverable ZIP with UTF-8 file names (Windows' Compress-Archive garbles Chinese names in its entry
 // headers). No dependencies: a small ZIP writer (deflate, CRC-32, UTF-8 flag).
 //   node scripts/package.mjs  →  ../dist/openfilm-ai-workbench-<version>.zip
-import { readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
@@ -13,6 +13,10 @@ const OUT_DIR = resolve(ROOT, '..', 'dist');
 const OUT = join(OUT_DIR, `${NAME}-${VERSION}.zip`);
 const SKIP_DIRS = new Set(['data', 'dist', 'node_modules', '.git']);
 const SKIP_FILES = new Set(['launcher.lock', 'docs/e2e-results.json', 'docs/handoff-results.json']);
+const OIDC_MODULES = 'runtime/oidc/node_modules';
+if (!existsSync(join(ROOT, OIDC_MODULES, 'oidc-provider/lib/index.js'))) {
+  throw Error('Run npm run package to install the locked OAuth runtime before packaging.');
+}
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -41,7 +45,8 @@ function collect(dir, rel = '') {
     const relPath = rel ? `${rel}/${ent.name}` : ent.name;
     const full = join(dir, ent.name);
     if (ent.isDirectory()) {
-      if (SKIP_DIRS.has(ent.name) || relPath === 'tests/.tmp') continue;
+      const bundledDependency = relPath === OIDC_MODULES || relPath.startsWith(OIDC_MODULES + '/');
+      if ((SKIP_DIRS.has(ent.name) && !bundledDependency) || relPath === 'tests/.tmp') continue;
       out.push(...collect(full, relPath));
     } else if (ent.isFile()) {
       if (SKIP_FILES.has(ent.name) || SKIP_FILES.has(relPath) || /^(?:\.env(?:\.|$))|\.(?:log|pem|key|p12|pfx|jwks?|dpapi|keychain|db(?:-wal|-shm|-journal)?|redirect|local\.json)$/i.test(ent.name)) continue;

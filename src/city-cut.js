@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id);
 const key = document.querySelector('meta[name="local-key"]').content;
-let state;
+let state, quitting = false;
 
 function updateButtons() {
   if (!state) return;
@@ -61,20 +61,12 @@ function render(next) {
   $('resume').hidden = !state.url;
   $('resume').href = state.url || '';
   $('message').textContent = state.active ? '当前连接仍在进行。' : state.busy ? '正在准备工程副本与助手，请稍候…' : '';
-  const progress = state.progress;
-  const showProgress = !!state.busy && progress && progress.total > 0;
-  $('progressBox').hidden = !showProgress;
-  if (showProgress) {
-    const percent = Math.min(100, Math.round((progress.done / progress.total) * 100));
-    $('progressBar').style.width = percent + '%';
-    $('progressText').textContent = `正在建立独立副本 ${progress.done} / ${progress.total}（${percent}%）` +
-      (progress.current ? ' · ' + progress.current : '');
-  }
+  renderProgress(state.progress);
   const cleanup = state.cleanup;
   $('cleanupResult').textContent = cleanup
     ? `已清理 ${cleanup.deletedCount} 个旧副本，释放 ${formatBytes(cleanup.freedBytes)}` +
-      (cleanup.keptCount ? `；保留 ${cleanup.keptCount} 个（当前/使用中/记住授权/最近）` : '') +
-      (cleanup.errorCount ? `；${cleanup.errorCount} 个未能清理` : '') + '。'
+      (cleanup.keptCount ? `，保留 ${cleanup.keptCount} 个（当前、使用中、记住授权或近期副本）` : '') +
+      (cleanup.errorCount ? `，${cleanup.errorCount} 个未能清理` : '') + '。'
     : '';
   $('cleanupCopies').disabled = !!state.busy;
   $('quitWorkbench').disabled = false;
@@ -84,7 +76,20 @@ function render(next) {
   $('finish').disabled = state.active || state.busy;
 }
 
+function renderProgress(progress) {
+  const showProgress = progress && progress.total > 0;
+  $('progressBox').hidden = !showProgress;
+  if (showProgress) {
+    const percent = Math.min(100, Math.round((progress.done / progress.total) * 100));
+    $('progressBar').style.width = percent + '%';
+    $('progressText').textContent = `正在建立独立副本 ${progress.done} / ${progress.total}（${percent}%）` +
+      (progress.totalBytes ? ` · ${formatBytes(progress.copiedBytes)} / ${formatBytes(progress.totalBytes)}` : '') +
+      (progress.current ? ' · ' + progress.current : '');
+  }
+}
+
 async function sync(action, valueOverride) {
+  if (quitting) return;
   $('error').hidden = true;
   let value = valueOverride;
   if (action === 'resume') {
@@ -108,6 +113,15 @@ async function sync(action, valueOverride) {
       cleanupCopies:'正在扫描并清理旧临时副本…',
     }[action];
   }
+  let preparing = action === 'prepare';
+  const progressTimer = preparing ? setInterval(async () => {
+    try {
+      const response = await fetch('/status', { headers: { 'x-local-key': key } });
+      if (!response.ok) return;
+      const { progress } = await response.json();
+      if (preparing) renderProgress(progress);
+    } catch {}
+  }, 350) : null;
   try {
     const response = await fetch(action ? '/control' : '/status', {
       method:action ? 'POST' : 'GET', redirect:'error',
@@ -116,17 +130,22 @@ async function sync(action, valueOverride) {
     });
     const result = await response.json();
     if (!response.ok) throw Error(result.error || '页面已过期，请刷新。');
+    if (quitting) return;
     render(result);
     if (result.busy) setTimeout(() => sync(), result.progress ? 350 : 1500);
     else if (result.active) setTimeout(() => sync(), 1500);
     if (['prepare','resume'].includes(action) && result.url) location.assign(result.url);
   } catch (error) {
+    if (quitting) return;
     if (state) render(state);
     $('error').hidden = false;
     const raw = String(error?.message || '');
     $('error').textContent = (error instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(raw))
-      ? '无法连接本机工作台后台（可能已关闭黑色命令行窗口或后台进程已退出）。请关掉本页，重新双击「用 Gemini 剪辑工程.cmd」并保留黑色命令行窗口。'
+      ? '无法连接本机工作台。请重新打开「用 Gemini 剪辑工程」。'
       : raw;
+  } finally {
+    preparing = false;
+    clearInterval(progressTimer);
   }
 }
 $('choose').onclick = () => sync('choose');
@@ -147,17 +166,25 @@ $('projects').onclick = (event) => {
   sync('prepare', { previews: $('previews').checked, path });
 };
 $('quitWorkbench').onclick = async () => {
+  if (!state || quitting) return;
   if (!confirm('关闭隧道并退出本机工作台？当前副本工作台也会停止。')) return;
+  quitting = true;
   for (const button of document.querySelectorAll('button')) button.disabled = true;
   $('message').textContent = '正在关闭隧道并退出工作台…';
   try {
-    await fetch('/control', {
+    const response = await fetch('/control', {
       method: 'POST', redirect: 'error',
       headers: { 'x-local-key': key, 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'quitWorkbench', run: state?.run }),
+      body: JSON.stringify({ action: 'quitWorkbench', run: state.run }),
     });
-  } catch { /* listener already closed after shutdown */ }
-  $('message').textContent = '工作台已退出，可关闭此页面。';
+    if (!response.ok) throw Error((await response.json()).error);
+    $('message').textContent = '已请求退出，可以关闭此页面。';
+  } catch (error) {
+    quitting = false;
+    render(state);
+    $('error').hidden = false;
+    $('error').textContent = error instanceof TypeError ? '无法连接工作台，请确认它是否已结束。' : error.message;
+  }
 };
 $('cleanupCopies').onclick = () => {
   if (!confirm('清理 7 天前且未在使用的临时副本？当前副本、正在使用的副本和记住授权的副本会自动保留。')) return;

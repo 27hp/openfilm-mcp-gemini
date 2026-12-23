@@ -46,7 +46,7 @@ export function makeMedia(projectFolder) {
 }
 
 /** Launch OpenFilm’s bundled Chromium with a dedicated synthetic test profile. */
-export async function launchBrowser(profileDir) {
+export async function launchBrowser(profileDir, { executablePath, viewport = { width: 1600, height: 950 } } = {}) {
   const browserDir = runtimes().playwrightDir;
   if (!browserDir) throw new Error('bundled Playwright Chromium not found');
   process.env.PLAYWRIGHT_BROWSERS_PATH = browserDir;
@@ -54,7 +54,7 @@ export async function launchBrowser(profileDir) {
   const { chromium } = require('playwright-core');
   mkdirSync(profileDir, { recursive: true });
   const context = await chromium.launchPersistentContext(profileDir, {
-    headless: true, viewport: { width: 1600, height: 950 }, locale: 'zh-CN',
+    headless: true, executablePath, viewport, locale: 'zh-CN',
   });
   return { context };
 }

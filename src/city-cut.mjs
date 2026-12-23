@@ -221,7 +221,7 @@ export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, p
         : await prepareProjectCopyAsync(source, {
           onProgress: (event) => {
             if (!event) return;
-            copyProgress = { done: event.done, total: event.total, current: event.current || '' };
+            copyProgress = { ...event };
           },
         });
       if (existingId && hasLiveAssistantOwner(copy)) {
@@ -239,6 +239,7 @@ export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, p
         current.owner = state.run;
         const control = await projectController(basename(copy.paths.data), worker, true, {
           pickerUrl:picker.url,
+          projectLibrary:projectsDir || undefined,
           previews,
           autoApply: resume
             ? (typeof resume.autoApply === 'boolean' ? resume.autoApply : true)

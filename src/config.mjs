@@ -14,6 +14,12 @@ import { fileURLToPath } from 'node:url';
 
 export const WORKBENCH_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
+export function oidcRuntimeEntry(file = 'index.js') {
+  const bundled = join(WORKBENCH_ROOT, 'runtime/oidc/node_modules/oidc-provider/lib');
+  const legacy = join(WORKBENCH_ROOT, 'tests/.tmp/oidc-runtime/node_modules/oidc-provider/lib');
+  return join(existsSync(join(bundled, 'index.js')) ? bundled : legacy, file);
+}
+
 export function isSupportedHostPlatform(platform = process.platform) {
   return platform === 'win32' || platform === 'darwin';
 }

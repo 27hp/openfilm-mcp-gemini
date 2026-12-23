@@ -5,7 +5,7 @@ import { mkdirSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
-import { WORKBENCH_ROOT, assertInsideWorkbench, workbenchSettingsDir } from './config.mjs';
+import { assertInsideWorkbench, oidcRuntimeEntry, workbenchSettingsDir } from './config.mjs';
 import {
   ensureGrantMasterKey,
   forgetStoredGrantKey,
@@ -43,7 +43,7 @@ export function canResume(dir = folder()) {
 }
 
 export async function openGrantStore(binding, dir = folder(), fallbackBinding = null) {
-  const { createMemoryAdapter } = await import(pathToFileURL(join(WORKBENCH_ROOT,'tests/.tmp/oidc-runtime/node_modules/oidc-provider/lib/adapters/memory_adapter.js')).href);
+  const { createMemoryAdapter } = await import(pathToFileURL(oidcRuntimeEntry('adapters/memory_adapter.js')).href);
   const transient = createMemoryAdapter();
   const namespace = hash(JSON.stringify(binding));
   const fallbackNamespace = fallbackBinding ? hash(JSON.stringify(fallbackBinding)) : null;
