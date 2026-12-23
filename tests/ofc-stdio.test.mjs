@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { WORKBENCH_ROOT } from '../src/config.mjs';
+import { projectCopyInfo, sessionRoot } from '../src/project-copy.mjs';
 import { makeMedia } from './helpers.mjs';
 
 test('stdio bridge exposes workbench tools and keeps source project untouched', { timeout: 60000 }, async (t) => {
@@ -13,7 +14,7 @@ test('stdio bridge exposes workbench tools and keeps source project untouched', 
   const project = mkdtempSync(join(root, 'ofc-stdio-source-'));
   makeMedia(project);
   const filmPath = join(project, 'film.html');
-  writeFileSync(filmPath, '<!doctype html><html><body><video src="assets/clip-a.mp4"></video></body></html>\n');
+  writeFileSync(filmPath, '<!doctype html><html><head><meta name="viewport" content="width=1920, height=1080"></head><body><section><video id="base-shot" src="assets/clip-a.mp4#t=0,2"></video></section></body></html>\n');
   const before = createHash('sha256').update(readFileSync(filmPath)).digest('hex');
   const child = spawn(process.execPath, ['scripts/ofc.mjs', 'mcp', '--project', project], {
     cwd: WORKBENCH_ROOT,
@@ -50,6 +51,44 @@ test('stdio bridge exposes workbench tools and keeps source project untouched', 
   child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
   const listed = await request({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   assert.deepEqual(listed.result.tools.map(tool => tool.name), ['get_project_summary', 'get_timeline', 'validate_plan', 'submit_plan']);
+  const call = async (id, name, args = {}) => request({
+    jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args },
+  });
+  const summaryReply = await call(3, 'get_project_summary');
+  const summary = JSON.parse(summaryReply.result.content[0].text);
+  const clip = summary.assets.find(asset => asset.path === 'assets/clip-b.mp4');
+  assert.ok(clip, 'project summary includes clip-b');
+  const plan = JSON.stringify({
+    openfilm_plan: 1,
+    project: summary.project,
+    rev: summary.rev,
+    summary: '在隔离副本末尾添加一个镜头',
+    ops: [{ op: 'insert', track: 0, at: summary.duration, clip: { id: 'stdio-shot', src: clip.id, time: [0, 1] } }],
+  });
+  const earlySubmitReply = await call(4, 'submit_plan', { plan });
+  const earlySubmit = JSON.parse(earlySubmitReply.result.content[0].text);
+  assert.equal(earlySubmit.ok, false, 'submit_plan requires a successful validation first');
+
+  const validateReply = await call(5, 'validate_plan', { plan });
+  const validation = JSON.parse(validateReply.result.content[0].text);
+  assert.equal(validation.ok, true, JSON.stringify(validation.errors));
+
+  const changedPlan = JSON.stringify({ ...JSON.parse(plan), summary: '同一操作但计划文字不同' });
+  const mismatchReply = await call(6, 'submit_plan', { plan: changedPlan });
+  const mismatch = JSON.parse(mismatchReply.result.content[0].text);
+  assert.equal(mismatch.ok, false, 'submit_plan rejects a plan that differs from the validated plan');
+  assert.match(mismatch.errors.join(' '), /validate_plan/);
+
+  const submitReply = await call(7, 'submit_plan', { plan });
+  const submitted = JSON.parse(submitReply.result.content[0].text);
+  assert.equal(submitted.ok, true, JSON.stringify(submitted.errors));
+  assert.equal(submitted.status, 'applied_to_copy');
+  const copyId = readdirSync(sessionRoot).find(id => {
+    try { return projectCopyInfo(id).name === project.split(/[\\/]/).at(-1); } catch { return false; }
+  });
+  assert.ok(copyId, 'stdio bridge created an isolated project copy');
+  const copy = projectCopyInfo(copyId);
+  assert.notEqual(readFileSync(join(copy.folder, 'film.html'), 'utf8'), readFileSync(filmPath, 'utf8'), 'submitted plan updates the isolated copy');
   assert.ok(lines.every(line => JSON.parse(line).jsonrpc === '2.0'), 'stdout contains only JSON-RPC lines');
   assert.equal(createHash('sha256').update(readFileSync(filmPath)).digest('hex'), before);
 });

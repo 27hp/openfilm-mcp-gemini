@@ -136,6 +136,19 @@ test('streams large copy bytes once and rejects a reused owner pid', async (t) =
   assert.ok(progress.some(event => event.copiedBytes > 0 && event.copiedBytes < total));
   assert.equal(progress.at(-1).copiedBytes, total);
   assert.equal(progress.at(-1).done, progress.at(-1).total);
-  assert.equal(isAssistantOwnerLive({ pid: 7 }, { alive: () => true, modifiedAt: 1000, startedAt: 5000 }), false);
-  assert.equal(isAssistantOwnerLive({ pid: 7 }, { alive: () => true, modifiedAt: 5000, startedAt: 5000 }), true);
+  assert.equal(isAssistantOwnerLive({ pid: 7 }, {
+    alive: () => true,
+    modifiedAt: 1000,
+    processStartedAtFn: () => 5000,
+  }), false);
+  assert.equal(isAssistantOwnerLive({ pid: 7 }, {
+    alive: () => true,
+    modifiedAt: 5000,
+    processStartedAtFn: () => 5000,
+  }), true);
+  assert.equal(isAssistantOwnerLive({ pid: 7, startedAt: 1000 }, {
+    alive: () => true,
+    modifiedAt: 5000,
+    processStartedAtFn: () => 5000,
+  }), false);
 });

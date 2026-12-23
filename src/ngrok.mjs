@@ -119,12 +119,17 @@ function settings() {
 const NGROK_DOMAIN_FILE = 'ngrok.domain';
 export function validateNgrokDomain(value) {
   const domain = typeof value === 'string' ? value.trim().toLowerCase() : '';
-  return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ngrok-free\.dev$/.test(domain) ? domain : null;
+  return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ngrok-free\.(?:dev|app)$/.test(domain) ? domain : null;
 }
 export function savedNgrokDomain(dir = settings()) {
   try { return validateNgrokDomain(readFileSync(join(dir, NGROK_DOMAIN_FILE), 'utf8')); } catch { return null; }
 }
 export function saveNgrokDomain(value, dir = settings()) {
+  if (typeof value === 'string' && !value.trim()) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    rmSync(assertInsideWorkbench({ data: dir }, join(dir, NGROK_DOMAIN_FILE)), { force: true });
+    return '';
+  }
   const domain = validateNgrokDomain(value);
   if (!domain) throw Error('ngrok 固定域名格式无效。');
   mkdirSync(dir, { recursive: true, mode: 0o700 });

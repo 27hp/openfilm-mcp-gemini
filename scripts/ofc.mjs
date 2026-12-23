@@ -37,6 +37,7 @@ const copy = prepareProjectCopy(source);
 const copyId = basename(copy.paths.data);
 const prepared = await prepareAutoApplyProject(copyId);
 const applier = createAutoApplier({ fixture: prepared.fixture, readProject: prepared.readProject });
+let validatedPlan;
 const tools = [...readTools, submitTool];
 const close = async () => applier.close();
 process.once('SIGINT', () => void close().finally(() => process.exit(0)));
@@ -64,7 +65,15 @@ for await (const line of input) {
   if (!tool) { fail(message.id, -32602, 'Unknown tool'); continue; }
   const args = message.params?.arguments ?? {};
   try {
-    const result = tool === submitTool ? await applier.submit(args.plan) : await callProjectTool(prepared.readProject, tool.name, args);
+    let result;
+    if (tool === submitTool) {
+      result = validatedPlan === args.plan
+        ? await applier.submit(args.plan)
+        : { ok: false, errors: ['请先调用 validate_plan 预检当前方案，通过后原样提交。'] };
+    } else {
+      result = await callProjectTool(prepared.readProject, tool.name, args);
+      if (tool.name === 'validate_plan') validatedPlan = result.ok ? args.plan : undefined;
+    }
     reply(message.id, { content: [{ type: 'text', text: JSON.stringify(result) }], ...(result?.ok === false ? { isError: true } : {}) });
   } catch (err) {
     reply(message.id, { isError: true, content: [{ type: 'text', text: err instanceof Error ? err.message : 'Tool call failed.' }] });

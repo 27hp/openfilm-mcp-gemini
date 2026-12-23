@@ -2,13 +2,17 @@ const $=id=>document.getElementById(id);
 const key=document.querySelector('meta[name="local-key"]').content;
 const defaultThreeHtml=document.querySelector('#three p').innerHTML;
 const syncHint='授权已通过，但尚未收到 Gemini 同步工具列表。若是重新连接已有 OpenFilmCut，请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema，确认工具同步变为「已同步」后再到新对话用 @OpenFilmCut 发起剪辑。';
-let state, busy=false, quitting=false, seq=0, userToggledBindBox=false, keyframeUiError='';
+let state, busy=false, quitting=false, seq=0, userToggledBindBox=false, keyframeUiError='', approvalMode='', approvalScrollPending=false, priorPendingNow=false, ngrokDomainDirty=false;
 const approvalStorageKey = 'openfilm.pendingApproval';
-const linkedApproval = /^#approve=([a-f0-9]{16})$/.exec(location.hash)?.[1];
-if (linkedApproval) {
+function consumeApprovalHash() {
+  const linkedApproval = /^#approve=([a-f0-9]{16})$/.exec(location.hash)?.[1];
+  if (!linkedApproval) return;
   try { sessionStorage.setItem(approvalStorageKey, JSON.stringify({ receipt: linkedApproval, savedAt: Date.now() })); } catch {}
+  approvalScrollPending = true;
   history.replaceState(null, '', location.pathname + location.search);
 }
+consumeApprovalHash();
+window.addEventListener('hashchange', consumeApprovalHash);
 function pendingReceipt() {
   try {
     const saved = JSON.parse(sessionStorage.getItem(approvalStorageKey) || 'null');
@@ -49,7 +53,7 @@ function renderFirstBindGuide(s) {
   const local = phase === 'local_review';
   const closed = !s.active && !!s.run;
   const retry = !!s.canReconnect;
-  const anyToolCalled = Object.values(s.calls || {}).some((v) => v && v !== 'waiting');
+  const anyToolCalled = Object.values(s.calls || {}).some((v) => v === 'ok');
   const appliedCount = (s.autoApply && s.autoApply.appliedCount) || (s.reviewStage === 'applied' ? 1 : 0);
   const toolsSynced = !!s.authenticatedList || anyToolCalled || appliedCount > 0;
   const fullyBound = (!!s.token && toolsSynced) || appliedCount > 0;
@@ -68,7 +72,7 @@ function renderFirstBindGuide(s) {
     }
   }
   if ($('devmodeSyncBox')) {
-    $('devmodeSyncBox').hidden = !(ready && s.token && !s.authenticatedList);
+    $('devmodeSyncBox').hidden = !(ready && s.token && !s.authenticatedList && !anyToolCalled);
   }
   if (s.offline || local) {
     box.hidden = true;
@@ -210,7 +214,16 @@ function renderNgrok(s) {
   const pre = $('ngrokPrecheck');
   if (!pre) return;
   const info = s.ngrok || {};
-  if ($('ngrokDomain')) $('ngrokDomain').value = s.ngrokDomain || '';
+  const domainInput = $('ngrokDomain');
+  const savedDomain = s.ngrokDomain || '';
+  if (domainInput) {
+    if (document.activeElement !== domainInput && (!ngrokDomainDirty || domainInput.value === savedDomain)) {
+      domainInput.value = savedDomain;
+      ngrokDomainDirty = false;
+    }
+  }
+  if (domainInput) domainInput.disabled = !!s.active || !!info.task?.running;
+  if ($('saveNgrokDomain')) $('saveNgrokDomain').disabled = !!s.active || !!info.task?.running || busy;
   if ($('ngrokDomainHint')) $('ngrokDomainHint').textContent = s.ngrokDomain ? '固定域名已启用，Gemini 中只需绑定一次 OpenFilmCut。' : '保存后连接会自动使用该域名，Gemini 连接器只需绑定一次。';
   const task = info.task || {};
   const credential = info.credential || {};
@@ -381,6 +394,34 @@ function promptFor(info) {
 调用 validate_plan 的 plan 参数必须是序列化 JSON 字符串，结构为 {"openfilm_plan":1,"project":"读取的值","rev":"读取的值","summary":"一句话说明创意、关键切点和时长","ops":[...]}。可用 {"op":"props","edits":[{"clip":"片段ID","prop":"at","value":秒数}]}，属性包括 at、start、end、speed、volume、fade、box。联动调整放同一组 edits。可用 {"op":"split","clip":"片段ID","at":成片秒数,"restId":"新ID"}、{"op":"move","clip":"片段ID","at":秒数}、{"op":"insert","clip":{"id":"新ID","src":"素材ID","time":[入点,出点]},"at":秒数,"track":轨道号}。时长=(end-start)/speed，出点不能超过源素材时长。不要把示例占位符写入实际参数。
 预检失败请自行修正并重试。成功后将完全相同的方案用 submit_plan 提交一次到本机待审。停止在待审，简报实际改动、需要人工检查的地方和工具回执。不要声称已应用或已看过重剪后的成片。`;
 }
+function renderConfirmBox(confirmBox, mode, receipt, disabled) {
+  if (approvalMode !== mode) {
+    confirmBox.replaceChildren();
+    if (mode) {
+      const message = document.createElement('p');
+      message.textContent = mode === 'linked'
+        ? 'Gemini 正在等待本机确认。请确认这是你刚才发起的工程连接。'
+        : '如刚才从授权等待页打开本机工作台，可在这里确认唯一待处理请求。';
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.id = mode === 'linked' ? 'approve' : 'approvePending';
+      button.textContent = '确认本次 Gemini 工程授权';
+      confirmBox.append(message, button);
+      if (mode === 'pending') {
+        const hint = document.createElement('small');
+        hint.textContent = '若同时有多个请求，请从对应授权等待页点击“到本机工作台确认”。';
+        confirmBox.append(hint);
+      }
+    }
+    approvalMode = mode;
+  }
+  confirmBox.hidden = !mode;
+  if (!mode) return;
+  const button = $(mode === 'linked' ? 'approve' : 'approvePending');
+  button.disabled = disabled;
+  button.onclick = mode === 'linked' ? () => sync('approve', receipt) : () => sync('approvePending');
+}
+
 function render(s) {
   const first=!state;
   const justForgot = s.forgotten && !state?.forgotten;
@@ -470,18 +511,19 @@ function render(s) {
   const pendingNow = ready && s.pending && s.pending > Date.now();
   const receipt = pendingReceipt();
   if (s.approval === 'approved' || s.approval === 'duplicate' || s.approval === 'expired' || s.approval === 'closed' || local || closed || (s.pending && s.pending <= Date.now())) clearPendingReceipt();
+  const pendingStarted = !!pendingNow && !priorPendingNow;
+  priorPendingNow = !!pendingNow;
   const confirmBox = $('confirm');
-  confirmBox.hidden = !pendingNow || Boolean(s.approval && !['ambiguous','unknown'].includes(s.approval));
-  if (receipt && pendingNow && !['approved','duplicate','expired','closed'].includes(s.approval)) {
-    confirmBox.innerHTML = '<p>Gemini 正在等待本机确认。请确认这是你刚才发起的工程连接。</p><button type="button" id="approve">确认本次 Gemini 工程授权</button>';
-    $('approve').disabled = busy || s.approval === 'checking';
-    $('approve').onclick = () => sync('approve', receipt);
-  } else if (pendingNow && !receipt) {
-    confirmBox.innerHTML = '<p>如刚才从授权等待页打开本机工作台，可在这里确认唯一待处理请求。</p><button type="button" id="approvePending">确认本次 Gemini 工程授权</button><small>若同时有多个请求，请从对应授权等待页点击“到本机工作台确认”。</small>';
-    $('approvePending').disabled = busy || s.approval === 'checking';
-    $('approvePending').onclick = () => sync('approvePending');
-  } else {
-    confirmBox.replaceChildren();
+  const confirmMode = pendingNow && !(s.approval && !['ambiguous','unknown'].includes(s.approval))
+    ? receipt ? 'linked' : 'pending'
+    : '';
+  renderConfirmBox(confirmBox, confirmMode, receipt, busy || s.approval === 'checking');
+  const bindingComplete = !!s.token && (!!s.authenticatedList || hasAuthenticatedCall || s.reviewStage === 'applied');
+  if (pendingNow && !bindingComplete && (approvalScrollPending || pendingStarted)) {
+    $('firstBindBox').open = false;
+    userToggledBindBox = true;
+    confirmBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    approvalScrollPending = false;
   }
   $('auth').textContent=needsSync?'授权已通过，等待工具列表同步。请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema，确认右侧「工具同步」变为「已同步」。':s.token?'授权成功。首次添加请保存连接器，已有 OpenFilmCut 可直接回到原对话。':s.pending&&s.pending<=Date.now()?'编号已过期，回 Gemini 重新连接。':
     ({checking:'正在确认工程授权，等待授权页自动回跳…',approved:'工程授权已确认。等待页会自动回跳。',duplicate:'工程授权已确认，等待页会自动回跳。',unknown:'没有唯一的待确认请求，请从对应授权等待页点击本机确认链接。',ambiguous:'同时有多个待确认请求。请从你要授权的等待页点击本机确认链接。',expired:'授权请求已过期，请重新连接。'})[s.approval]||'在等待页点「到本机工作台确认」即可完成工程授权。';
@@ -497,8 +539,9 @@ function render(s) {
   if (closed || local) $('auth').textContent='连接已断开。';
   if(s.cacheFailed && s.token && !closed && !local) $('guide').textContent='本次授权已通过，未能保存工程连接器的回调地址。';
   $('token').textContent=local||closed?'已断开':s.token?'已通过':'等待中';
-  $('toolsReady').textContent=local||closed?'已断开':s.authenticatedList?'已同步':s.token?'待同步':'等待中';
-  $('toolsReady').className=local||closed?'':s.authenticatedList?'good':s.token?'warn':'';
+  const toolsSynced = !!s.authenticatedList || hasAuthenticatedCall;
+  $('toolsReady').textContent=local||closed?'已断开':toolsSynced?'已同步':s.token?'待同步':'等待中';
+  $('toolsReady').className=local||closed?'':toolsSynced?'good':s.token?'warn':'';
   $('connectionDetail').textContent=connectionDetail(s);
   $('connectionDetail').hidden=!$('connectionDetail').textContent;
   const waitingSubmitApproval = !!s.active && !!s.token && !!s.awaitingSubmit;
@@ -619,6 +662,7 @@ if ($('quitWorkbench')) $('quitWorkbench').onclick=async()=>{
   }
 };
 if ($('downloadNgrok')) $('downloadNgrok').onclick=()=>sync('downloadNgrok');
+if ($('ngrokDomain')) $('ngrokDomain').addEventListener('input',()=>{ngrokDomainDirty=true;});
 if ($('saveNgrokDomain')) $('saveNgrokDomain').onclick=()=>sync('saveNgrokDomain',$('ngrokDomain').value.trim());
 if ($('openNgrokDashboard')) $('openNgrokDashboard').onclick=()=>sync('openNgrokDashboard');
 if ($('configureNgrokToken')) $('configureNgrokToken').onclick=()=>sync('configureNgrokToken');

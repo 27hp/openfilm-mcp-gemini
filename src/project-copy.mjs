@@ -392,10 +392,12 @@ export function processStartedAt(pid) {
   }
 }
 
-export function isAssistantOwnerLive(owner, { modifiedAt, startedAt = Number.isFinite(owner?.startedAt) ? owner.startedAt : processStartedAt(owner?.pid), alive = pidAlive } = {}) {
+export function isAssistantOwnerLive(owner, { modifiedAt, processStartedAtFn = processStartedAt, alive = pidAlive } = {}) {
   if (!Number.isInteger(owner?.pid) || !alive(owner.pid)) return false;
-  if (!Number.isFinite(modifiedAt) || !Number.isFinite(startedAt)) return true;
-  return modifiedAt + 2000 >= startedAt;
+  const recordedStartedAt = Number.isFinite(owner.startedAt) ? owner.startedAt : modifiedAt;
+  const currentStartedAt = processStartedAtFn(owner.pid);
+  if (!Number.isFinite(recordedStartedAt) || !Number.isFinite(currentStartedAt)) return true;
+  return recordedStartedAt + 2000 >= currentStartedAt;
 }
 
 function hasLiveAssistantOwner(copyDir) {
