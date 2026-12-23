@@ -35,6 +35,50 @@ function isEmptyAssetsGitkeep(folder, rel) {
   const st = lstatSync(join(folder, rel), { bigint: true, throwIfNoEntry: false });
   return Boolean(st && !st.isSymbolicLink() && st.isFile() && st.size === 0n && st.nlink === 1n);
 }
+
+// OpenFilm Desktop records exports written into the project folder inside `.openfilm/exported.json`
+// (`plugins/film/server/exported.mjs`), and `openfilm film render` / Publish writes `<name>.(mp4|webm|mov|m4v)` beside `film.html`.
+function readNotedOpenfilmExports(folder) {
+  try {
+    const raw = JSON.parse(readFileSync(join(folder, '.openfilm', 'exported.json'), 'utf8'));
+    if (!Array.isArray(raw?.exports)) return [];
+    const out = [];
+    for (const item of raw.exports) {
+      if (!item || typeof item.path !== 'string' || !item.path || isAbsolute(item.path)) continue;
+      if (item.path.includes('\\') || item.path.startsWith('.openfilm/')) continue;
+      const parts = item.path.split('/');
+      if (parts.some((p) => !p || p === '.' || p === '..')) continue;
+      if (item.folder === true) {
+        out.push({ path: item.path, folder: true });
+      } else if (typeof item.size === 'number' && Number.isSafeInteger(item.size) && item.size >= 0) {
+        out.push({ path: item.path, size: item.size });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function isOpenfilmExportFile(folder, projectName, rel, notedExports) {
+  if (/\.html?$/i.test(rel) || rel.startsWith('assets/') || rel.startsWith('saved/') || rel.startsWith('transitions/')) {
+    return false;
+  }
+  const st = lstatSync(join(folder, rel), { bigint: true, throwIfNoEntry: false });
+  if (!st || st.isSymbolicLink() || !st.isFile() || st.nlink !== 1n) return false;
+  if (!rel.includes('/')) {
+    const m = /^(.+)\.(mp4|webm|mov|m4v)$/i.exec(rel);
+    if (m && m[1] === projectName) return true;
+  }
+  for (const entry of notedExports) {
+    if (entry.folder === true) {
+      if (rel.startsWith(entry.path + '/')) return true;
+    } else if (rel === entry.path && Number(st.size) === entry.size) {
+      return true;
+    }
+  }
+  return false;
+}
 const WHITE_PAGE = `<!doctype html>
 <html>
 <head>
@@ -178,10 +222,12 @@ export async function bindProjectSession(id, options = {}) {
         verified.set(rel,stamp);
       }
     }
+    const notedExports = readNotedOpenfilmExports(folder);
     for (const item of readdirSync(folder,{recursive:true,withFileTypes:true})) {
       const rel=relative(folder,join(item.parentPath,item.name)).split(sep).join('/');
       if (item.isSymbolicLink()) throw Error('副本包含未选中的额外文件。');
-      if (item.isFile() && !rel.startsWith('.openfilm/') && !inputs.has(rel) && !isEmptyAssetsGitkeep(folder, rel))
+      if (item.isFile() && !rel.startsWith('.openfilm/') && !inputs.has(rel)
+          && !isEmptyAssetsGitkeep(folder, rel) && !isOpenfilmExportFile(folder, name, rel, notedExports))
         throw Error('副本包含未选中的额外文件。');
     }
   }
@@ -216,13 +262,14 @@ export async function bindProjectSession(id, options = {}) {
     for (const f of files) {
       if (isEditableCodePath(f.rel)) diskEditable.add(f.rel);
     }
+    const notedExports = readNotedOpenfilmExports(folder);
     for (const item of readdirSync(folder, { recursive: true, withFileTypes: true })) {
       const rel = relative(folder, join(item.parentPath, item.name)).split(sep).join('/');
       if (item.isSymbolicLink()) throw Error('副本包含未选中的额外文件。');
       if (item.isFile() && !rel.startsWith('.openfilm/') && !isEmptyAssetsGitkeep(folder, rel)) {
         if (isEditableCodePath(rel)) {
           diskEditable.add(rel);
-        } else if (!inputs.has(rel) && !DESKTOP_EDITABLE.has(rel)) {
+        } else if (!inputs.has(rel) && !DESKTOP_EDITABLE.has(rel) && !isOpenfilmExportFile(folder, name, rel, notedExports)) {
           throw Error('副本包含未选中的额外文件。');
         }
       }

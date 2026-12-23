@@ -1038,4 +1038,34 @@ test('OpenFilm Desktop empty-folder .gitkeep markers in assets/ are allowed and 
 
   const bindingAfter = projectBinding(copyId, legacyProjId, true);
   assert.equal(bindingAfter, bindingBefore, 'upgrading legacy copy with built-ins must preserve OAuth projectBinding');
+
+  // Simulate OpenFilm Desktop rendering/exporting `<projectName>.mp4` and a custom export recorded in `.openfilm/exported.json`
+  const rootRender = join(copy.folder, `${info0.name}.mp4`);
+  const customExport = join(copy.folder, `${info0.name} - 1080p.mp4`);
+  writeFileSync(rootRender, Buffer.alloc(1024, 0x42));
+  writeFileSync(customExport, Buffer.alloc(2048, 0x24));
+  writeFileSync(
+    join(copy.folder, '.openfilm', 'exported.json'),
+    JSON.stringify({
+      exports: [
+        { path: `${info0.name}.mp4`, size: 1024 },
+        { path: `${info0.name} - 1080p.mp4`, size: 2048 },
+      ],
+    }),
+  );
+
+  // Both verifyInputs() and acceptDesktopChanges() succeed, and exported videos never pollute `get_project_summary.assets`
+  fixture.verifyInputs();
+  fixture.acceptDesktopChanges();
+  const sumAfterExport = await callProjectTool(readProject, 'get_project_summary');
+  assert.ok(
+    sumAfterExport.assets.every((a) => !a.path.endsWith(' - 1080p.mp4') && a.path !== `${info0.name}.mp4`),
+    'rendered outputs at project root must never be treated as input footage assets',
+  );
+  assert.equal(projectBinding(copyId, legacyProjId, true), bindingBefore);
+
+  // If a non-root-render file mismatches its recorded exported.json byte size, it is still rejected as an unauthorized extra file
+  writeFileSync(customExport, Buffer.alloc(2049, 0x24));
+  assert.throws(() => fixture.verifyInputs(), /副本包含未选中的额外文件/);
+  assert.throws(() => fixture.acceptDesktopChanges(), /副本包含未选中的额外文件/);
 });
