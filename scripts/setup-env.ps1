@@ -48,7 +48,8 @@ if (-not (Test-Path -LiteralPath $OpenFilmBase)) {
 # 2. Install oidc-provider@9.16.2 into tests/.tmp/oidc-runtime
 $OidcDir = Join-Path $Root 'tests\.tmp\oidc-runtime'
 $OidcEntry = Join-Path $OidcDir 'node_modules\oidc-provider\lib\index.js'
-if (Test-Path -LiteralPath $OidcEntry) {
+$BundledOidcEntry = Join-Path $Root 'runtime\oidc\node_modules\oidc-provider\lib\index.js'
+if ((Test-Path -LiteralPath $BundledOidcEntry) -or (Test-Path -LiteralPath $OidcEntry)) {
   Write-Host "[2/4] OAuth 运行时依赖 (oidc-provider@9.16.2) 已就绪。" -ForegroundColor Green
 } else {
   $NpmCmd = Get-Command npm.cmd -ErrorAction SilentlyContinue

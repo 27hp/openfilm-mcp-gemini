@@ -63,7 +63,7 @@ fi
 # 2. Install oidc-provider@9.16.2 into tests/.tmp/oidc-runtime
 OIDC_DIR="$ROOT/tests/.tmp/oidc-runtime"
 OIDC_ENTRY="$OIDC_DIR/node_modules/oidc-provider/lib/index.js"
-if [[ -f "$OIDC_ENTRY" ]]; then
+if [[ -f "$ROOT/runtime/oidc/node_modules/oidc-provider/lib/index.js" || -f "$OIDC_ENTRY" ]]; then
   echo "[2/4] OAuth 运行时依赖 (oidc-provider@9.16.2) 已就绪。"
 else
   if ! command -v npm >/dev/null 2>&1; then
