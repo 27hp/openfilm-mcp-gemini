@@ -424,7 +424,7 @@ export async function projectController(id, worker, existing=false, {
         await openCopyInDesktop(copy);
         return;
       }
-      if (!['stop','openEditor','openDesktop','undoLast','redirect','approve'].includes(action)) throw Error('本页仅用于已选副本。');
+      if (!['stop','openEditor','openDesktop','undoLast','redirect','approve','approvePending'].includes(action)) throw Error('本页仅用于已选副本。');
       return inner.command({action,value,run});
     },
     async close(){ kfAbort?.abort(); previewAbort?.abort(); await finishLocal(); await inner.close(); },

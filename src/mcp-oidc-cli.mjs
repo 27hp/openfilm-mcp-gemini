@@ -458,7 +458,7 @@ try {
     if (values.ngrok && !presetRedirect) rememberRedirect = () => redirectCache(undefined,registration).save(origin,redirectUri);
     try {
       session = await activateLocalOidc({ gate, readProject, previewImages, origin, redirectUri, projectCopy, autoApply, dynamicRegistration: true, remember:values.remember, ttlMs: stopAt - Date.now(),
-        ...(assistant && { localApprovalUrl: process.env.OPENFILM_LOCAL_APPROVAL_URL ?? 'http://127.0.0.1:47839' }),
+        ...(assistant && { localApprovalUrl: process.env.OPENFILM_LOCAL_APPROVAL_URL || 'http://127.0.0.1:47839' }),
         ...(continuous && {binding:rememberProject.binding,storeDir:projectGrantDir(values.copy)}),
         notify: ({ receipt, scope, expiresAt }) => assistant ? report({ type: 'pending', expiresAt }) : terminal.notify(`待确认编号 ${receipt} · ${scope}`),
         record: diagnostic, trace: diagnostic, submitReview: correction?.submit ?? review?.submit,
@@ -486,7 +486,7 @@ try {
           if (!opened.ok) terminal.notify('无法打开本机编辑器。');
         } else if (assistant) {
           const code = input.match(/^approve ([a-f0-9]{16})$/)?.[1];
-          report({ type: 'approval', result: code ? session.approve(code) : 'unknown' });
+          report({ type: 'approval', result: input === 'approve-pending' ? session.approvePending() : code ? session.approve(code) : 'unknown' });
         } else terminal.notify(approvalFeedback(input, session.approve));
       }
     }

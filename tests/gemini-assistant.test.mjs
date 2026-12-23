@@ -108,7 +108,6 @@ test('approval link completes local project authorization without a visible code
   assert.ok(ctl.snapshot().pending);
   assert.equal(JSON.stringify(ctl.snapshot()).includes('0123456789abcdef'), false);
   const run = ctl.snapshot().run;
-  assert.throws(() => ctl.command({ action: 'approvePending', run }), /缺少输入/);
   const app = await serve({
     ...ctl,
     snapshot: () => ({
@@ -122,11 +121,19 @@ test('approval link completes local project authorization without a visible code
   t.after(() => context.close());
   const page = await context.newPage();
   await page.goto(app.url + '/#approve=0123456789abcdef');
-  await page.waitForResponse(response => response.url() === app.url + '/control' && response.ok());
-  assert.equal(await page.locator('#confirm').isHidden(), true);
+  await page.locator('#approve').waitFor({ state: 'visible', timeout: 3000 });
+  assert.equal(await page.locator('#confirm').isHidden(), false);
   assert.equal(await page.locator('#code').count(), 0);
-  assert.equal(await page.locator('#approve').count(), 0);
+  assert.equal(await page.locator('#approve').count(), 1);
   assert.equal(new URL(page.url()).hash, '');
+  assert.equal(sent.length, 0, 'navigation alone must not approve');
+  await page.reload();
+  await page.locator('#approve').waitFor({ state: 'visible', timeout: 3000 });
+  assert.equal(await page.locator('#approve').count(), 1, 'sessionStorage restores the local confirmation button');
+  const approvalResponsePromise = page.waitForResponse(response => response.url() === app.url + '/control');
+  await page.locator('#approve').click();
+  const approvalResponse = await approvalResponsePromise;
+  assert.equal(approvalResponse.status(), 200);
   assert.deepEqual(sent.at(-1), { value: 'approve 0123456789abcdef' });
   assert.equal(ctl.snapshot().approval, 'checking');
   assert.throws(() => ctl.command({ action: 'approve', run, value: '0123456789abcdef' }), /此步骤已完成或尚未就绪/);

@@ -98,6 +98,28 @@ test('normalizes Windows page paths, keeps query parameters, and accepts numeric
 test('recognizes media extensions after literal hash characters in local filenames', () => {
   assert.equal(fileKind('assets/北京 #夜景#航拍..._0.mp4'), 'video');
   assert.equal(fileKind('assets/北京 #夜景#航拍..._0.mp4#t=1,3'), 'video');
+  assert.equal(fileKind('assets/2026.12#北京#航拍.mp4'), 'video');
+  assert.equal(fileKind('assets/2026.12#北京#航拍.mp4#t=0,2'), 'video');
+  assert.equal(fileKind('assets/v1.5#国贸.mp4'), 'video');
+  assert.equal(fileKind('scenes/hud#1.html#t=0,2'), 'page');
+  assert.equal(fileKind('assets/song#demo.mp3#track=2&t=1,3'), 'sound');
+});
+
+test('writes literal hash filenames as escaped film URLs and reads them back losslessly', () => {
+  const path = 'assets/2026.12#北京#航拍.mp4';
+  const files = assetsOf([...FILES, { path, kind: 'video', durationMs: 5000 }]);
+  const result = ok(compilePlan(plan([{
+    op: 'insert',
+    clip: { id: 'hash-shot', src: assetId(path), time: [0, 2] },
+    at: 0,
+    newTrack: 0,
+  }]), { ...env(null), assets: files }));
+  assert.equal(result.after.tracks[0].clips[0].src, path);
+  const html = filmHtml(result.after);
+  assert.match(html, /src="assets\/2026\.12%23北京%23航拍\.mp4#t=0,2"/);
+  const read = readFilmFile(html);
+  assert.deepEqual(read.problems, []);
+  assert.equal(read.value.tracks[0].clips[0].src, path);
 });
 
 test('the snapshot is compact, stable and private', () => {

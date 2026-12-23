@@ -19,29 +19,22 @@ export function normalizeFilmSrc(src) {
   return typeof src === 'string' ? src.replace(/\\/g, '/') : src;
 }
 
-/** The file portion is what OpenFilm uses to determine the media kind. */
-function srcFilePart(src) {
-  return normalizeFilmSrc(src).split(/[?#]/, 1)[0];
-}
-
 /** 'page' | 'video' | 'still' | 'sound' | null, from the file name (OpenFilm's clipKind). @param {unknown} src */
 export function fileKind(src) {
   if (typeof src !== 'string') return null;
-  const normalized = normalizeFilmSrc(src);
-  // A literal # may be part of a local filename. Prefer the conventional
-  // URL fragment interpretation when the path before # already has a media
-  // extension, then fall back to the full filename for paths such as
-  // `assets/北京 #夜景#航拍.mp4`.
-  const candidates = [srcFilePart(normalized), normalized.split('?', 1)[0]];
-  for (const file of candidates) {
-    if (/\.html?$/i.test(file)) return 'page';
-    const ext = /\.([a-z0-9]+)(?:$|#)/i.exec(file)?.[1]?.toLowerCase();
-    if (!ext) continue;
-    if (STILL.has(ext)) return 'still';
-    if (VIDEO.has(ext)) return 'video';
-    if (SOUND.has(ext)) return 'sound';
-  }
-  return null;
+  const file = normalizeFilmSrc(src).split('?', 1)[0];
+  const kindAtEnd = (path) => {
+    if (/\.html?$/i.test(path)) return 'page';
+    const extension = /\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase();
+    if (STILL.has(extension)) return 'still';
+    if (VIDEO.has(extension)) return 'video';
+    if (SOUND.has(extension)) return 'sound';
+    return null;
+  };
+  const directKind = kindAtEnd(file);
+  if (directKind) return directKind;
+  const fragment = file.lastIndexOf('#');
+  return fragment < 0 ? null : kindAtEnd(file.slice(0, fragment));
 }
 
 /** A clip's kind: its file's, but a video's sound alone (`sound: true`) is a sound (film-doc kindOf). @param {any} clip */

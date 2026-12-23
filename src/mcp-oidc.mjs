@@ -424,6 +424,7 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
         } catch {
           grants.delete(grantId);
           await grant.destroy();
+          if (entry.state === 'submitted') entry.state = 'pending';
           return denied();
         }
       }
@@ -562,6 +563,16 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
         if (entry.exp <= Date.now()) return 'expired';
         if (entry.state !== 'pending') return 'duplicate';
         entry.state = 'approved';
+        return 'approved';
+      },
+      approvePending() {
+        if (closed || Date.now() >= expiresAt) return 'closed';
+        const now = Date.now();
+        for (const [id, item] of intake) if (item.exp <= now) intake.delete(id);
+        const pending = [...intake.values()].filter((item) => item.state === 'pending' && item.exp > now);
+        if (pending.length > 1) return 'ambiguous';
+        if (pending.length === 0) return 'unknown';
+        pending[0].state = 'approved';
         return 'approved';
       },
     };

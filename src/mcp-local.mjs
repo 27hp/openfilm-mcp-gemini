@@ -54,7 +54,10 @@ export async function startLocalMcp(readProject, { submitPlan, submitReview, onV
       if (req.method !== 'GET') { res.setHeader('allow', 'GET'); return end(405); }
       return res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(oauth.metadata));
     }
-    if (req.url !== endpoint) return end(404);
+    if (req.url !== endpoint) {
+      if (req.url === '/') return res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('Use /project/mcp as the MCP Server URL.');
+      return end(404);
+    }
     res.setHeader('cache-control', 'no-store');
     // Only the fixed, data-free handshake can be requested before sign-in.
     // Reject bad/revoked credentials even when the method is public.
@@ -73,7 +76,7 @@ export async function startLocalMcp(readProject, { submitPlan, submitReview, onV
     const version = req.headers['mcp-protocol-version'];
     if (version && !versions.includes(version)) return end(400);
     if (req.method !== 'POST') { res.setHeader('allow', 'POST'); return end(405); }
-    if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') return end(415);
+    if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') return end(415);
     const reply = (id, body, status = 200) => res.writeHead(status, { 'content-type': 'application/json' })
       .end(JSON.stringify({ jsonrpc: '2.0', id, ...body }));
     const fail = (id, code, message, status) => reply(id, { error: { code, message } }, status);
@@ -83,7 +86,7 @@ export async function startLocalMcp(readProject, { submitPlan, submitReview, onV
     try {
       for await (const chunk of req.iterator({ destroyOnReturn: false })) {
         bytes += chunk.length;
-        if (bytes > 256 * 1024) { res.setHeader('connection', 'close'); return end(413); }
+        if (bytes > 1024 * 1024) { res.setHeader('connection', 'close'); return res.writeHead(413, { 'content-type': 'text/plain; charset=utf-8' }).end('MCP request exceeds the 1 MB limit.'); }
         chunks.push(chunk);
       }
       msg = JSON.parse(Buffer.concat(chunks).toString('utf8'));

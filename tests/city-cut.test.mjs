@@ -248,9 +248,9 @@ test('project assistant accepts revised briefs, protects local confirmation and 
   await assistant.until(s => s.token && !s.authenticatedList);
   await page.locator('#toolsReady').filter({hasText:'待同步'}).waitFor();
   assert.equal(await page.locator('#toolsReady').getAttribute('class'),'warn');
-  assert.match(await page.locator('#three p').first().textContent(),/Sync schema/);
-  assert.match(await page.locator('#guide').textContent(),/Sync schema/);
-  assert.match(await page.locator('#auth').textContent(),/Sync schema/);
+  assert.doesNotMatch(await page.locator('#three p').first().textContent(),/Sync schema/);
+  assert.doesNotMatch(await page.locator('#guide').textContent(),/Sync schema/);
+  assert.doesNotMatch(await page.locator('#auth').textContent(),/Sync schema/);
   const {tools} = await rpc('tools/list',{});
   assert.deepEqual(tools.map(tool=>tool.name),['get_project_summary','get_timeline','validate_plan','submit_plan']);
   assert.doesNotMatch(JSON.stringify(tools),/openfilm_new/);

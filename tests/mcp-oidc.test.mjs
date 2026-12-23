@@ -245,6 +245,7 @@ test('real oidc-provider authorization code, operator decision, PKCE and revocat
   const firstPending = await openPendingInteraction(firstJar);
   const secondPending = await openPendingInteraction(secondJar);
   assert.notEqual(firstPending.next.pathname, secondPending.next.pathname);
+  assert.equal(active.approvePending(), 'ambiguous');
   const firstStatus = firstPending.next.pathname + '/status';
   const secondStatus = secondPending.next.pathname + '/status';
   assert.deepEqual(await (await local(firstStatus, { jar: firstJar })).json(), { state: 'pending' });

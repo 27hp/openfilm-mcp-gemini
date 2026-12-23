@@ -3,10 +3,24 @@ const key=document.querySelector('meta[name="local-key"]').content;
 const defaultThreeHtml=document.querySelector('#three p').innerHTML;
 const syncHint='授权已通过，但尚未收到 Gemini 同步工具列表。若是重新连接已有 OpenFilmCut，请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema，确认工具同步变为「已同步」后再到新对话用 @OpenFilmCut 发起剪辑。';
 let state, busy=false, quitting=false, seq=0, userToggledBindBox=false, keyframeUiError='';
+const approvalStorageKey = 'openfilm.pendingApproval';
 const linkedApproval = /^#approve=([a-f0-9]{16})$/.exec(location.hash)?.[1];
-let autoApprovalStarted = false;
 if (linkedApproval) {
+  try { sessionStorage.setItem(approvalStorageKey, JSON.stringify({ receipt: linkedApproval, savedAt: Date.now() })); } catch {}
   history.replaceState(null, '', location.pathname + location.search);
+}
+function pendingReceipt() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(approvalStorageKey) || 'null');
+    if (!saved || !/^[a-f0-9]{16}$/.test(saved.receipt) || !Number.isFinite(saved.savedAt) || Date.now() - saved.savedAt > 120_000) {
+      sessionStorage.removeItem(approvalStorageKey);
+      return null;
+    }
+    return saved.receipt;
+  } catch { return null; }
+}
+function clearPendingReceipt() {
+  try { sessionStorage.removeItem(approvalStorageKey); } catch {}
 }
 function showError(text='') { $('error').hidden=!text; $('error').textContent=text; }
 function showKeyframeError(text='') {
@@ -389,7 +403,8 @@ function render(s) {
   }
   const phase=s.phase, ready=phase==='oauth_ready', local=phase==='local_review', waiting=phase==='awaiting_redirect';
   const closed=!s.active&&!!s.run;
-  const needsSync=ready&&s.token&&!s.authenticatedList;
+  const hasAuthenticatedCall = Object.values(s.calls ?? {}).some((result) => result === 'ok');
+  const needsSync=ready&&s.token&&!s.authenticatedList&&!s.reused&&!hasAuthenticatedCall;
   const retry = s.canReconnect;
   $('offline').hidden=!!s.info.pickerUrl||!!s.active||!!s.offline||s.reviewStage==='applied';
   if(first && (location.hash==='#paste'||closed)) $('offline').open=true;
@@ -451,13 +466,23 @@ function render(s) {
         ? '方案通过预检后将自动应用到副本并推送至 OpenFilm 桌面版。本次连接最长 2 小时，支持连续修改。请使用工程连接器 OpenFilmCut。'
         : '收到有效方案就会断开。本次连接最长 2 小时。请使用工程连接器 OpenFilmCut。');
   const pendingNow = ready && s.pending && s.pending > Date.now();
-  $('confirm').hidden = true;
-  if (linkedApproval && pendingNow && !s.approval && !busy && !autoApprovalStarted) {
-    autoApprovalStarted = true;
-    void sync('approve', linkedApproval);
+  const receipt = pendingReceipt();
+  if (s.approval === 'approved' || s.approval === 'duplicate' || s.approval === 'expired' || s.approval === 'closed' || local || closed || (s.pending && s.pending <= Date.now())) clearPendingReceipt();
+  const confirmBox = $('confirm');
+  confirmBox.hidden = !pendingNow || Boolean(s.approval && !['ambiguous','unknown'].includes(s.approval));
+  if (receipt && pendingNow && !['approved','duplicate','expired','closed'].includes(s.approval)) {
+    confirmBox.innerHTML = '<p>Gemini 正在等待本机确认。请确认这是你刚才发起的工程连接。</p><button type="button" id="approve">确认本次 Gemini 工程授权</button>';
+    $('approve').disabled = busy || s.approval === 'checking';
+    $('approve').onclick = () => sync('approve', receipt);
+  } else if (pendingNow && !receipt) {
+    confirmBox.innerHTML = '<p>如刚才从授权等待页打开本机工作台，可在这里确认唯一待处理请求。</p><button type="button" id="approvePending">确认本次 Gemini 工程授权</button><small>若同时有多个请求，请从对应授权等待页点击“到本机工作台确认”。</small>';
+    $('approvePending').disabled = busy || s.approval === 'checking';
+    $('approvePending').onclick = () => sync('approvePending');
+  } else {
+    confirmBox.replaceChildren();
   }
   $('auth').textContent=needsSync?'授权已通过，等待工具列表同步。请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema，确认右侧「工具同步」变为「已同步」。':s.token?'授权成功。首次添加请保存连接器，已有 OpenFilmCut 可直接回到原对话。':s.pending&&s.pending<=Date.now()?'编号已过期，回 Gemini 重新连接。':
-    ({checking:'正在确认工程授权，等待授权页自动回跳…',approved:'工程授权已确认。等待页会自动回跳。',duplicate:'工程授权已确认，等待页会自动回跳。',unknown:'工程授权未完成，请重新连接。',expired:'授权请求已过期，请重新连接。'})[s.approval]||'在等待页点「到本机工作台确认」即可自动完成工程授权。';
+    ({checking:'正在确认工程授权，等待授权页自动回跳…',approved:'工程授权已确认。等待页会自动回跳。',duplicate:'工程授权已确认，等待页会自动回跳。',unknown:'没有唯一的待确认请求，请从对应授权等待页点击本机确认链接。',ambiguous:'同时有多个待确认请求。请从你要授权的等待页点击本机确认链接。',expired:'授权请求已过期，请重新连接。'})[s.approval]||'在等待页点「到本机工作台确认」即可完成工程授权。';
   if(s.reused){
     $('setup').hidden=true;
     if(s.token) $('auth').textContent=needsSync
@@ -566,7 +591,6 @@ $('continuous').onchange = () => render(state);
 $('autoApply').onchange = () => render(state);
 $('pastePlan').onclick=()=>sync('pastePlan',$('planText').value);
 $('submit').onclick=()=>sync('redirect',$('redirect').value);
-$('approve')?.addEventListener('click', () => sync('approve', linkedApproval));
 $('desktop').onclick=()=>sync('openDesktop');
 $('undoAuto').onclick=()=>{if(confirm('撤销最近一次 AI 修改，恢复到上一版本？'))sync('undoLast');};
 $('editor').onclick=()=>sync('openEditor');

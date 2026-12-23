@@ -45,6 +45,9 @@ test('loopback MCP against a real isolated OpenFilm project', async (t) => {
   const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream',
     'mcp-protocol-version': '2025-11-25' };
   const request = (body, input = {}) => fetch(input.url ?? url, { method: 'POST', headers: { ...headers, ...input.headers }, body });
+  const rootReply = await fetch(new URL('/', url));
+  assert.equal(rootReply.status, 404);
+  assert.match(await rootReply.text(), /Use \/project\/mcp/);
   const client = (address) => async (method, params) => {
     const response = await request(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), { url: address });
     assert.equal(response.status, 200);
@@ -59,6 +62,8 @@ test('loopback MCP against a real isolated OpenFilm project', async (t) => {
   const validate = (plan) => call('validate_plan', { plan: JSON.stringify(plan) });
   assert.equal(server.address().address, '127.0.0.1');
   assert.equal((await rpc('initialize', { protocolVersion: '2025-11-25' })).result.protocolVersion, '2025-11-25');
+  const upperContentType = await request('{"jsonrpc":"2.0","id":2,"method":"ping"}', { headers: { 'content-type': 'Application/JSON; charset=utf-8' } });
+  assert.equal(upperContentType.status, 200);
   assert.equal((await request('{"jsonrpc":"2.0","method":"notifications/initialized"}')).status, 202);
   assert.equal((await fetch(url, { headers: { accept: 'text/event-stream' } })).status, 405);
   assert.equal((await request('{}', { headers: { 'mcp-protocol-version': '1900-01-01' } })).status, 400);
@@ -71,7 +76,7 @@ test('loopback MCP against a real isolated OpenFilm project', async (t) => {
   assert.equal((await rpc('tools/call', { name: 'get_timeline', arguments: { project: otherProject.id } })).error.code, -32602);
   assert.equal((await request('{}', { headers: { Origin: 'https://example.test' } })).status, 403);
   assert.equal((await request('{}', { url: new URL('/mcp/wrong', url) })).status, 404);
-  assert.equal((await request('x'.repeat(270_000))).status, 413);
+  assert.equal((await request('x'.repeat(1_100_000))).status, 413);
   const assertPrivate = (result) => assert.doesNotMatch(JSON.stringify(result),
     /[a-z]:[\\/]|\\\\|MCP-LOCAL-ONLY|x-studio-key|127\.0\.0\.1/i);
   const { structuredContent: summary } = await call('get_project_summary');
