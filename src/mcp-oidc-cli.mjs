@@ -484,8 +484,12 @@ try {
           const opened = await openBrowser(fixture.editorUrl);
           if (!opened.ok) terminal.notify('无法打开本机编辑器。');
         } else if (assistant) {
-          const code = input.match(/^approve ([a-f0-9]{16})$/)?.[1];
-          report({ type: 'approval', result: code ? session.approve(code) : 'unknown' });
+          if (input === 'approve-pending') {
+            report({ type: 'approval', result: session.approvePending() });
+          } else {
+            const code = input.match(/^approve ([a-f0-9]{16})$/)?.[1];
+            report({ type: 'approval', result: code ? session.approve(code) : 'unknown' });
+          }
         } else terminal.notify(approvalFeedback(input, session.approve));
       }
     }

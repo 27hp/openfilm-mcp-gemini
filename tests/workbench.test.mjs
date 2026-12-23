@@ -18,7 +18,7 @@ import { resolveDesktopAppTarget } from '../src/desktop-target.mjs';
 import { blockFree, choosePort, portFree } from '../src/ports.mjs';
 import { ensurePluginAllowed, pluginState, syncPlugin, treeHash } from '../src/plugin.mjs';
 import { homeTag, inspectStudio, stopStudio } from '../src/studio.mjs';
-import { openBrowser } from '../src/browser.mjs';
+import { detectWindowsDefaultBrowser, openBrowser } from '../src/browser.mjs';
 
 const temp = (prefix) => mkdtempSync(join(tmpdir(), `ofwb-${prefix}-`));
 
@@ -177,6 +177,48 @@ test('openBrowser prefers Chrome on Windows and preserves the complete URL in th
   assert.equal((await openBrowser(url, { platform: 'darwin', spawnFn: macChrome.spawnFn, exists: (p) => p === '/Applications/Google Chrome.app' })).command, 'open');
   assert.deepEqual(macChrome.calls[0].args, ['-a', '/Applications/Google Chrome.app', url]);
   assert.equal((await openBrowser(url, { platform: 'linux', spawnFn: c.spawnFn, exists: () => false })).command, 'xdg-open');
+});
+
+test('openBrowser respects an Edge default browser and detects the Windows https handler', async () => {
+  const url = 'http://127.0.0.1:4797/open?key=k&to=%2F';
+  const edge = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+  const chrome = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+  const cmd = 'C:/Windows/System32/cmd.exe';
+  const calls = [];
+  const spawnFn = (command, args, opts) => {
+    calls.push({ command, args, opts });
+    const ee = new EventEmitter();
+    ee.unref = () => {};
+    queueMicrotask(() => ee.emit('spawn'));
+    return ee;
+  };
+  const r = await openBrowser(url, {
+    platform: 'win32', spawnFn, exists: (p) => p === edge || p === chrome, env: { ComSpec: cmd }, defaultBrowser: 'edge',
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.command, edge);
+  assert.deepEqual(calls.map((c) => c.command), [edge]);
+
+  const other = [];
+  const otherSpawn = (command) => {
+    other.push(command);
+    const ee = new EventEmitter();
+    ee.unref = () => {};
+    queueMicrotask(() => ee.emit('spawn'));
+    return ee;
+  };
+  const d = await openBrowser(url, {
+    platform: 'win32', spawnFn: otherSpawn, exists: () => true, env: { ComSpec: cmd }, defaultBrowser: 'other',
+  });
+  assert.equal(d.command, cmd);
+  assert.deepEqual(other, [cmd], 'an unknown default handler is tried before forcing Chrome/Edge');
+
+  const reg = (out) => detectWindowsDefaultBrowser({ env: { SystemRoot: 'C:/Windows' }, execFileSyncFn: () => out });
+  assert.equal(reg('    ProgId    REG_SZ    MSEdgeHTM\r\n'), 'edge');
+  assert.equal(reg('    ProgId    REG_SZ    ChromeHTML\r\n'), 'chrome');
+  assert.equal(reg('    ProgId    REG_SZ    FirefoxURL-308046B0AF4A39CB\r\n'), 'firefox');
+  assert.equal(reg('    ProgId    REG_SZ    BraveHTML\r\n'), 'other');
+  assert.equal(detectWindowsDefaultBrowser({ execFileSyncFn: () => { throw new Error('missing'); } }), null);
 });
 
 test('macOS cross-platform paths, runtime bin layout, settings dir, and OpenFilm.app bundle target resolve cleanly', () => {

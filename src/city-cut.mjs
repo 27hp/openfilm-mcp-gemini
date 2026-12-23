@@ -1,11 +1,11 @@
-import { execFile } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { isInside, OPENFILM_DIR, WORKBENCH_ROOT, runtimes } from './config.mjs';
-import { prepareProjectCopy, projectCopyInfo, sessionRoot } from './project-copy.mjs';
+import { cleanupProjectCopies, prepareProjectCopyAsync, projectCopyInfo, sessionRoot } from './project-copy.mjs';
 import { lastProject } from './project-grant.mjs';
 import { serve } from './gemini-assistant.mjs';
 import { projectController } from './project-assistant.mjs';
@@ -22,6 +22,27 @@ async function defaultProjectsDir() {
   } catch {
     return '';
   }
+}
+
+function scanProjects(root) {
+  if (!root || !existsSync(root)) return [];
+  let entries;
+  try { entries = readdirSync(root, { withFileTypes: true }); } catch { return []; }
+  const projects = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const folder = join(root, entry.name);
+    if (!existsSync(join(folder, 'film.html')) && !existsSync(join(folder, '.openfilm', 'id'))) continue;
+    let modifiedAt = 0;
+    try {
+      const filmStat = statSync(join(folder, 'film.html'), { throwIfNoEntry: false });
+      modifiedAt = filmStat?.mtimeMs || statSync(folder).mtimeMs || 0;
+    } catch {}
+    projects.push({ name: entry.name, path: folder, modifiedAt });
+  }
+  return projects
+    .sort((a, b) => b.modifiedAt - a.modifiedAt || a.name.localeCompare(b.name))
+    .slice(0, 12);
 }
 
 async function chooseFolder(initialDir = '') {
@@ -130,10 +151,14 @@ export function resolveProjectTarget(rawInput) {
 export const resolveProjectFolder = (rawInput) => resolveProjectTarget(rawInput).folder;
 
 // Folder selection stays on the local process. Neither HTTP nor MCP accepts a path.
-export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, project, copyId, autoApply=!worker, openFolder} = {}) {
+export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, project, copyId, autoApply=!worker, openFolder, onQuit, projectsRoot} = {}) {
   if (project && copyId) throw Error('请选择原工程或已有副本。');
   let source = project, selectedCopy = null, current, picker, preparing, closed = false;
   let selection = randomUUID();
+  let quitScheduled = false;
+  let copyProgress = null;
+  let cleanupResult = null;
+  const projectsDir = projectsRoot !== undefined ? projectsRoot : await defaultProjectsDir();
 
   function applyTarget(target) {
     if (target.kind === 'copy') {
@@ -172,46 +197,101 @@ export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, p
     selection = randomUUID();
   }
 
+  let closingPicker;
+  const closePicker = () => {
+    if (!picker) return Promise.resolve();
+    closingPicker ??= picker.close();
+    return closingPicker;
+  };
+  function requestQuit() {
+    if (quitScheduled) return;
+    quitScheduled = true;
+    // Let the HTTP response for quitWorkbench reach the page before the
+    // listener and tunnel close. Library callers (tests) stay alive.
+    setTimeout(() => {
+      void closePicker().then(() => onQuit?.(), () => onQuit?.());
+    }, 80);
+  }
+
   async function prepare(previews, resume, existingId=resume?.id) {
-    const copy = existingId ? projectCopyInfo(existingId) : prepareProjectCopy(source);
-    if (existingId && hasLiveAssistantOwner(copy)) {
-      throw Error('此副本已经打开，请回到原连接助手。');
-    }
-    current = {copy};
+    copyProgress = existingId ? null : { done: 0, total: 0, current: '' };
     try {
-      writeFileSync(ownerFileOf(copy), JSON.stringify({ pid: process.pid }));
-      // If a previous cmd.exe window was closed with `X`, its detached Studio may still be alive;
-      // `launcher.mjs start --no-open` is idempotent and adopts/verifies our exact copy Studio.
-      await run(runtimes().node ?? process.execPath, [join(WORKBENCH_ROOT,'src/launcher.mjs'),'start','--no-open'],
-        {env:{...process.env,OPENFILM_WORKBENCH_DATA:copy.paths.data},windowsHide:true,timeout:60000});
-      const state = await inspectStudio(copy.paths);
-      if (!state.running) throw Error('副本工作台启动失败。');
-      current.owner = state.run;
-      const control = await projectController(basename(copy.paths.data), worker, true, {
-        pickerUrl:picker.url,
-        previews,
-        autoApply: resume
-          ? (typeof resume.autoApply === 'boolean' ? resume.autoApply : true)
-          : Boolean(autoApply),
-        onOwnerChange: (nextOwner) => { if (current) current.owner = nextOwner; },
-        ...(openFolder ? { openFolder } : {}),
-      });
-      current.control = control;
-      current.assistant = await serve(control, 0, true);
-      if (resume) {
-        if (lastProject()?.binding!==resume.binding) throw Error('副本授权已变化，请重新选择工程。');
-        await control.command({action:'connect',run:control.snapshot().run,
-          value:{continuous:true,previews,
-            autoApply:typeof resume.autoApply === 'boolean' ? resume.autoApply : true}});
+      const copy = existingId
+        ? projectCopyInfo(existingId)
+        : await prepareProjectCopyAsync(source, {
+          onProgress: (event) => {
+            if (!event) return;
+            copyProgress = { done: event.done, total: event.total, current: event.current || '' };
+          },
+        });
+      if (existingId && hasLiveAssistantOwner(copy)) {
+        throw Error('此副本已经打开，请回到原连接助手。');
       }
-    } catch (error) {
-      await release();
-      throw error;
+      current = {copy};
+      try {
+        writeFileSync(ownerFileOf(copy), JSON.stringify({ pid: process.pid }));
+        // If a previous cmd.exe window was closed with `X`, its detached Studio may still be alive;
+        // `launcher.mjs start --no-open` is idempotent and adopts/verifies our exact copy Studio.
+        await run(runtimes().node ?? process.execPath, [join(WORKBENCH_ROOT,'src/launcher.mjs'),'start','--no-open'],
+          {env:{...process.env,OPENFILM_WORKBENCH_DATA:copy.paths.data},windowsHide:true,timeout:60000});
+        const state = await inspectStudio(copy.paths);
+        if (!state.running) throw Error('副本工作台启动失败。');
+        current.owner = state.run;
+        const control = await projectController(basename(copy.paths.data), worker, true, {
+          pickerUrl:picker.url,
+          previews,
+          autoApply: resume
+            ? (typeof resume.autoApply === 'boolean' ? resume.autoApply : true)
+            : Boolean(autoApply),
+          onOwnerChange: (nextOwner) => { if (current) current.owner = nextOwner; },
+          onQuit: requestQuit,
+          ...(openFolder ? { openFolder } : {}),
+        });
+        current.control = control;
+        current.assistant = await serve(control, 0, true);
+        if (resume) {
+          if (lastProject()?.binding!==resume.binding) throw Error('副本授权已变化，请重新选择工程。');
+          await control.command({action:'connect',run:control.snapshot().run,
+            value:{continuous:true,previews,
+              autoApply:typeof resume.autoApply === 'boolean' ? resume.autoApply : true}});
+        }
+      } catch (error) {
+        await release();
+        throw error;
+      }
+    } finally {
+      copyProgress = null;
     }
   }
 
   async function command({action,run:expected,value}) {
+    if (action === 'quitWorkbench') {
+      requestQuit();
+      return;
+    }
     if (closed || preparing || expected !== selection) throw Error('操作进行中或页面已过期，请刷新。');
+    if (action === 'cleanupCopies') {
+      cleanupResult = null;
+      preparing = (async () => {
+        const report = await cleanupProjectCopies({
+          currentId: current?.copy ? basename(current.copy.paths.data) : null,
+          keepIds: selectedCopy ? [selectedCopy.copyId] : [],
+        });
+        cleanupResult = {
+          scanned: report.scanned,
+          deletedCount: report.deletedIds.length,
+          freedBytes: report.freedBytes,
+          keptCount: report.kept.length,
+          errorCount: report.errors.length,
+        };
+      })();
+      try { await preparing; }
+      catch (error) {
+        if (/^[\u4e00-\u9fff]/.test(error?.message ?? '')) throw error;
+        throw Error('清理历史副本失败，请检查磁盘权限。');
+      } finally { preparing = undefined; }
+      return;
+    }
     if (action === 'finish' && current) {
       if (current.control?.snapshot().active) throw Error('请在连接助手中先断开连接或结束待审。');
       preparing = release();
@@ -271,9 +351,11 @@ export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, p
       const displayName = selectedCopy ? `${selectedCopy.name}（已有副本）` : (source && basename(source));
       const displayPath = selectedCopy ? selectedCopy.folder : (source || '');
       return {run:selection, name:displayName, path:displayPath, url:current?.assistant?.url,
+        projects: scanProjects(projectsDir),
         last:last && {id:last.id,name:last.name,previews:last.previews,
           ...(typeof last.autoApply === 'boolean' ? {autoApply:last.autoApply} : {})},
-        folder:current?.copy.folder,busy:!!preparing, active:!!current?.control?.snapshot().active};
+        folder:current?.copy.folder,busy:!!preparing, active:!!current?.control?.snapshot().active,
+        progress:copyProgress?{...copyProgress}:null, cleanup:cleanupResult?{...cleanupResult}:null};
     },
     command,
     async close() {
@@ -293,17 +375,37 @@ export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, p
     }
     catch (error) { await picker.close(); throw error; }
   }
-  return {...picker, assistantUrl:current?.assistant?.url};
+  return {...picker, close: closePicker, assistantUrl:current?.assistant?.url};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const {values} = parseArgs({options:{project:{type:'string'},copy:{type:'string'},'no-open':{type:'boolean'}}});
-  const picker = await startCityCut(0, {project:values.project,copyId:values.copy});
+  const {values} = parseArgs({options:{project:{type:'string'},copy:{type:'string'},'no-open':{type:'boolean'},background:{type:'boolean'}}});
+  if (values.background && !process.env.OPENFILM_CITY_BACKGROUND) {
+    // Detach from the console window so the .cmd launcher can close immediately.
+    const args = process.argv.slice(2).filter((arg) => arg !== '--background');
+    try {
+      const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], {
+        detached: true, stdio: 'ignore', windowsHide: true, cwd: WORKBENCH_ROOT,
+        env: { ...process.env, OPENFILM_CITY_BACKGROUND: '1' },
+      });
+      await new Promise((resolve, reject) => {
+        child.once('spawn', resolve);
+        child.once('error', reject);
+      });
+      child.unref();
+      process.exit(0);
+    } catch (error) {
+      console.error('无法在后台启动工作台：' + (error?.message ?? error));
+      process.exit(1);
+    }
+  }
+  const picker = await startCityCut(0, {project:values.project,copyId:values.copy,onQuit:() => process.exit(0)});
   console.log('OpenFilmCut 本机工程选择页 ' + picker.url);
   if (picker.assistantUrl) console.log('OpenFilmCut 本机工程助手 ' + picker.assistantUrl);
   console.log('请保留此窗口。按 Ctrl+C 结束本次连接及副本工作台。');
+  const closePicker = () => picker.close();
   for (const signal of ['SIGINT','SIGTERM']) process.once(signal, () => {
-    picker.close().catch(() => { console.error('副本工作台未能正常退出，请核对本机任务。'); process.exitCode = 1; });
+    closePicker().catch(() => { console.error('副本工作台未能正常退出，请核对本机任务。'); process.exitCode = 1; });
   });
   if (!values['no-open']) await openBrowser(picker.assistantUrl ?? picker.url);
 }

@@ -49,19 +49,21 @@ test('real oidc-provider authorization code, operator decision, PKCE and revocat
     notify: (notice) => notices.push(notice), record: (event) => events.push(event), trace: (event) => traces.push(event) };
   let active = await activateLocalOidc(fixture);
   t.after(() => active.close());
+  assert.equal(active.approvePending(), 'unknown');
   const jar = new Map();
   const local = async (input, options = {}) => {
+    const { jar: cookies = jar, ...init } = options;
     const url = new URL(input, canonical);
     assert.equal(url.origin, canonical, 'requests never leave the local fixture');
     const response = await fetch(gate.url + url.pathname + url.search, {
-      ...options, redirect: 'manual', headers: {
-        cookie: [...jar].map(([name, value]) => name + '=' + value).join('; '), ...options.headers,
+      ...init, redirect: 'manual', headers: {
+        cookie: [...cookies].map(([name, value]) => name + '=' + value).join('; '), ...init.headers,
       },
     });
     for (const cookie of response.headers.getSetCookie()) {
       const [pair] = cookie.split(';');
       const [name, value] = pair.split('=');
-      if (value) jar.set(name, value); else jar.delete(name);
+      if (value) cookies.set(name, value); else cookies.delete(name);
     }
     return response;
   };
@@ -103,7 +105,7 @@ test('real oidc-provider authorization code, operator decision, PKCE and revocat
   assert.equal(resource.resource, active.mcpUrl);
   assert.throws(() => geminiRedirect('https://oauth-redirect-test.googleusercontent.com/r/openfilm-test?x=other'));
 
-  async function obtainCode({ letExpire = false, useDefault = false, scope = mcpReadScope } = {}) {
+  async function obtainCode({ letExpire = false, useDefault = false, scope = mcpReadScope, approveWith = 'receipt' } = {}) {
     jar.clear();
     const verifier = randomBytes(32).toString('base64url');
     const state = randomBytes(18).toString('base64url');
@@ -144,6 +146,14 @@ test('real oidc-provider authorization code, operator decision, PKCE and revocat
         const waiting = await response.text();
         assert.match(waiting, /正在等待/);
         assert.doesNotMatch(waiting, /http-equiv="refresh"/i);
+        const csp = response.headers.get('content-security-policy');
+        assert.match(csp, /default-src 'none'/);
+        assert.match(csp, /connect-src 'self'/);
+        const nonce = csp.match(/script-src 'nonce-([A-Za-z0-9_-]+)'/)?.[1];
+        assert.ok(nonce, 'waiting page uses a nonce script policy');
+        assert.ok(waiting.includes(`<script nonce="${nonce}">`));
+        assert.match(waiting, /\/status/);
+        assert.match(waiting, /location\.reload/);
         const notice = notices.at(-1);
         assert.ok(waiting.includes(notice.receipt));
         assert.equal(notice.redirectUri, redirectUri);
@@ -155,11 +165,24 @@ test('real oidc-provider authorization code, operator decision, PKCE and revocat
         const noCookie = await local(next, { headers: { cookie: '' } });
         assert.equal(noCookie.status, 403);
         assert.match(await noCookie.text(), /重新发起连接/);
+        const statusUrl = next.pathname + '/status';
+        const statusResponse = await local(statusUrl);
+        assert.equal(statusResponse.status, 200);
+        assert.equal(statusResponse.headers.get('cache-control'), 'no-store');
+        assert.equal(statusResponse.headers.get('content-type'), 'application/json; charset=utf-8');
+        const statusText = await statusResponse.text();
+        assert.equal(statusText.includes(notice.receipt), false);
+        assert.deepEqual(JSON.parse(statusText), { state: 'pending' });
+        assert.equal((await local(statusUrl, { method: 'POST' })).status, 404);
+        assert.equal((await local(statusUrl, { headers: { origin: 'https://external.example.test' } })).status, 403);
+        assert.equal((await local(statusUrl, { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403);
         assert.equal(active.approve('0000000000000000'), 'unknown');
         if (letExpire) {
           t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 121_000 });
           try {
             assert.equal(active.approve(notice.receipt), 'expired');
+            assert.equal(active.approvePending(), 'expired');
+            assert.deepEqual(await (await local(statusUrl)).json(), { state: 'expired' });
             const expired = await local(next);
             assert.equal(expired.status, 410);
             assert.match(await expired.text(), /重新发起连接/);
@@ -170,10 +193,17 @@ test('real oidc-provider authorization code, operator decision, PKCE and revocat
           return;
         }
         // The fixture simulates the local terminal operator. HTTP cannot call approve().
-        assert.equal(active.approve(notice.receipt), 'approved');
-        assert.equal(active.approve(notice.receipt), 'duplicate');
+        if (approveWith === 'pending') {
+          assert.equal(active.approvePending(), 'approved');
+          assert.equal(active.approvePending(), 'duplicate');
+        } else {
+          assert.equal(active.approve(notice.receipt), 'approved');
+          assert.equal(active.approve(notice.receipt), 'duplicate');
+        }
+        assert.deepEqual(await (await local(statusUrl)).json(), { state: 'approved' });
         response = await local(next);
         assert.equal(response.status, 303);
+        assert.deepEqual(await (await local(statusUrl)).json(), { state: 'submitted' });
         const noticesBeforeRetry = notices.length;
         const retry = await local(next);
         assert.equal(notices.length, noticesBeforeRetry, 'reloading an already submitted interaction must not produce another approval number');
@@ -189,6 +219,66 @@ test('real oidc-provider authorization code, operator decision, PKCE and revocat
     grant_type: 'authorization_code', client_id: active.clientId, code, code_verifier: verifier,
     redirect_uri: redirectUri, resource: active.mcpUrl,
   });
+  async function openPendingInteraction(cookies) {
+    const verifier = randomBytes(32).toString('base64url');
+    const state = randomBytes(18).toString('base64url');
+    const query = new URLSearchParams({
+      client_id: active.clientId, response_type: 'code', redirect_uri: redirectUri,
+      scope: mcpReadScope, resource: active.mcpUrl, state, code_challenge_method: 'S256',
+      code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+    });
+    let response = await local('/auth?' + query, { jar: cookies });
+    for (let i = 0; i < 6; i++) {
+      const next = new URL(response.headers.get('location'), canonical);
+      assert.equal(next.origin, canonical);
+      response = await local(next, { jar: cookies });
+      if (next.pathname.startsWith('/interaction/')) {
+        assert.equal(response.status, 200);
+        const waiting = await response.text();
+        const receipt = waiting.match(/<code>([a-f0-9]{16})<\/code>/)?.[1];
+        assert.ok(receipt);
+        return { next, verifier, receipt, state };
+      }
+    }
+    assert.fail('no pending interaction');
+  }
+  // One-click approval approves the newest pending interaction and the status
+  // endpoint drives the waiting page's automatic reload.
+  assert.deepEqual(await (await local('/interaction/missing/status')).json(), { state: 'missing' });
+  const firstJar = new Map();
+  const secondJar = new Map();
+  const firstPending = await openPendingInteraction(firstJar);
+  const secondPending = await openPendingInteraction(secondJar);
+  assert.notEqual(firstPending.next.pathname, secondPending.next.pathname);
+  const firstStatus = firstPending.next.pathname + '/status';
+  const secondStatus = secondPending.next.pathname + '/status';
+  assert.deepEqual(await (await local(firstStatus, { jar: firstJar })).json(), { state: 'pending' });
+  assert.deepEqual(await (await local(secondStatus, { jar: secondJar })).json(), { state: 'pending' });
+  assert.equal(active.approvePending(), 'approved');
+  assert.deepEqual(await (await local(firstStatus, { jar: firstJar })).json(), { state: 'pending' });
+  assert.deepEqual(await (await local(secondStatus, { jar: secondJar })).json(), { state: 'approved' });
+  const secondReload = await local(secondPending.next, { jar: secondJar });
+  assert.equal(secondReload.status, 303);
+  assert.deepEqual(await (await local(secondStatus, { jar: secondJar })).json(), { state: 'submitted' });
+  assert.equal((await local(secondPending.next, { jar: secondJar })).status, 409);
+  let secondCode = new URL(secondReload.headers.get('location'), canonical);
+  for (let i = 0; i < 4 && secondCode.origin === canonical; i++) {
+    const hop = await local(secondCode, { jar: secondJar });
+    assert.equal(hop.status, 303);
+    secondCode = new URL(hop.headers.get('location'), canonical);
+  }
+  assert.equal(secondCode.origin + secondCode.pathname, redirectUri);
+  assert.equal(secondCode.searchParams.get('state'), secondPending.state);
+  assert.equal(active.approvePending(), 'approved');
+  assert.equal(active.approvePending(), 'duplicate');
+  const firstReload = await local(firstPending.next, { jar: firstJar });
+  assert.equal(firstReload.status, 303);
+  assert.deepEqual(await (await local(firstStatus, { jar: firstJar })).json(), { state: 'submitted' });
+  assert.equal(active.approve(secondPending.receipt), 'duplicate');
+  assert.equal(active.approve(firstPending.receipt), 'duplicate');
+  const secondIssued = await exchange({ code: secondCode.searchParams.get('code'), verifier: secondPending.verifier });
+  assert.equal(secondIssued.status, 200);
+  assert.ok((await secondIssued.json()).access_token);
   await obtainCode({ letExpire: true });
   const wrong = await obtainCode();
   assert.equal((await exchange({ ...wrong, verifier: randomBytes(32).toString('base64url') })).status, 400);

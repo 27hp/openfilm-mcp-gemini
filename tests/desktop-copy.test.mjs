@@ -6,7 +6,8 @@ import {
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { assertInsideWorkbench, WORKBENCH_ROOT } from '../src/config.mjs';
-import { saveReviewCopy } from '../src/desktop-copy.mjs';
+import { saveCopyAsProject, saveReviewCopy } from '../src/desktop-copy.mjs';
+import { prepareProjectCopyAsync, sessionRoot } from '../src/project-copy.mjs';
 
 const root = join(WORKBENCH_ROOT, 'tests', '.tmp');
 const revision = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16);

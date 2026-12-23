@@ -1,5 +1,6 @@
 *{box-sizing:border-box}
-:root{font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;color:#1c283a;background:#f4f6fa;--muted:#5a6b80;--border:#dfe5ee;--accent:#3c46ca;--green:#057558}
+:root{font:15px/1.65 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif;color:#1c283a;background:#f4f6fa;color-scheme:light;-webkit-text-size-adjust:100%;--muted:#5a6b80;--border:#dfe5ee;--accent:#3c46ca;--green:#057558}
+::-ms-reveal,::-ms-clear{display:none}
 body,h1,h2,p{margin:0}.wrap{width:min(1100px,93%);margin:auto}
 header{background:#fff;border-bottom:1px solid var(--border)}.nav,.brand,.intro,.run,.heading,.line,.actions{display:flex;align-items:center;gap:12px}.nav,.intro,.heading{justify-content:space-between}
 .nav{height:68px}.brand{font-size:19px;font-weight:700;letter-spacing:-.4px}.logo{background:#222e46;color:white;border-radius:9px;font-size:15px;width:32px;line-height:32px;text-align:center;padding-left:2px}.slash{color:#bfc7d4;font-weight:400}.sub{font-weight:500;font-size:15px;color:var(--muted)}
@@ -16,7 +17,7 @@ button{cursor:pointer;font-weight:600;white-space:nowrap;transition:background .
 .done .number,.good{color:var(--green)}.done .number,.pill.good{background:#e4f6ef}.warn,#error{color:#a3401e}#error{background:#fff2e9;border-radius:9px;padding:12px 16px;margin:0 0 16px}
 #error.wb-alert:not([hidden]){display:block!important;position:static!important;width:100%!important;max-width:none!important;min-width:0!important;height:auto!important;min-height:0!important;float:none!important;white-space:normal!important;overflow-wrap:break-word!important;word-break:normal!important;overflow:visible!important;box-sizing:border-box!important;border:1px solid #f5d0b5}
 #setup,.line,.actions,details{margin-top:14px}.field{margin-top:13px}.field label,summary,small{font-size:13px;color:var(--muted)}.field button{border:0;padding:1px 7px;color:var(--accent);float:right}.field input{background:#f7f9fc;margin:4px 0 6px;font:14px/1.6 Consolas,monospace}
-input{width:100%}.line input{flex:1}.actions{flex-wrap:wrap;gap:18px}summary{cursor:pointer}#prompt{overflow-wrap:anywhere;background:#f6f8fc;border-radius:10px;padding:12px}
+input{width:100%}.line input{flex:1}.actions{flex-wrap:wrap;gap:18px}summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}summary::marker{content:"";display:none}#prompt{overflow-wrap:anywhere;background:#f6f8fc;border-radius:10px;padding:12px}
 .monitor{padding:24px}.meter{display:flex;gap:5px;margin:19px 0 12px}.meter i{background:#e6eaf1;height:5px;flex:1;border-radius:4px}.meter .hit{background:#0b956e}
 #result{font-size:15px;font-weight:600}.checks,.tools{font-size:14px}.checks{margin:16px 0}.checks div{padding:4px 0}.checks span,.tools span{float:right;font-size:13px}.tools div{padding-top:16px;font-weight:600}.tools code{display:block;font:13px/1.6 Consolas,monospace;color:#697a91}.scope{padding:22px 18px 0;font-size:14px}.scope p,#note{font-size:13px}#note{margin-top:19px}
 [hidden]{display:none!important}@media(max-width:790px){.grid{grid-template-columns:1fr}.intro{align-items:flex-start;flex-direction:column;padding:23px 0 18px}.steps{padding:0 16px}.step{gap:10px;padding:20px 0}.brand{gap:8px}.sub,.slash{display:none}.line{flex-wrap:wrap}.line input{flex-basis:160px}.run{width:100%;justify-content:space-between}h1{font-size:25px}}
@@ -124,4 +125,41 @@ input{width:100%}.line input{flex:1}.actions{flex-wrap:wrap;gap:18px}summary{cur
 .manual-oauth{margin-top:12px;padding:10px 12px;border-radius:9px;border:1px dashed var(--border);background:#fafbfe}
 .manual-oauth summary{font-size:12.5px;font-weight:600;color:var(--muted)}
 .sync-action{margin-top:8px}
+.quit-btn{padding:5px 11px;font-size:12.5px;color:#ac273b;border-color:#ebc8cc;background:#fff}
+.quit-btn:hover{background:#fff3f4}
+.project-hint{font-size:12.5px;color:var(--muted)}
+.project-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;margin-top:12px}
+.project-card{display:flex;flex-direction:column;align-items:flex-start;gap:3px;text-align:left;white-space:normal;padding:11px 13px;border-radius:10px;border:1px solid var(--border);background:#f9fafd}
+.project-card:hover{border-color:#aeb8f5;background:#f2f4ff}
+.project-card.selected{border-color:#9ca9f5;background:#eef1ff}
+.project-card b{font-size:14px;color:#1c283a;overflow-wrap:anywhere}
+.project-path{font-size:11.5px;color:var(--muted);font-family:Consolas,"Cascadia Mono",monospace;overflow-wrap:anywhere;word-break:break-all}
+.preview-advanced{margin-top:10px;padding:9px 12px;border:1px dashed var(--border);border-radius:9px;background:#fafbfe}
+.preview-advanced summary{font-weight:600;color:var(--muted)}
+.preview-advanced .modes{padding:8px 0 4px}
 @media(max-width:860px){.flow-track,.fbb-steps{grid-template-columns:1fr}.flow-node:not(:last-child)::after{content:"↓";right:auto;left:18px;top:auto;bottom:-13px;transform:none}.tut-grid{grid-template-columns:1fr}}
+@media(max-width:620px){
+  .wrap{width:min(1100px,96%)}
+  .nav{height:auto;min-height:60px;padding:10px 0;flex-wrap:wrap;gap:8px}
+  .run{width:100%;justify-content:flex-start;flex-wrap:wrap}
+  .intro{padding:22px 0 16px}
+  .heading{flex-wrap:wrap;align-items:flex-start}
+  .card.monitor{padding:18px 16px}
+  .flow-card{padding:16px 14px}
+  .tut-box{padding:12px 13px}
+  .actions button,.kf-bar button,.step1-actions .primary-btn{width:100%;white-space:normal}
+  .project-cards{grid-template-columns:1fr}
+  .field label{display:block}
+  .field button{float:none;margin-left:0}
+  .line input{flex-basis:100%}
+  .flow-toggle{white-space:normal}
+  #time{font-size:17px}
+  .bind-sub{grid-template-columns:20px minmax(0,1fr)}
+}
+/* Microsoft Edge / Windows High Contrast: keep controls and state borders visible. */
+@media (forced-colors: active){
+  button,input,select,textarea,.card,.flow-node,.bind-guide,.tut-box,.kf-box,.project-card{border:1px solid ButtonText}
+  button:disabled{color:GrayText}
+  .pill,#progress,.bind-badge,.tut-tag,.sg-badge{border:1px solid ButtonText;forced-color-adjust:none}
+  a{color:LinkText}
+}

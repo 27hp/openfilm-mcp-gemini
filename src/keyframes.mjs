@@ -19,7 +19,17 @@ export const DEFAULT_KEYFRAME_OPTIONS = Object.freeze({
   maxFrames: 12,
   intervalSec: 2.5,
   audioMode: 'waveform',
+  maxAttachments: 10,
 });
+
+export const DEFAULT_MAX_ATTACHMENTS = DEFAULT_KEYFRAME_OPTIONS.maxAttachments;
+
+// Audio imported by OpenFilm's built-in short-SFX library is useful on the
+// timeline, but exporting one waveform/MP3 per effect quickly overwhelms the
+// attachment folder. Keep these effects out of the default keyframe pass.
+const BUILTIN_SHORT_AUDIO_RE = /^assets\/(?:library\/)?community-sound-[^/]+\.(?:mp3|m4a|wav|ogg|flac|aac)$/i;
+export const isBuiltinShortAudio = (asset) =>
+  asset?.kind === 'audio' && typeof asset.path === 'string' && BUILTIN_SHORT_AUDIO_RE.test(asset.path);
 
 export function normalizeKeyframeOptions(raw = {}) {
   const clampInt = (val, fallback, lo, hi) => {
@@ -38,6 +48,12 @@ export function normalizeKeyframeOptions(raw = {}) {
   const intervalSec = clampNum(raw?.intervalSec, DEFAULT_KEYFRAME_OPTIONS.intervalSec, 0.5, 30);
   const audioMode = AUDIO_MODES.includes(raw?.audioMode) ? raw.audioMode : DEFAULT_KEYFRAME_OPTIONS.audioMode;
   return { minFrames, maxFrames, intervalSec, audioMode };
+}
+
+function normalizeMaxAttachments(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_MAX_ATTACHMENTS;
+  return Math.min(50, Math.max(1, Math.round(n)));
 }
 
 export function computeFrameCount(durationSec, { minFrames, maxFrames, intervalSec }) {
@@ -332,6 +348,179 @@ async function extractCompactMp3({ ffmpegBin, srcPath, outPath, bitrate = '64k',
   ], { signal, windowsHide: true, timeout: 45_000, maxBuffer: 1024 * 1024 });
 }
 
+async function probeImageSize(ffprobeBin, filePath, signal) {
+  const { stdout } = await run(ffprobeBin, [
+    '-v', 'error',
+    '-select_streams', 'v:0',
+    '-show_entries', 'stream=width,height',
+    '-of', 'json',
+    filePath,
+  ], { signal, windowsHide: true, timeout: 10_000, maxBuffer: 128 * 1024 });
+  const info = JSON.parse(stdout);
+  const stream = Array.isArray(info?.streams) ? info.streams[0] : null;
+  return { w: Number(stream?.width ?? 0) || 0, h: Number(stream?.height ?? 0) || 0 };
+}
+
+async function renderPackedImageSheet({ ffmpegBin, ffprobeBin, srcPaths, outPath, signal }) {
+  const sizes = [];
+  for (const srcPath of srcPaths) sizes.push(await probeImageSize(ffprobeBin, srcPath, signal));
+  const maxWidth = Math.max(1, ...sizes.map((s) => s.w).filter((w) => w > 0));
+  const commonW = maxWidth % 2 ? maxWidth + 1 : maxWidth;
+  const chains = srcPaths.map((_, i) => `[${i}:v]scale=${commonW}:-2:flags=lanczos,format=rgb24[s${i}]`);
+  const stackInputs = srcPaths.map((_, i) => `[s${i}]`).join('');
+  const filter = `${chains.join(';')};${stackInputs}vstack=inputs=${srcPaths.length}[out]`;
+  await run(ffmpegBin, [
+    '-nostdin', '-v', 'error', '-y',
+    ...srcPaths.flatMap((p) => ['-i', p]),
+    '-filter_complex', filter,
+    '-map', '[out]',
+    '-frames:v', '1',
+    '-an',
+    '-map_metadata', '-1',
+    outPath,
+  ], { signal, windowsHide: true, timeout: 60_000, maxBuffer: 1024 * 1024 });
+}
+
+async function packExportedAttachments({
+  ffmpegBin,
+  ffprobeBin,
+  outDir,
+  exported,
+  detailOf,
+  maxAttachments,
+  signal,
+}) {
+  const rawCount = exported.length;
+  const rawAudios = exported.filter((e) => e.kind === 'audio');
+  const rawImages = exported.filter((e) => e.kind === 'image');
+  // Reserve attachment slots for .mp3 audio first; only as many as fit in maxAttachments.
+  const keptAudios = rawAudios.slice(0, maxAttachments);
+  const droppedAudios = rawAudios.slice(maxAttachments);
+  const remainingSlots = Math.max(0, maxAttachments - keptAudios.length);
+  const droppedImages = [];
+  const finalImages = [];
+  const usedNames = new Set(readdirSync(outDir));
+  let packedCount = 0;
+
+  const removeOutFile = (name) => {
+    const target = assertInsideWorkbench({ data: outDir }, join(outDir, name));
+    rmSync(target, { force: true });
+  };
+
+  for (const audio of droppedAudios) removeOutFile(audio.name);
+
+  if (remainingSlots === 0) {
+    for (const image of rawImages) {
+      removeOutFile(image.name);
+      droppedImages.push(image);
+    }
+  } else if (rawImages.length <= remainingSlots) {
+    finalImages.push(...rawImages);
+  } else {
+    // Distribute images across the remaining attachment slots with balanced, contiguous groups.
+    const groups = remainingSlots;
+    const base = Math.floor(rawImages.length / groups);
+    const rem = rawImages.length % groups;
+    let cursor = 0;
+    let packSeq = 0;
+    for (let g = 0; g < groups; g++) {
+      const size = base + (g < rem ? 1 : 0);
+      const members = rawImages.slice(cursor, cursor + size);
+      cursor += size;
+      if (members.length === 1) {
+        finalImages.push(members[0]);
+        continue;
+      }
+      packSeq += 1;
+      let packedName = `packed-${String(packSeq).padStart(2, '0')}.png`;
+      while (usedNames.has(packedName)) {
+        packSeq += 1;
+        packedName = `packed-${String(packSeq).padStart(2, '0')}.png`;
+      }
+      usedNames.add(packedName);
+      const outPath = assertInsideWorkbench({ data: outDir }, join(outDir, packedName));
+      try {
+        await renderPackedImageSheet({
+          ffmpegBin,
+          ffprobeBin,
+          srcPaths: members.map((m) => assertInsideWorkbench({ data: outDir }, join(outDir, m.name))),
+          outPath,
+          signal,
+        });
+        if (!existsSync(outPath) || statSync(outPath).size <= 0) throw Error('packed image missing');
+        for (const member of members) removeOutFile(member.name);
+        const framesSum = members.reduce((sum, m) => sum + (Number(m.frames) || 0), 0);
+        const entry = {
+          name: packedName,
+          kind: 'image',
+          assetPath: members[0].assetPath,
+          packed: true,
+          sources: members.map((m) => {
+            const src = { name: m.name, assetPath: m.assetPath };
+            if (m.frames != null) src.frames = m.frames;
+            if (m.hasWave != null) src.hasWave = m.hasWave;
+            return src;
+          }),
+        };
+        if (framesSum > 0) entry.frames = framesSum;
+        if (members.some((m) => m.hasWave)) entry.hasWave = true;
+        const membersDetail = members
+          .map((m, i) => `${i + 1}) ${m.name} -> ${detailOf.get(m)}`)
+          .join('；');
+        detailOf.set(
+          entry,
+          `合并拼图（因单次最多 ${maxAttachments} 个附件限制，已用 FFmpeg vstack 纵向合并 ${members.length} 张原图：${membersDetail}）`,
+        );
+        finalImages.push(entry);
+        packedCount += 1;
+      } catch (err) {
+        signal?.throwIfAborted?.();
+        rmSync(outPath, { force: true });
+        // Fallback keeps the attachment limit: retain the first sheet, drop the rest deterministically.
+        finalImages.push(members[0]);
+        for (const member of members.slice(1)) {
+          removeOutFile(member.name);
+          droppedImages.push(member);
+        }
+      }
+    }
+  }
+
+  const finalFiles = [...keptAudios, ...finalImages];
+  const droppedCount = droppedAudios.length + droppedImages.length;
+  const mappingLines = finalFiles.map((e) => `- ${e.name} -> ${detailOf.get(e)}`);
+  const droppedLines = [];
+  if (droppedAudios.length) {
+    droppedLines.push(
+      `- 未导出（因单次最多 ${maxAttachments} 个附件限制，已按导出顺序保留前 ${keptAudios.length} 个音频，以下 ${droppedAudios.length} 个音频超出上限）：` +
+      droppedAudios.map((e) => `${e.name} -> ${detailOf.get(e)}`).join('；'),
+    );
+  }
+  if (droppedImages.length) {
+    const reason = remainingSlots === 0
+      ? `附件位已全部用于 ${keptAudios.length} 个 .mp3 音频`
+      : '图片合并失败后按顺序保留首张';
+    droppedLines.push(
+      `- 未导出（因单次最多 ${maxAttachments} 个附件限制，${reason}，以下 ${droppedImages.length} 张图片未包含在附件中）：` +
+      droppedImages.map((e) => `${e.name} -> ${detailOf.get(e)}`).join('；'),
+    );
+  }
+  const summaryParts = [
+    `注意：本次原始导出共 ${rawCount} 个文件，超过单次最多 ${maxAttachments} 个附件的限制；已优先保留 ${keptAudios.length} 个 .mp3 音频`,
+    packedCount > 0 ? `并用 FFmpeg vstack 将原图合并为 ${packedCount} 张合并拼图（packed-*.png，原单张拼图已从文件夹移除）` : '',
+    droppedCount > 0 ? `另有 ${droppedCount} 个文件因超出上限未导出` : '',
+    `最终导出 ${finalFiles.length} 个附件，详见下方映射。`,
+  ].filter(Boolean);
+  return {
+    files: finalFiles,
+    packedCount,
+    droppedCount,
+    mappingLines,
+    droppedLines,
+    summaryLine: summaryParts.join('，').replace('，详见', '。详见'),
+  };
+}
+
 export function openFolderInExplorer(dirPath, { platform = process.platform, spawnFn = spawn, env = process.env } = {}) {
   if (env.OPENFILM_CITY_NO_OPEN === '1') return { ok: true, skipped: true };
   const target = resolve(dirPath);
@@ -361,7 +550,8 @@ export function openFolderInExplorer(dirPath, { platform = process.platform, spa
  * press Ctrl+A in Explorer and drag everything directly into Web Gemini.
  */
 export async function generateProjectKeyframes(copy, assets, rawOptions = {}, { onProgress, signal } = {}) {
-  const options = normalizeKeyframeOptions(rawOptions);
+  const maxAttachments = normalizeMaxAttachments(rawOptions?.maxAttachments);
+  const options = { ...normalizeKeyframeOptions(rawOptions), maxAttachments };
   const { ffmpegDir } = runtimes();
   if (!ffmpegDir) throw Error('未找到 OpenFilm 随附的 FFmpeg 运行时。');
   const ffmpegBin = join(ffmpegDir, 'ffmpeg.exe');
@@ -382,7 +572,8 @@ export async function generateProjectKeyframes(copy, assets, rawOptions = {}, { 
   }
 
   const videos = (Array.isArray(assets) ? assets : []).filter((a) => a.kind === 'video');
-  const audios = (Array.isArray(assets) ? assets : []).filter((a) => a.kind === 'audio');
+  const audios = (Array.isArray(assets) ? assets : [])
+    .filter((a) => a.kind === 'audio' && !isBuiltinShortAudio(a));
 
   const wantVideoSheets = options.audioMode !== 'audio_only';
   const wantWaveOnVideo = ['waveform', 'waveform_bgm', 'waveform_all'].includes(options.audioMode);
@@ -401,10 +592,7 @@ export async function generateProjectKeyframes(copy, assets, rawOptions = {}, { 
 
   const fontFile = findOverlayFont();
   const exported = [];
-  const mappingLines = [];
-  let totalFrames = 0;
-  let imageCount = 0;
-  let audioCount = 0;
+  const detailOf = new Map();
   let skippedCount = 0;
   let done = 0;
   const total = workItems.length;
@@ -445,11 +633,11 @@ export async function generateProjectKeyframes(copy, assets, rawOptions = {}, { 
             signal,
           });
           if (existsSync(outPath) && statSync(outPath).size > 0) {
-            exported.push({ name: fileName, kind: 'image', assetPath: item.asset.path, frames: times.length, hasWave: drawWave });
-            imageCount += 1;
-            totalFrames += times.length;
-            mappingLines.push(
-              `- ${fileName} -> ${item.asset.path}（时长 ${fmtSec(meta.dur)}，${times.length} 帧：${times.map(fmtSec).join(', ')}${drawWave ? '，底部含音频波形' : meta.hasAudio ? '' : '，无音轨'}）`,
+            const entry = { name: fileName, kind: 'image', assetPath: item.asset.path, frames: times.length, hasWave: drawWave };
+            exported.push(entry);
+            detailOf.set(
+              entry,
+              `${item.asset.path}（时长 ${fmtSec(meta.dur)}，${times.length} 帧：${times.map(fmtSec).join(', ')}${drawWave ? '，底部含音频波形' : meta.hasAudio ? '' : '，无音轨'}）`,
             );
           }
         }
@@ -458,9 +646,9 @@ export async function generateProjectKeyframes(copy, assets, rawOptions = {}, { 
           const mp3Path = assertInsideWorkbench({ data: outDir }, join(outDir, mp3Name));
           await extractCompactMp3({ ffmpegBin, srcPath, outPath: mp3Path, bitrate: '64k', signal });
           if (existsSync(mp3Path) && statSync(mp3Path).size > 0) {
-            exported.push({ name: mp3Name, kind: 'audio', assetPath: item.asset.path });
-            audioCount += 1;
-            mappingLines.push(`- ${mp3Name} -> ${item.asset.path} 的提取原声（时长 ${fmtSec(meta.dur)}）`);
+            const entry = { name: mp3Name, kind: 'audio', assetPath: item.asset.path };
+            exported.push(entry);
+            detailOf.set(entry, `${item.asset.path} 的提取原声（时长 ${fmtSec(meta.dur)}）`);
           }
         }
       } else if (item.type === 'audio' && meta.hasAudio && meta.dur > 0) {
@@ -470,9 +658,9 @@ export async function generateProjectKeyframes(copy, assets, rawOptions = {}, { 
           const wavePath = assertInsideWorkbench({ data: outDir }, join(outDir, waveName));
           await renderStandaloneAudioWaveform({ ffmpegBin, srcPath, outPath: wavePath, dur: meta.dur, fontFile, signal });
           if (existsSync(wavePath) && statSync(wavePath).size > 0) {
-            exported.push({ name: waveName, kind: 'image', assetPath: item.asset.path });
-            imageCount += 1;
-            mappingLines.push(`- ${waveName} -> ${item.asset.path} 的音乐音量/鼓点波形图（时长 ${fmtSec(meta.dur)}）`);
+            const entry = { name: waveName, kind: 'image', assetPath: item.asset.path };
+            exported.push(entry);
+            detailOf.set(entry, `${item.asset.path} 的音乐音量/鼓点波形图（时长 ${fmtSec(meta.dur)}）`);
           }
         }
         if (wantBgmMp3) {
@@ -480,9 +668,9 @@ export async function generateProjectKeyframes(copy, assets, rawOptions = {}, { 
           const mp3Path = assertInsideWorkbench({ data: outDir }, join(outDir, mp3Name));
           await extractCompactMp3({ ffmpegBin, srcPath, outPath: mp3Path, bitrate: '96k', signal });
           if (existsSync(mp3Path) && statSync(mp3Path).size > 0) {
-            exported.push({ name: mp3Name, kind: 'audio', assetPath: item.asset.path });
-            audioCount += 1;
-            mappingLines.push(`- ${mp3Name} -> ${item.asset.path} 的音乐音频（时长 ${fmtSec(meta.dur)}，可听节奏与副歌高潮）`);
+            const entry = { name: mp3Name, kind: 'audio', assetPath: item.asset.path };
+            exported.push(entry);
+            detailOf.set(entry, `${item.asset.path} 的音乐音频（时长 ${fmtSec(meta.dur)}，可听节奏与副歌高潮）`);
           }
         }
       }
@@ -499,9 +687,40 @@ export async function generateProjectKeyframes(copy, assets, rawOptions = {}, { 
     throw Error(options.audioMode === 'audio_only' ? '所选素材均无音轨，未提取到音频文件。' : '未能从当前素材生成关键帧或音频，请检查素材编码。');
   }
 
+  let finalFiles = exported;
+  let packed = false;
+  let packedCount = 0;
+  let droppedCount = 0;
+  let mappingLines = exported.map((e) => `- ${e.name} -> ${detailOf.get(e)}`);
+  let packingSummary = '';
+  let droppedLines = [];
+  if (exported.length > maxAttachments) {
+    const packedResult = await packExportedAttachments({
+      ffmpegBin,
+      ffprobeBin,
+      outDir,
+      exported,
+      detailOf,
+      maxAttachments,
+      signal,
+    });
+    finalFiles = packedResult.files;
+    packed = true;
+    packedCount = packedResult.packedCount;
+    droppedCount = packedResult.droppedCount;
+    mappingLines = packedResult.mappingLines;
+    packingSummary = packedResult.summaryLine;
+    droppedLines = packedResult.droppedLines;
+  }
+  const imageCount = finalFiles.filter((f) => f.kind === 'image').length;
+  const audioCount = finalFiles.filter((f) => f.kind === 'audio').length;
+  const totalFrames = finalFiles.reduce((sum, f) => sum + (Number(f.frames) || 0), 0);
+
   const note = [
     '我已上传工程素材的关键帧拼图/音频附件，对应关系如下（每格左上角标有帧序号与秒数）：',
+    ...(packingSummary ? [packingSummary] : []),
     ...mappingLines,
+    ...droppedLines,
     '',
     '请结合这些附件与 @OpenFilmCut 读取到的工程信息完成选镜与剪辑，调用 validate_plan 校验通过后直接调用 submit_plan 应用到本机 OpenFilm 桌面版。',
   ].join('\n');
@@ -509,11 +728,15 @@ export async function generateProjectKeyframes(copy, assets, rawOptions = {}, { 
   return {
     outDir,
     options,
-    files: exported,
+    files: finalFiles,
     imageCount,
     audioCount,
     totalFrames,
     skippedCount,
+    maxAttachments,
+    packed,
+    packedCount,
+    droppedCount,
     note,
   };
 }

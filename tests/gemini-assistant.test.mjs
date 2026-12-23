@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { authorizeLoopback } from './loopback-client.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { basename, join } from 'node:path';
@@ -87,6 +88,35 @@ test('only approved HTTP stage codes are kept, and errors cannot count as succes
   trackEvent(s,{stage:'authorize',status:303});
   assert.equal(s.authFailure,undefined);
   assert.equal(controller().snapshot().http,undefined);
+});
+
+test('controller approvePending sends one-click approval without exposing the receipt', async () => {
+  const sent = [];
+  const child = new EventEmitter();
+  child.connected = true;
+  child.send = (msg) => {
+    sent.push(msg);
+    if (msg.type === 'stop') queueMicrotask(() => child.emit('close'));
+  };
+  const ctl = controller(() => child, () => {}, { hasGrants: () => false, forgetGrants() {} });
+  ctl.command({ action: 'start', run: ctl.snapshot().run });
+  child.emit('message', { type: 'status', phase: 'oauth_ready', mcpUrl: 'https://workbench.example.test/mcp',
+    expiresAt: new Date(Date.now() + 60_000).toISOString() });
+  child.emit('message', { type: 'pending', expiresAt: Date.now() + 60_000, receipt: '0123456789abcdef' });
+  assert.equal(ctl.snapshot().phase, 'oauth_ready');
+  assert.ok(ctl.snapshot().pending);
+  assert.equal(JSON.stringify(ctl.snapshot()).includes('0123456789abcdef'), false);
+  const run = ctl.snapshot().run;
+  ctl.command({ action: 'approvePending', run });
+  assert.deepEqual(sent.at(-1), { value: 'approve-pending' });
+  assert.equal(ctl.snapshot().approval, 'checking');
+  assert.throws(() => ctl.command({ action: 'approvePending', run }), /此步骤已完成或尚未就绪/);
+  child.emit('message', { type: 'approval', result: 'approved' });
+  assert.equal(ctl.snapshot().approval, 'approved');
+  assert.equal(ctl.snapshot().pending, undefined);
+  assert.equal(JSON.stringify(ctl.snapshot()).includes('0123456789abcdef'), false);
+  assert.throws(() => ctl.command({ action: 'approvePending', run }), /此步骤已完成或尚未就绪/);
+  await ctl.close();
 });
 
 test('offline recovery validates a pasted plan without a tunnel, then waits for editor consent', {timeout:45000},async t=>{

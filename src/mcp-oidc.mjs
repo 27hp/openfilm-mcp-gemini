@@ -305,12 +305,28 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
     store?.clear();
   }
 
-  function interactionPage(res, status, message, receipt) {
+  function interactionPage(res, status, message, receipt, poll = false) {
+    const nonce = poll ? randomBytes(16).toString('base64url') : null;
+    const script = nonce ? `<script nonce="${nonce}">(() => {
+      const check = async () => {
+        try {
+          const response = await fetch(location.pathname + '/status', { cache: 'no-store', credentials: 'same-origin' });
+          if (response.ok) {
+            const { state } = await response.json();
+            if (state === 'approved' || state === 'submitted') { location.reload(); return; }
+            if (state === 'expired' || state === 'missing') return;
+          }
+        } catch {}
+        setTimeout(check, 1000);
+      };
+      setTimeout(check, 1000);
+    })();</script>` : '';
     return res.writeHead(status, {
       'content-type': 'text/html; charset=utf-8', 'referrer-policy': 'no-referrer',
-      'content-security-policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      'content-security-policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+        + (nonce ? `; script-src 'nonce-${nonce}'; connect-src 'self'` : ''),
     }).end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>OpenFilm 授权</title>
-      <p>${message}</p>${receipt ? `<p>核对编号 <code>${receipt}</code></p><p>将编号复制到本机联调助手或在终端确认，然后回到此页，<a href="">检查确认结果</a>。</p>` : ''}</html>`);
+      <p>${message}</p>${receipt ? `<p>核对编号 <code>${receipt}</code></p><p>在本机助手点「批准」后，此页会自动返回 Gemini；也可将编号复制到本机联调助手或在终端确认，然后回到此页，<a href="">检查确认结果</a>。</p>` : ''}${script}</html>`);
   }
 
   async function resolveRegisteredClient(candidateId) {
@@ -410,9 +426,22 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
           return denied();
         }
       }
-      return interactionPage(res, 200, projectCopy ? (autoApply ? (remember ? '正在授权此副本持续剪辑，最长记住 30 天。通过预检的方案将自动应用到独立副本并推送到 OpenFilm 桌面版。' : '正在等待本机确认本次工程副本的剪辑授权。通过预检的方案将自动应用到独立副本并推送到 OpenFilm 桌面版。') : (remember ? '正在授权此副本持续剪辑，最长记住 30 天。可读取、预检和提交待审，应用仍需本机确认。' : '正在等待本机确认本次工程副本的读取、预检和待审提交。不会直接应用剪辑。')) : '正在等待工作台所在电脑的操作者确认。', entry.receipt);
+      return interactionPage(res, 200, projectCopy ? (autoApply ? (remember ? '正在授权此副本持续剪辑，最长记住 30 天。通过预检的方案将自动应用到独立副本并推送到 OpenFilm 桌面版。' : '正在等待本机确认本次工程副本的剪辑授权。通过预检的方案将自动应用到独立副本并推送到 OpenFilm 桌面版。') : (remember ? '正在授权此副本持续剪辑，最长记住 30 天。可读取、预检和提交待审，应用仍需本机确认。' : '正在等待本机确认本次工程副本的读取、预检和待审提交。不会直接应用剪辑。')) : '正在等待工作台所在电脑的操作者确认。', entry.receipt, true);
     }
     return denied();
+  }
+  function interactionStatus(req, res, id) {
+    if (req.headers.origin && req.headers.origin !== canonical.origin && req.headers.origin !== new URL(gate.url).origin) {
+      return res.writeHead(403).end();
+    }
+    const site = req.headers['sec-fetch-site'];
+    if (site && site !== 'same-origin' && site !== 'none') return res.writeHead(403).end();
+    const entry = intake.get(id);
+    const state = closed || !entry ? 'missing' : entry.exp <= Date.now() ? 'expired' : entry.state;
+    return res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store', pragma: 'no-cache',
+    }).end(JSON.stringify({ state }));
   }
   try {
     const oauth = createMcpOAuth({ resource, issuer: origin, clientId, allowDynamicClients: dynamicRegistration, subject: tester,
@@ -433,7 +462,7 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
       // Log only known stages, fixed labels and status codes. Never record user input,
       // redirect URLs, request bodies, headers, cookies, codes or token responses.
       const stage = path === '/token' ? 'token' : path === '/token/revocation' ? 'revoke' : path === '/reg' ? 'register' : path === '/auth' ? 'authorize'
-        : path.startsWith('/auth/') ? 'resume' : path.startsWith('/interaction/') ? 'interaction'
+        : path.startsWith('/auth/') ? 'resume' : path.startsWith('/interaction/') && !path.endsWith('/status') ? 'interaction'
         : path === endpoint ? 'mcp' : path.startsWith('/.well-known/') ? 'discovery' : null;
       if (stage) {
         const scope = target.searchParams.get('scope');
@@ -456,6 +485,10 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
         res.writeHead(result.status, Object.fromEntries([...result.headers].filter(([name]) =>
           ['allow', 'cache-control', 'content-type', 'www-authenticate'].includes(name))));
         return res.end(await result.text());
+      }
+      const statusMatch = path.match(/^\/interaction\/([\w-]+)\/status$/);
+      if (statusMatch && req.method === 'GET' && !target.search) {
+        return interactionStatus(req, res, statusMatch[1]);
       }
       const match = path.match(/^\/interaction\/([\w-]+)$/);
       if (match && req.method === 'GET' && !target.search) {
@@ -527,6 +560,15 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
         if (!entry) return 'unknown';
         if (entry.exp <= Date.now()) return 'expired';
         if (entry.state !== 'pending') return 'duplicate';
+        entry.state = 'approved';
+        return 'approved';
+      },
+      approvePending() {
+        if (closed || Date.now() >= expiresAt) return 'closed';
+        if (!intake.size) return 'unknown';
+        const entry = [...intake.values()].reverse().find((item) => item.state === 'pending');
+        if (!entry) return 'duplicate';
+        if (entry.exp <= Date.now()) return 'expired';
         entry.state = 'approved';
         return 'approved';
       },

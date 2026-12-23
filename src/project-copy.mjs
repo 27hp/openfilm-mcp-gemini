@@ -4,7 +4,7 @@ import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
 import { basename, dirname, isAbsolute, join, resolve, relative, sep } from 'node:path';
 import { assertInsideWorkbench, dataPaths, isInside, OPENFILM_DIR, WORKBENCH_ROOT } from './config.mjs';
 import { desktopStudio } from './desktop-target.mjs';
-import { inspectStudio, openInStudio } from './studio.mjs';
+import { inspectStudio, openInStudio, pidAlive } from './studio.mjs';
 import { isEditableCodePath } from '../plugin/web-ai-bridge/core/capabilities.mjs';
 
 export const sessionRoot = join(WORKBENCH_ROOT,'data','sessions');
@@ -183,6 +183,247 @@ export function prepareProjectCopy(source) {
   }
 }
 
+function validateProjectCopySource(source) {
+  if (!isAbsolute(source)) throw Error('请选择工程文件夹。');
+  source = resolve(source);
+  if (isInside(source,sessionRoot) || isInside(sessionRoot,source)) throw Error('请选择独立原工程。');
+  const from = rel => assertInsideWorkbench({data:source},join(source,rel));
+  if (existsSync(from('.openfilm/media-links.json'))) throw Error('请先将外链素材收集到工程中。');
+  const hasFilm = existsSync(from('film.html'));
+  if (!hasFilm && !existsSync(from('.openfilm/id'))) throw Error('请选择已保存的 OpenFilm 工程文件夹。');
+  const list = hasFilm ? ['film.html'] : [];
+  for (const rel of ['captions.vtt','.openfilm/subtitles.json','.openfilm/settings.json'])
+    if (existsSync(from(rel))) list.push(rel);
+  function collect(dir, allow, nested) {
+    for (const ent of readdirSync(from(dir), {withFileTypes:true})) {
+      const rel = dir + '/' + ent.name;
+      if (ent.isSymbolicLink()) throw Error('工程含链接或隐藏素材，请先整理。');
+      if (ent.name === '.gitkeep' && dir.startsWith('assets') && ent.isFile() && isEmptyAssetsGitkeep(source, rel)) continue;
+      if (ent.name.startsWith('.')) throw Error('工程含链接或隐藏素材，请先整理。');
+      if (nested && ent.isDirectory()) collect(rel, allow, true);
+      else if (ent.isFile() && allow.test(ent.name)) list.push(rel);
+      else throw Error('素材或场景目录包含不支持的文件。');
+    }
+  }
+  for (const [dir, allow] of Object.entries(patterns)) {
+    if (existsSync(from(dir))) collect(dir, allow, dir !== 'transitions');
+  }
+  if (!hasFilm && !list.some(rel => rel.startsWith('assets/'))) throw Error('请先在工程中导入本地素材。');
+  const files = list.map(rel=>{
+    const path = from(rel), stat = lstatSync(path);
+    if (!stat.isFile() || stat.nlink !== 1) throw Error('工程内不能使用链接。');
+    return {rel,hash:digest(path)};
+  });
+  return {source, hasFilm, files, from};
+}
+
+function planBuiltinCopy(files) {
+  const known = new Set(files.map(f => f.rel));
+  const seeded = [];
+  const builtinTextRoot = join(OPENFILM_DIR, 'library', 'text', 'text', 'files');
+  if (existsSync(builtinTextRoot)) {
+    const walk = (srcDir, relPrefix) => {
+      for (const ent of readdirSync(srcDir, { withFileTypes: true })) {
+        if (ent.isSymbolicLink() || ent.name.startsWith('.')) throw Error('内置文字组件含不支持的文件。');
+        const srcPath = assertInsideWorkbench({ data: builtinTextRoot }, join(srcDir, ent.name));
+        const targetRel = relPrefix + '/' + ent.name;
+        if (ent.isDirectory()) walk(srcPath, targetRel);
+        else if (ent.isFile() && !known.has(targetRel)) {
+          seeded.push({ rel: targetRel, srcPath });
+          known.add(targetRel);
+        }
+      }
+    };
+    walk(builtinTextRoot, 'saved/openfilm/text-text');
+  }
+  const whiteNeeded = !known.has('transitions/white.html');
+  return { seeded, whiteNeeded };
+}
+
+const yieldToEventLoop = () => new Promise(resolve => setImmediate(resolve));
+
+function throwIfAborted(signal) {
+  if (!signal?.aborted) return;
+  const error = new Error('已取消工程复制。');
+  error.name = 'AbortError';
+  throw error;
+}
+
+// Async variant of prepareProjectCopy with identical validation and security checks.
+export async function prepareProjectCopyAsync(source, { onProgress, signal } = {}) {
+  if (onProgress !== undefined && typeof onProgress !== 'function') throw Error('进度回调必须是函数。');
+  throwIfAborted(signal);
+  const { source: resolvedSource, hasFilm, files: sourceFiles, from } = validateProjectCopySource(source);
+  const files = sourceFiles.map(f => ({ ...f }));
+  const plan = planBuiltinCopy(files);
+  const total = files.length + (hasFilm ? 0 : 1) + plan.seeded.length + (plan.whiteNeeded ? 1 : 0);
+  let done = 0;
+  const report = (current) => { if (onProgress) onProgress({ done, total, current }); };
+  report(null);
+  assertInsideWorkbench({data:WORKBENCH_ROOT},sessionRoot);
+  mkdirSync(sessionRoot,{recursive:true});
+  const paths = dataPaths(mkdtempSync(join(sessionRoot,'review-')));
+  const name = basename(resolvedSource);
+  const folder = join(paths.library,name);
+  try {
+    for (const {rel,hash} of files) {
+      throwIfAborted(signal);
+      await yieldToEventLoop();
+      throwIfAborted(signal);
+      const path = assertInsideWorkbench(paths,join(folder,rel));
+      mkdirSync(dirname(path),{recursive:true});
+      copyFileSync(from(rel),path,constants.COPYFILE_EXCL);
+      if (digest(path)!==hash) throw Error('复制中原工程发生变化。');
+      done++;
+      report(rel);
+    }
+    if (files.some(({rel,hash}) => digest(from(rel)) !== hash)) throw Error('复制中原工程发生变化。');
+    if (!hasFilm) {
+      throwIfAborted(signal);
+      await yieldToEventLoop();
+      throwIfAborted(signal);
+      const main = join(folder,'film.html');
+      writeFileSync(main,'<!doctype html><html><head><meta name="viewport" content="width=1920, height=1080"></head><body></body></html>',{flag:'wx'});
+      files.push({rel:'film.html',hash:digest(main)});
+      done++;
+      report('film.html');
+    }
+    for (const item of plan.seeded) {
+      throwIfAborted(signal);
+      await yieldToEventLoop();
+      throwIfAborted(signal);
+      const destPath = assertInsideWorkbench(paths, join(folder, item.rel));
+      mkdirSync(dirname(destPath), { recursive: true });
+      copyFileSync(item.srcPath, destPath, constants.COPYFILE_EXCL);
+      files.push({ rel: item.rel, hash: digest(destPath) });
+      done++;
+      report(item.rel);
+    }
+    if (plan.whiteNeeded) {
+      throwIfAborted(signal);
+      await yieldToEventLoop();
+      throwIfAborted(signal);
+      const whitePath = assertInsideWorkbench(paths, join(folder, 'transitions', 'white.html'));
+      mkdirSync(dirname(whitePath), { recursive: true });
+      writeFileSync(whitePath, WHITE_PAGE, { flag: 'wx' });
+      files.push({ rel: 'transitions/white.html', hash: digest(whitePath) });
+      done++;
+      report('transitions/white.html');
+    }
+    writeFileSync(join(paths.data,'inputs.json'),JSON.stringify({name,files,baseline:files}),{flag:'wx'});
+    return {paths,folder};
+  } catch (error) {
+    rmSync(assertInsideWorkbench({data:sessionRoot},paths.data),{recursive:true,force:true});
+    throw error;
+  }
+}
+
+const REVIEW_COPY_ID = /^review-[a-zA-Z0-9_-]{6}$/;
+export const DEFAULT_COPY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+function hasLiveAssistantOwner(copyDir) {
+  const ownerFile = join(copyDir, 'assistant-owner.json');
+  const stat = lstatSync(ownerFile, { throwIfNoEntry: false });
+  if (!stat) return false;
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) return true;
+  try {
+    const raw = JSON.parse(readFileSync(ownerFile, 'utf8'));
+    return Number.isInteger(raw?.pid) && raw.pid !== process.pid && pidAlive(raw.pid);
+  } catch {
+    return false;
+  }
+}
+
+function treeInfo(dir) {
+  let bytes = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const current = stack.pop();
+    for (const ent of readdirSync(current, { withFileTypes: true })) {
+      const path = join(current, ent.name);
+      const stat = lstatSync(path);
+      if (stat.isSymbolicLink()) return { bytes: 0, link: true };
+      if (stat.isDirectory()) stack.push(path);
+      else if (stat.isFile()) bytes += Number(stat.size);
+    }
+  }
+  return { bytes, link: false };
+}
+
+// Remove old, inactive review copies while protecting every live/remembered/current copy.
+export async function cleanupProjectCopies(options = {}) {
+  const {
+    currentId = null,
+    keepIds = [],
+    onlyIds = null,
+    minAgeMs = DEFAULT_COPY_MAX_AGE_MS,
+    rememberedId: rememberedOverride,
+  } = options ?? {};
+  if (currentId !== null && currentId !== undefined && !REVIEW_COPY_ID.test(currentId)) throw Error('无效的本机副本。');
+  if (!Array.isArray(keepIds) || keepIds.some(id => typeof id !== 'string' || !REVIEW_COPY_ID.test(id))) throw Error('无效的本机副本。');
+  if (onlyIds !== null && onlyIds !== undefined && (!Array.isArray(onlyIds) || onlyIds.some(id => typeof id !== 'string' || !REVIEW_COPY_ID.test(id)))) throw Error('无效的本机副本。');
+  if (typeof minAgeMs !== 'number' || !Number.isFinite(minAgeMs) || minAgeMs < 0) throw Error('无效的副本保留时间。');
+  const report = { scanned: 0, deletedIds: [], deleted: [], freedBytes: 0, kept: [], errors: [] };
+  assertInsideWorkbench({ data: WORKBENCH_ROOT }, sessionRoot);
+  if (!existsSync(sessionRoot)) return report;
+  const rootStat = lstatSync(sessionRoot);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) throw Error('副本目录异常，已拒绝清理。');
+  let rememberedId = rememberedOverride;
+  if (rememberedId === undefined) {
+    try {
+      const { lastProject } = await import('./project-grant.mjs');
+      rememberedId = lastProject()?.id ?? null;
+    } catch {
+      rememberedId = null;
+    }
+  }
+  if (rememberedId !== null && rememberedId !== undefined && !REVIEW_COPY_ID.test(rememberedId)) rememberedId = null;
+  const onlySet = onlyIds ? new Set(onlyIds) : null;
+  const keepSet = new Set(keepIds);
+  const now = Date.now();
+  for (const ent of readdirSync(sessionRoot, { withFileTypes: true })) {
+    const id = ent.name;
+    if (!REVIEW_COPY_ID.test(id)) continue;
+    const copyDir = join(sessionRoot, id);
+    const stat = lstatSync(copyDir, { throwIfNoEntry: false });
+    if (!stat) continue;
+    report.scanned++;
+    const keep = (reason) => { report.kept.push({ id, reason }); };
+    if (stat.isSymbolicLink()) { keep('symlink'); continue; }
+    if (!stat.isDirectory()) { keep('not-directory'); continue; }
+    if (onlySet && !onlySet.has(id)) { keep('not-selected'); continue; }
+    if (id === currentId) { keep('current'); continue; }
+    if (keepSet.has(id)) { keep('keep'); continue; }
+    if (id === rememberedId) { keep('remembered'); continue; }
+    try {
+      if (hasLiveAssistantOwner(copyDir)) { keep('live-owner'); continue; }
+    } catch {
+      keep('owner-check-failed'); continue;
+    }
+    const ageMs = now - Number(stat.mtimeMs);
+    if (minAgeMs > 0 && ageMs < minAgeMs) { keep('too-new'); continue; }
+    try {
+      const studio = await inspectStudio(dataPaths(copyDir));
+      if (studio.running) { keep('running-studio'); continue; }
+    } catch {
+      keep('studio-check-failed'); continue;
+    }
+    try {
+      const safeDir = assertInsideWorkbench({ data: sessionRoot }, copyDir);
+      if (dirname(safeDir) !== resolve(sessionRoot) || basename(safeDir) !== id) { keep('unsafe-path'); continue; }
+      const tree = treeInfo(safeDir);
+      if (tree.link) { keep('symlink'); continue; }
+      rmSync(safeDir, { recursive: true, force: true });
+      report.deletedIds.push(id);
+      report.deleted.push({ id, bytes: tree.bytes });
+      report.freedBytes += tree.bytes;
+    } catch (error) {
+      report.errors.push({ id, message: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return report;
+}
+
 export function projectCopyInfo(id) {
   if (!/^review-[a-zA-Z0-9_-]{6}$/.test(id)) throw Error('无效的本机副本。');
   const paths = dataPaths(assertInsideWorkbench({data:sessionRoot},join(sessionRoot,id)));
@@ -211,6 +452,16 @@ export async function bindProjectSession(id, options = {}) {
   // Hash at binding time, then invalidate on replacement or any metadata change.
   // Re-reading every video twice per tool call can exceed the gateway deadline.
   const verified = new Map();
+  function reloadInputs() {
+    const fresh = projectCopyInfo(id);
+    files.length = 0;
+    for (const { rel, hash } of fresh.files) files.push({ rel, hash });
+    inputs.clear();
+    for (const f of files) inputs.add(f.rel);
+    verified.clear();
+    return files.length;
+  }
+
   function verifyInputs() {
     for (const {rel,hash} of files) {
       const file=assertInsideWorkbench(scoped,join(folder,rel));
@@ -627,7 +878,7 @@ export async function bindProjectSession(id, options = {}) {
   }
   const session=Object.freeze({
     folder,projectId,paths:Object.freeze(paths),editorUrl,desktopMode,
-    verifyInputs,acceptTimeline,acceptDesktopChanges,applyCodeWrites,verifyCodeHashes,restoreCodeWrites,
+    reloadInputs,verifyInputs,acceptTimeline,acceptDesktopChanges,applyCodeWrites,verifyCodeHashes,restoreCodeWrites,
     applyLibraryImports,restoreLibraryImports,
   });
   sessions.add(session);

@@ -6,7 +6,7 @@
 <link rel="stylesheet" href="/app.css"><script defer src="/app.js"></script>
 </head>
 <body>
-<header><div class="wrap nav"><div class="brand"><span class="logo">▶</span> OpenFilmCut <span class="slash">/</span> Gemini 剪辑</div><span class="pill">本机工程</span></div></header>
+<header><div class="wrap nav"><div class="brand"><span class="logo">▶</span> OpenFilmCut <span class="slash">/</span> Gemini 剪辑</div><div class="run"><span class="pill">本机工程</span><button type="button" id="quitWorkbench" class="quit-btn">关闭隧道并退出工作台</button></div></div></header>
 <main class="wrap">
   <div class="intro"><div><h1>选择 OpenFilm 工程</h1>
   <p>先在 OpenFilm 中把素材复制到工程，保存后选择整个工程文件夹。剪辑会保存在独立副本里。</p></div></div>
@@ -15,16 +15,23 @@
     <div class="heading"><h2 id="lastName"></h2><button id="continue">继续上次剪辑</button></div>
     <p id="lastScope"></p>
   </section>
+  <section id="projectsBox" hidden class="card monitor">
+    <div class="heading"><h2>本机 OpenFilm 工程</h2><span class="project-hint">点击卡片一键打开（绝不改动原工程）</span></div>
+    <div id="projects" class="project-cards"></div>
+  </section>
   <section class="card monitor">
     <div class="heading"><h2 id="name">尚未选择工程</h2><button id="choose" disabled>浏览文件夹…</button></div>
     <div id="options">
       <div class="line">
-        <input id="folderInput" placeholder="直接粘贴或输入工程文件夹地址（Windows 如 D:\OpenFilm\Projects\工程，Mac 如 /Users/.../Movies/OpenFilm/Projects/工程）" autocomplete="off" aria-label="工程文件夹路径">
+        <input id="folderInput" placeholder="直接粘贴或输入工程文件夹地址（Windows 如 D:\OpenFilm\Projects\工程，Mac 如 /Users/.../Movies/OpenFilm/Projects/工程）" autocomplete="off" autocapitalize="off" spellcheck="false" translate="no" aria-label="工程文件夹路径">
         <button id="applyPath" disabled>确认路径</button>
       </div>
       <p>可直接粘贴路径（支持带引号路径或 film.html 路径），也可点击右上角「浏览文件夹…」在带地址栏的窗口中选择。</p>
-      <div class="modes actions"><label><input id="previews" type="checkbox">允许 Gemini 读取视频抽帧预览（实验）</label></div>
-      <p>开启后，授权的工程摘要可携带前 6 个视频各 3 张缩略图，取自约 10%、50%、90% 处。原视频与音频文件留在本机。</p>
+      <details class="preview-advanced" id="previewAdvanced">
+        <summary>实验选项：视频抽帧预览（默认关闭）</summary>
+        <div class="modes actions"><label><input id="previews" type="checkbox">允许 Gemini 读取视频抽帧预览（实验）</label></div>
+        <p>开启后，授权的工程摘要可携带前 6 个视频各 3 张缩略图，取自约 10%、50%、90% 处。原视频与音频文件留在本机。</p>
+      </details>
       <div class="actions"><button id="toggle" disabled>准备副本并打开助手</button></div>
     </div>
     <div id="session" hidden>
@@ -33,6 +40,15 @@
       <div class="actions"><a id="resume">返回连接工作台 ↗</a><button id="switch">切换项目</button><button id="finish">结束当前副本</button></div>
     </div>
     <p id="message" role="status"></p>
+    <div id="progressBox" class="progress-box" hidden>
+      <div class="progress-track"><i id="progressBar"></i></div>
+      <span id="progressText"></span>
+    </div>
+  </section>
+  <section id="cleanupBox" class="card monitor">
+    <div class="heading"><h2>历史副本空间清理</h2><button id="cleanupCopies" type="button">清理旧临时副本</button></div>
+    <p>只清理 7 天前且未在运行、未被「记住授权」引用的临时副本；当前副本、正在使用的副本和最近副本会自动保留。</p>
+    <p id="cleanupResult" role="status"></p>
   </section>
   <section class="card flow-card picker-guide" id="pickerTutorial">
     <div class="flow-head">
@@ -52,9 +68,9 @@
           <b>第一次绑定 @OpenFilmCut 只需 3 步（配好一次，勾选记住后 30 天免重绑）</b>
         </div>
         <div class="fbb-steps">
-          <div class="fbb-step"><b>① 运行一次环境脚本</b><span>首次使用先双击工作台根目录 <code>首次配置运行环境.cmd</code>（Mac 双击 <code>首次配置运行环境.command</code>），自动下载官方签名版 <code>ngrok</code> 并通过系统级凭据库（Windows DPAPI / macOS 钥匙串）加密保存你在 <code>dashboard.ngrok.com</code> 免费领取的 Authtoken。日常启动请保留弹出的终端窗口不要关闭。</span></div>
+          <div class="fbb-step"><b>① 无需先装 Node.js 或 npm</b><span>首次使用直接双击 <code>用 Gemini 剪辑工程.cmd</code>（Mac 双击 <code>用 Gemini 剪辑工程.command</code>）即可。若本机尚未就绪，连接页第 1 步会直接提供 <b>一键下载并校验官方 ngrok</b> 和 <b>加密保存 Authtoken</b> 入口（Windows DPAPI / macOS 钥匙串）；也可继续使用 <code>首次配置运行环境.cmd</code> 作为备用。</span></div>
           <div class="fbb-step"><b>② 开启 Gemini 开发者模式</b><span>若网页版 Gemini 连接器页看不到 <code>+ Custom</code>，打开 <code>gemini.google.com/devmode</code> 开启 <b>Developer Mode</b> 开关即可（中英文界面均支持）。</span></div>
-          <div class="fbb-step"><b>③ 粘网址点「下一个」自动注册</b><span>选工程进入下一页开启连接后，把 <code>MCP Server URL</code> 粘进 Gemini 点<b>「下一个」</b>即可自动完成安全回调注册（无需填客户端 ID 和回调），最后把 <b>16 位核对码</b>粘回本机批准并保存为 <code>OpenFilmCut</code>。</span></div>
+          <div class="fbb-step"><b>③ 粘网址点「下一个」自动注册</b><span>选工程进入下一页开启连接后，把 <code>MCP Server URL</code> 粘进 Gemini 点<b>「下一个」</b>即可自动完成安全回调注册（无需填客户端 ID 和回调）；等待页出现后回到本机连接页点 <b>「核对一致，一键批准」</b>，授权页会自动回跳，最后保存为 <code>OpenFilmCut</code>。</span></div>
         </div>
       </div>
       <div class="tut-grid">

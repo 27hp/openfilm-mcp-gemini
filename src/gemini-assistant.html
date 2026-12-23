@@ -17,14 +17,14 @@
 <p id="guide">点击「开始联调」生成临时 HTTPS 地址，2 小时后自动关闭。无需启动日常 OpenFilm。</p>
 <div id="setup" hidden><a id="connectLink" href="https://gemini.google.com/apps" target="_blank" rel="noreferrer">打开 Gemini 连接器 ↗</a>
 <p id="firstSetup">若没有自动填好，请选 <b>Create custom app</b>，粘贴下方地址。展开 <b>Additional settings</b>，填入 Client ID，Client secret 留空。</p>
-<div class="field"><label for="url">MCP Server URL</label><button data-copy="url">复制地址</button><input id="url" readonly></div>
-<div class="field"><label for="client">Client ID</label><button data-copy="client">复制 ID</button><input id="client" readonly value="openfilm-synthetic"></div>
+<div class="field"><label for="url">MCP Server URL</label><button data-copy="url">复制地址</button><input id="url" readonly translate="no" autocomplete="off" spellcheck="false"></div>
+<div class="field"><label for="client">Client ID</label><button data-copy="client">复制 ID</button><input id="client" readonly translate="no" autocomplete="off" spellcheck="false" value="openfilm-synthetic"></div>
 <div id="callback"><p>点 <b>Copy redirect URI</b>，粘贴到这里。提交成功后再点 Next。</p>
-<div class="line"><input id="redirect" type="text" placeholder="粘贴 Google Redirect URI" aria-label="Redirect URI" autocomplete="off" spellcheck="false"><button id="submit">提交回调</button></div></div></div>
+<div class="line"><input id="redirect" type="text" placeholder="粘贴 Google Redirect URI" aria-label="Redirect URI" autocomplete="off" autocapitalize="off" spellcheck="false" translate="no"><button id="submit">提交回调</button></div></div></div>
 </div></div>
 <div class="step" id="two"><span class="number">2</span><div><h2>核对授权</h2>
 <p id="approval">在 Gemini 确认连接后，将等待页编号粘贴到这里，无需切换终端。</p>
-<div id="confirm" hidden><div class="line"><input id="code" autocomplete="off" spellcheck="false" placeholder="粘贴 16 位编号" aria-label="核对编号"><button id="approve">核对并批准</button></div><small id="expiry"></small></div></div></div>
+<div id="confirm" hidden><div class="line"><input id="code" autocomplete="off" autocapitalize="off" spellcheck="false" translate="no" placeholder="粘贴 16 位编号" aria-label="核对编号"><button id="approve">核对并批准</button></div><small id="expiry"></small></div></div></div>
 <div class="step" id="three"><span class="number">3</span><div><h2>验证真实调用</h2>
 <p id="testGuide">保存本轮应用后，在 Gemini 新对话里用 @ 选中它，发送测试指令。</p>
 <div class="actions"><button data-copy="prompt" id="copyPrompt">复制测试指令</button><a href="https://gemini.google.com/app" target="_blank" rel="noreferrer">打开 Gemini ↗</a></div>

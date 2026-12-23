@@ -1,4 +1,4 @@
-# OpenFilm AI 剪辑工作台 v0.3.1（网页版 Gemini × OpenFilm 0.5.7 / 0.5.8 · Windows & macOS）
+# OpenFilm AI 剪辑工作台 v0.3.2（网页版 Gemini × OpenFilm 0.5.7 / 0.5.8 · Windows & macOS）
 
 让 **网页版 Gemini** 通过「**原生附件看画面/听节奏 + `@OpenFilmCut` MCP 自动控时间线与编写 HTML/Canvas 代码动效**」双通道，在安全隔离的独立工程副本上完成剪辑，并**免网页审核自动直推本机 OpenFilm 桌面版**实时预览与多轮迭代。
 
@@ -235,6 +235,6 @@ node --test --test-concurrency=1 tests/editor-review.test.mjs tests/gemini-revie
 | `src\config.mjs` / `src\launcher.mjs` / `src\studio.mjs` | 数据目录、隔离环境变量、运行时定位、路径保护与 Studio 生命周期 |
 | `plugin\web-ai-bridge\` | `openfilm_plan` 核心协议编译器（原生转场、内置标题、`op: "page"` 代码动效） |
 | `tests\` | 单元、协议、启动器、关键帧、自动直推与端到端回归测试 |
-| `scripts\package.mjs` | 生成带 UTF-8 文件名与 Unix `0755` 可执行权限位的跨平台交付 ZIP（`../dist/openfilm-ai-workbench-0.3.1.zip`） |
+| `scripts\package.mjs` | 生成带 UTF-8 文件名与 Unix `0755` 可执行权限位的跨平台交付 ZIP（`../dist/openfilm-ai-workbench-0.3.2.zip`） |
 | `docs\` | 2.0 协议事实索引、路线图、测试报告与提示词模板 |
 | `HANDOFF.md` | 开发与验收里程碑记录 |

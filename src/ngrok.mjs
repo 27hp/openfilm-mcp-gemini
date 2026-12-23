@@ -1,14 +1,17 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { inflateRawSync } from 'node:zlib';
 import { assertInsideWorkbench, WORKBENCH_ROOT, workbenchSettingsDir } from './config.mjs';
 import { geminiRedirect } from './mcp-oidc.mjs';
 import {
-  KEYCHAIN_NGROK_ACCOUNT,
-  KEYCHAIN_NGROK_SERVICE,
-  readMacKeychainSecretBuffer,
+  NGROK_AUTHTOKEN_RE,
+  forgetNgrokCredential,
+  hasNgrokCredential,
+  readNgrokCredential,
+  saveNgrokCredential,
 } from './platform-secrets.mjs';
 
 const runtime = join(WORKBENCH_ROOT, 'tests', '.tmp', 'ngrok-runtime');
@@ -71,27 +74,44 @@ export function verifyMacCodesignNgrok(binaryPath, { spawnSyncFn = spawnSync } =
   }
 }
 
-function defaultVerifyNgrokSignature(binaryPath) {
-  if (process.platform === 'win32') return verifyAuthenticodeNgrok(binaryPath);
-  if (process.platform === 'darwin') return verifyMacCodesignNgrok(binaryPath);
+function defaultVerifyNgrokSignature(binaryPath, platform = process.platform) {
+  if (platform === 'win32') return verifyAuthenticodeNgrok(binaryPath);
+  if (platform === 'darwin') return verifyMacCodesignNgrok(binaryPath);
   return false;
 }
 
-export function isVerifiedNgrokBinary(binaryPath = exe, { checkSignature = defaultVerifyNgrokSignature } = {}) {
+/**
+ * Verify a candidate ngrok binary by pinned SHA-256 or official ngrok, Inc. code signature.
+ * Results are cached by content hash so UI status polling stays cheap.
+ */
+export function verifyNgrokCandidate(binaryPath, {
+  platform = process.platform,
+  checkSignature,
+  digests = KNOWN_DIGESTS,
+} = {}) {
   try {
-    if (!existsSync(binaryPath)) return false;
-    const hash = createHash('sha256').update(readFileSync(binaryPath)).digest('hex');
-    if (verifiedDigestCache.has(hash)) return true;
-    if (rejectedDigestCache.has(hash)) return false;
-    if (checkSignature(binaryPath)) {
-      verifiedDigestCache.add(hash);
-      return true;
+    if (!existsSync(binaryPath)) return { verified: false, sha256: null, verifiedBy: null };
+    const sha256 = createHash('sha256').update(readFileSync(binaryPath)).digest('hex');
+    if (digests.has(sha256)) {
+      verifiedDigestCache.add(sha256);
+      return { verified: true, sha256, verifiedBy: 'sha256' };
     }
-    rejectedDigestCache.add(hash);
-    return false;
+    if (verifiedDigestCache.has(sha256)) return { verified: true, sha256, verifiedBy: 'signature' };
+    if (rejectedDigestCache.has(sha256)) return { verified: false, sha256, verifiedBy: null };
+    const check = checkSignature ?? ((path) => defaultVerifyNgrokSignature(path, platform));
+    if (check(binaryPath)) {
+      verifiedDigestCache.add(sha256);
+      return { verified: true, sha256, verifiedBy: 'signature' };
+    }
+    rejectedDigestCache.add(sha256);
+    return { verified: false, sha256, verifiedBy: null };
   } catch {
-    return false;
+    return { verified: false, sha256: null, verifiedBy: null };
   }
+}
+
+export function isVerifiedNgrokBinary(binaryPath = exe, options = {}) {
+  return verifyNgrokCandidate(binaryPath, options).verified;
 }
 
 function settings() {
@@ -122,37 +142,8 @@ export function checkAgent() {
 
 // Receive the user's OS-protected credential (Windows DPAPI or macOS Keychain) through a private pipe.
 // Never put it in argv, the parent environment, helper status, config, or diagnostic output.
-function localCredential() {
-  if (process.platform === 'darwin') {
-    let bytes;
-    try {
-      bytes = readMacKeychainSecretBuffer(KEYCHAIN_NGROK_SERVICE, KEYCHAIN_NGROK_ACCOUNT);
-      const token = bytes.toString('ascii').trim();
-      if (!/^[A-Za-z0-9_-]{24,200}$/.test(token)) throw Error();
-      return token;
-    } catch {
-      throw Error('本机 macOS 钥匙串中的 ngrok 凭据不可用，请重新运行「首次配置运行环境.command」。');
-    } finally {
-      bytes?.fill(0);
-    }
-  }
-  const command = [
-    "$ErrorActionPreference='Stop'",
-    "$env:PSModulePath=Join-Path $PSHOME 'Modules'",
-    "$file=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'OpenFilmAIWorkbench\\ngrok.dpapi'",
-    '$secret=ConvertTo-SecureString ([IO.File]::ReadAllText($file))',
-    '$ptr=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)',
-    'try {[Console]::Write([Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr))} finally {[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr);$secret.Dispose()}',
-  ].join(';');
-  try {
-    const bytes = execFileSync(join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-      ['-NoProfile','-NonInteractive','-Command',command], { windowsHide:true, timeout:8000, maxBuffer:4096, stdio:['ignore','pipe','ignore'] });
-    try {
-      const token = bytes.toString('ascii');
-      if (!/^[A-Za-z0-9_-]{24,200}$/.test(token)) throw Error();
-      return token;
-    } finally { bytes.fill(0); }
-  } catch { throw Error('本机 ngrok 凭据不可用，请重新配置。'); }
+export function localCredential({ dir = settings(), platform = process.platform, execFn = execFileSync, env = process.env } = {}) {
+  return readNgrokCredential(dir, { platform, execFn, env });
 }
 
 export function ngrokOrigin(line) {
@@ -218,4 +209,398 @@ export function redirectCache(dir = settings(), registration = 'synthetic') {
       } finally { rmSync(temp,{force:true}); }
     },
   };
+}
+
+// --- Web-triggered setup: status, official signed download, and OS credential save/delete ---
+
+const MAX_NGROK_DOWNLOAD_BYTES = 64 * 1024 * 1024;
+const MAX_NGROK_BINARY_BYTES = 128 * 1024 * 1024;
+const NGROK_OFFICIAL_BASE = 'https://bin.equinox.io/c/bNyj1mQVY4c';
+
+export function ngrokDownloadUrls({ platform = process.platform, arch = process.arch } = {}) {
+  if (platform === 'win32') {
+    return [
+      `${NGROK_OFFICIAL_BASE}/ngrok-v3-stable-windows-amd64.zip`,
+      `${NGROK_OFFICIAL_BASE}/ngrok-v3-3.39.17-windows-amd64.zip`,
+    ];
+  }
+  if (platform === 'darwin') {
+    const ngrokArch = arch === 'arm64' ? 'arm64' : 'amd64';
+    return [`${NGROK_OFFICIAL_BASE}/ngrok-v3-stable-darwin-${ngrokArch}.zip`];
+  }
+  return [];
+}
+
+/** Status for the web controller/UI. Never reads or returns the Authtoken itself. */
+export function ngrokSetupStatus({
+  dir = settings(),
+  platform = process.platform,
+  runtimeDir = runtime,
+  checkSignature,
+  digests,
+} = {}) {
+  const supported = platform === 'win32' || platform === 'darwin';
+  const binaryPath = ngrokBinaryPath({ platform, runtimeDir });
+  let binaryReady = false;
+  if (supported) {
+    try {
+      binaryReady = isVerifiedNgrokBinary(binaryPath, { platform, checkSignature, digests });
+    } catch {
+      binaryReady = false;
+    }
+  }
+  const credentialReady = supported && hasNgrokCredential(dir, { platform });
+  return {
+    supported,
+    platform,
+    binaryReady,
+    credentialReady,
+    ready: supported && binaryReady && credentialReady,
+    binaryPath,
+  };
+}
+
+/** Validate and save the Authtoken through Windows DPAPI / macOS Keychain. Returns `{ ok }`. */
+export function saveNgrokAuthtoken(token, {
+  dir = settings(),
+  platform = process.platform,
+  execFn = execFileSync,
+  env = process.env,
+} = {}) {
+  const value = typeof token === 'string' ? token.trim() : '';
+  if (!NGROK_AUTHTOKEN_RE.test(value)) {
+    return { ok: false, error: 'Authtoken 格式无效（应为 24~200 位字母、数字、下划线或短横线）。' };
+  }
+  try {
+    saveNgrokCredential(dir, value, { platform, execFn, env });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '保存 ngrok 凭据失败。' };
+  }
+}
+
+/** Delete the saved Authtoken from the OS credential store and remove its non-secret marker. */
+export function forgetNgrokAuthtoken({ dir = settings(), platform = process.platform, execFn = execFileSync } = {}) {
+  try {
+    forgetNgrokCredential(dir, { platform, execFn });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除 ngrok 凭据失败。' };
+  }
+}
+
+function isSafeZipEntryName(name) {
+  if (!name || name.includes('\0') || name.includes('\\')) return false;
+  if (name.startsWith('/') || /^[A-Za-z]:/.test(name)) return false;
+  const isDir = name.endsWith('/');
+  const parts = (isDir ? name.slice(0, -1) : name).split('/');
+  if (!parts.length) return false;
+  return parts.every((part) => part && part !== '.' && part !== '..');
+}
+
+function findEndOfCentralDirectory(buf) {
+  const min = Math.max(0, buf.length - 65557);
+  for (let i = buf.length - 22; i >= min; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) return i;
+  }
+  throw Error('下载的 ngrok 压缩包无效。');
+}
+
+/**
+ * Safely extract only the official `ngrok.exe` / `ngrok` entry from a zip buffer to a fixed
+ * destination path. Every entry name is validated (no zip-slip, absolute paths, backslashes,
+ * dot segments or symlinks) before anything is written.
+ */
+export function extractNgrokBinaryFromZip(zipBuffer, destPath, {
+  platform = process.platform,
+  maxBytes = MAX_NGROK_BINARY_BYTES,
+} = {}) {
+  if (!Buffer.isBuffer(zipBuffer)) throw Error('下载的 ngrok 压缩包无效。');
+  if (typeof destPath !== 'string' || !destPath) throw Error('ngrok 安装路径无效。');
+  const expectedName = platform === 'win32' ? 'ngrok.exe' : platform === 'darwin' ? 'ngrok' : null;
+  if (!expectedName) throw Error('当前系统不支持自动安装 ngrok。');
+  const eocd = findEndOfCentralDirectory(zipBuffer);
+  const totalEntries = zipBuffer.readUInt16LE(eocd + 10);
+  const cdSize = zipBuffer.readUInt32LE(eocd + 12);
+  const cdOffset = zipBuffer.readUInt32LE(eocd + 16);
+  if (totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    throw Error('不支持的 ngrok 压缩包格式。');
+  }
+  if (totalEntries === 0 || cdOffset + cdSize > zipBuffer.length) throw Error('下载的 ngrok 压缩包无效。');
+  let offset = cdOffset;
+  const cdEnd = cdOffset + cdSize;
+  let target = null;
+  for (let i = 0; i < totalEntries; i++) {
+    if (offset + 46 > cdEnd || zipBuffer.readUInt32LE(offset) !== 0x02014b50) {
+      throw Error('下载的 ngrok 压缩包无效。');
+    }
+    const flags = zipBuffer.readUInt16LE(offset + 8);
+    const method = zipBuffer.readUInt16LE(offset + 10);
+    const compressedSize = zipBuffer.readUInt32LE(offset + 20);
+    const uncompressedSize = zipBuffer.readUInt32LE(offset + 24);
+    const nameLen = zipBuffer.readUInt16LE(offset + 28);
+    const extraLen = zipBuffer.readUInt16LE(offset + 30);
+    const commentLen = zipBuffer.readUInt16LE(offset + 32);
+    const externalAttrs = zipBuffer.readUInt32LE(offset + 38);
+    const localOffset = zipBuffer.readUInt32LE(offset + 42);
+    const nameEnd = offset + 46 + nameLen;
+    if (nameEnd + extraLen + commentLen > cdEnd) throw Error('下载的 ngrok 压缩包无效。');
+    const name = zipBuffer.subarray(offset + 46, nameEnd).toString('utf8');
+    if (!isSafeZipEntryName(name)) throw Error('ngrok 压缩包包含不安全的路径。');
+    const unixMode = (externalAttrs >>> 16) & 0o170000;
+    if (unixMode === 0o120000) throw Error('ngrok 压缩包包含不安全的符号链接。');
+    if (flags & 1) throw Error('ngrok 压缩包包含加密条目。');
+    if (name === expectedName) {
+      if (target) throw Error('ngrok 压缩包包含重复的安装文件。');
+      if (method !== 0 && method !== 8) throw Error('不支持的 ngrok 压缩包压缩格式。');
+      if (compressedSize > maxBytes || uncompressedSize > maxBytes) throw Error('ngrok 安装文件过大。');
+      if (localOffset + 30 > zipBuffer.length || zipBuffer.readUInt32LE(localOffset) !== 0x04034b50) {
+        throw Error('下载的 ngrok 压缩包无效。');
+      }
+      const localNameLen = zipBuffer.readUInt16LE(localOffset + 26);
+      const localExtraLen = zipBuffer.readUInt16LE(localOffset + 28);
+      const localNameEnd = localOffset + 30 + localNameLen;
+      if (localNameEnd > zipBuffer.length) throw Error('下载的 ngrok 压缩包无效。');
+      if (zipBuffer.subarray(localOffset + 30, localNameEnd).toString('utf8') !== name) {
+        throw Error('下载的 ngrok 压缩包无效。');
+      }
+      const dataStart = localNameEnd + localExtraLen;
+      const dataEnd = dataStart + compressedSize;
+      if (dataEnd > zipBuffer.length) throw Error('下载的 ngrok 压缩包无效。');
+      const compressed = zipBuffer.subarray(dataStart, dataEnd);
+      let data;
+      if (method === 0) {
+        if (compressedSize !== uncompressedSize) throw Error('下载的 ngrok 压缩包无效。');
+        data = Buffer.from(compressed);
+      } else {
+        try {
+          data = inflateRawSync(compressed, { maxOutputLength: maxBytes });
+        } catch {
+          throw Error('下载的 ngrok 压缩包无效。');
+        }
+        if (data.length !== uncompressedSize) throw Error('下载的 ngrok 压缩包无效。');
+      }
+      target = data;
+    }
+    offset = nameEnd + extraLen + commentLen;
+  }
+  if (!target) throw Error('ngrok 压缩包中缺少安装文件。');
+  const resolvedDest = resolve(destPath);
+  mkdirSync(dirname(resolvedDest), { recursive: true, mode: 0o700 });
+  writeFileSync(resolvedDest, target, { flag: 'wx', mode: platform === 'darwin' ? 0o755 : 0o600 });
+  return { path: resolvedDest, bytes: target.length };
+}
+
+function abortError() {
+  const error = Error('已取消下载。');
+  error.name = 'AbortError';
+  return error;
+}
+
+function reportProgress(onProgress, event) {
+  try { onProgress?.(event); } catch { /* UI progress callbacks must never break setup. */ }
+}
+
+async function fetchNgrokZip(url, { fetchFn, signal, onProgress, maxBytes }) {
+  const response = await fetchFn(url, signal ? { signal } : {});
+  if (!response || !response.ok) {
+    throw Object.assign(Error(`ngrok 下载失败（HTTP ${response?.status ?? 'unknown'}）。`), { code: 'download_failed' });
+  }
+  const totalHeader = response.headers?.get?.('content-length');
+  const total = totalHeader && /^\d+$/.test(totalHeader) ? Number(totalHeader) : null;
+  if (total !== null && total > maxBytes) {
+    throw Object.assign(Error('ngrok 下载文件过大。'), { code: 'download_failed' });
+  }
+  const chunks = [];
+  let received = 0;
+  let lastPercent = -1;
+  const report = (force = false) => {
+    const percent = total ? Math.min(100, Math.floor((received / total) * 100)) : null;
+    if (!force && percent !== null && percent === lastPercent) return;
+    lastPercent = percent ?? lastPercent;
+    reportProgress(onProgress, { phase: 'download', url, received, total, percent });
+  };
+  const throwIfAborted = () => { if (signal?.aborted) throw abortError(); };
+  throwIfAborted();
+  report(true);
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    try {
+      for (;;) {
+        throwIfAborted();
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        const chunk = Buffer.from(value);
+        received += chunk.length;
+        if (received > maxBytes) {
+          try { await reader.cancel(); } catch { /* ignore cancel errors */ }
+          throw Object.assign(Error('ngrok 下载文件过大。'), { code: 'download_failed' });
+        }
+        chunks.push(chunk);
+        report();
+      }
+    } finally {
+      try { reader.releaseLock?.(); } catch { /* ignore */ }
+    }
+  } else {
+    const buf = Buffer.from(await response.arrayBuffer());
+    if (buf.length > maxBytes) throw Object.assign(Error('ngrok 下载文件过大。'), { code: 'download_failed' });
+    received = buf.length;
+    chunks.push(buf);
+    report(true);
+  }
+  throwIfAborted();
+  report(true);
+  return Buffer.concat(chunks, received);
+}
+
+/**
+ * Download the official ngrok zip for this platform, verify it by pinned SHA-256 or official
+ * code signature (reject unverified binaries), and install it to the workbench runtime path.
+ * Returns `{ ok: true, binaryPath, ... }` or `{ ok: false, code, error, ... }`.
+ */
+export async function downloadNgrok({
+  onProgress,
+  signal,
+  platform = process.platform,
+  arch = process.arch,
+  runtimeDir = runtime,
+  fetchFn = globalThis.fetch,
+  checkSignature,
+  digests,
+  urls = ngrokDownloadUrls({ platform, arch }),
+  maxBytes = MAX_NGROK_DOWNLOAD_BYTES,
+  maxBinaryBytes = MAX_NGROK_BINARY_BYTES,
+} = {}) {
+  if (platform !== 'win32' && platform !== 'darwin') {
+    return { ok: false, code: 'unsupported_platform', error: '当前系统不支持自动安装 ngrok。' };
+  }
+  if (!Array.isArray(urls) || urls.length === 0) {
+    return { ok: false, code: 'download_failed', error: '没有可用的 ngrok 下载地址。' };
+  }
+  if (typeof fetchFn !== 'function') {
+    return { ok: false, code: 'download_failed', error: '当前环境不支持下载 ngrok。' };
+  }
+  const destPath = ngrokBinaryPath({ platform, runtimeDir });
+  try {
+    mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+  } catch {
+    return { ok: false, code: 'install_failed', error: '无法创建 ngrok 安装目录。' };
+  }
+  let lastCode = 'download_failed';
+  let lastError = '未能下载并校验官方 ngrok。';
+  const attempts = [];
+  for (const url of urls) {
+    if (signal?.aborted) return { ok: false, aborted: true, code: 'aborted', error: '已取消下载。' };
+    const id = randomUUID();
+    const tempZip = join(runtimeDir, `ngrok-download-${id}.zip`);
+    const tempExtract = join(runtimeDir, `ngrok-extract-${id}`);
+    const staged = join(runtimeDir, `.ngrok-install-${id}${platform === 'win32' ? '.exe' : ''}`);
+    try {
+      const zipBuffer = await fetchNgrokZip(url, { fetchFn, signal, onProgress, maxBytes });
+      if (signal?.aborted) throw abortError();
+      writeFileSync(tempZip, zipBuffer, { flag: 'wx', mode: 0o600 });
+      reportProgress(onProgress, { phase: 'verify', url, received: zipBuffer.length, total: zipBuffer.length, percent: 100 });
+      mkdirSync(tempExtract, { recursive: true, mode: 0o700 });
+      const candidate = join(tempExtract, platform === 'win32' ? 'ngrok.exe' : 'ngrok');
+      const extracted = extractNgrokBinaryFromZip(zipBuffer, candidate, { platform, maxBytes: maxBinaryBytes });
+      reportProgress(onProgress, { phase: 'extract', url, received: zipBuffer.length, total: zipBuffer.length, percent: 100 });
+      const verification = verifyNgrokCandidate(candidate, { platform, checkSignature, digests });
+      if (!verification.verified) {
+        lastCode = 'verify_failed';
+        lastError = '下载的 ngrok 未通过官方 SHA-256 或代码签名校验，已拒绝安装。';
+        attempts.push({ url, error: lastError });
+        continue;
+      }
+      if (signal?.aborted) throw abortError();
+      try {
+        renameSync(candidate, staged);
+        rmSync(destPath, { force: true });
+        renameSync(staged, destPath);
+      } catch {
+        throw Object.assign(Error('无法写入 ngrok 安装文件，请先关闭正在运行的 ngrok 后重试。'), { code: 'install_failed' });
+      }
+      if (platform === 'darwin') {
+        try {
+          spawnSync('/usr/bin/xattr', ['-d', 'com.apple.quarantine', destPath], { stdio: 'ignore', timeout: 3000 });
+        } catch { /* quarantine attribute may not exist */ }
+      }
+      reportProgress(onProgress, {
+        phase: 'done',
+        url,
+        received: zipBuffer.length,
+        total: zipBuffer.length,
+        percent: 100,
+        binaryPath: destPath,
+      });
+      return {
+        ok: true,
+        binaryPath: destPath,
+        platform,
+        url,
+        bytes: extracted.bytes,
+        sha256: verification.sha256,
+        verifiedBy: verification.verifiedBy,
+      };
+    } catch (err) {
+      if (signal?.aborted || err?.name === 'AbortError') {
+        return { ok: false, aborted: true, code: 'aborted', error: '已取消下载。' };
+      }
+      lastCode = err?.code || 'download_failed';
+      lastError = err instanceof Error ? err.message : '下载 ngrok 失败。';
+      attempts.push({ url, error: lastError });
+    } finally {
+      rmSync(tempZip, { force: true });
+      rmSync(tempExtract, { recursive: true, force: true });
+      rmSync(staged, { force: true });
+    }
+  }
+  return { ok: false, code: lastCode, error: lastError, attempts };
+}
+
+/**
+ * Open the native, local-only credential dialog. The token is entered directly
+ * into PowerShell DPAPI or macOS Keychain setup code and never crosses the
+ * browser `/control` request, Agent context, argv, or environment.
+ */
+export function openNgrokCredentialDialog({
+  platform = process.platform,
+  root = WORKBENCH_ROOT,
+  spawnFn = spawn,
+} = {}) {
+  const isWindows = platform === 'win32';
+  const isMac = platform === 'darwin';
+  if (!isWindows && !isMac) {
+    return Promise.resolve({ ok: false, code: 'unsupported_platform', error: '当前系统不支持本机安全凭据配置。' });
+  }
+  const script = join(root, 'scripts', isWindows ? 'configure-ngrok.ps1' : 'configure-ngrok-mac.sh');
+  const command = isWindows
+    ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    : '/bin/bash';
+  const args = isWindows
+    ? ['-NoProfile', '-STA', '-File', script]
+    : [script];
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawnFn(command, args, {
+        cwd: root,
+        windowsHide: false,
+        stdio: 'ignore',
+        env: { ...process.env },
+      });
+    } catch (error) {
+      resolve({ ok: false, code: 'launch_failed', error: error instanceof Error ? error.message : '无法打开本机安全输入框。' });
+      return;
+    }
+    child.once('error', (error) => resolve({
+      ok: false,
+      code: 'launch_failed',
+      error: error instanceof Error ? error.message : '无法打开本机安全输入框。',
+    }));
+    child.once('exit', (code) => resolve(code === 0
+      ? { ok: true }
+      : { ok: false, code: 'cancelled', error: '用户取消了 Authtoken 配置。' }));
+  });
 }

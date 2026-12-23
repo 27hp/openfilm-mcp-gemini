@@ -132,6 +132,7 @@ test('project assistant accepts revised briefs, protects local confirmation and 
   await page.goto(picker.url);
   await page.locator('#choose').click();
   await page.getByText('北京风景',{exact:true}).waitFor();
+  await page.locator('#previewAdvanced summary').click();
   assert.equal(await page.locator('#previews').isChecked(),false);
   await page.locator('#previews').check();
   await page.locator('#toggle').click();
@@ -379,6 +380,7 @@ test('picker page supports pasting folder or film.html path directly without ope
   let context;
   const picker = await startCityCut(0, {
     selectFolder: async () => { dialogCalled++; return projA; },
+    projectsRoot: root,
     worker: () => new EventEmitter(),
   });
   t.after(async () => {
@@ -397,6 +399,9 @@ test('picker page supports pasting folder or film.html path directly without ope
 
   await page.goto(picker.url);
   assert.equal(await page.locator('#toggle').isDisabled(), true);
+  await page.locator('#projectsBox').waitFor();
+  const cardNames = await page.locator('.project-card b').allTextContents();
+  assert.deepEqual([...cardNames].sort(), ['一步准备工程B', '粘贴路径工程A'].sort());
 
   // Invalid / non-OpenFilm folder shows clear Chinese validation error and resists browser-extension `#error` CSS squishing
   await page.evaluate(() => {
@@ -448,4 +453,19 @@ test('picker page supports pasting folder or film.html path directly without ope
   } finally {
     await adopted.close();
   }
+});
+
+test('picker quitWorkbench closes the listener and invokes the background exit callback', { timeout: 30000 }, async (t) => {
+  let quitCalled = false;
+  const picker = await startCityCut(0, { projectsRoot: '', onQuit: () => { quitCalled = true; } });
+  t.after(() => picker.close().catch(() => {}));
+  const client = await localPage(picker.url);
+  await client.command('quitWorkbench');
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    try { await fetch(picker.url); } catch { break; }
+    await delay(100);
+  }
+  assert.equal(quitCalled, true);
+  await assert.rejects(fetch(picker.url));
 });

@@ -9,6 +9,36 @@ function updateButtons() {
   $('toggle').disabled = state.busy || (!state.name && !typed);
 }
 
+function renderProjects(state) {
+  const box = $('projectsBox'), list = $('projects');
+  if (!box || !list) return;
+  const projects = Array.isArray(state.projects) ? state.projects : [];
+  box.hidden = !!state.folder || !projects.length;
+  list.replaceChildren();
+  for (const project of projects) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'project-card' + (state.path === project.path ? ' selected' : '');
+    card.dataset.projectPath = project.path;
+    card.disabled = !!state.busy;
+    const name = document.createElement('b');
+    name.textContent = project.name;
+    const meta = document.createElement('span');
+    meta.className = 'project-path';
+    meta.textContent = project.path;
+    card.append(name, meta);
+    list.append(card);
+  }
+}
+
+function formatBytes(bytes) {
+  const value = Number(bytes) || 0;
+  if (value < 1024) return value + ' B';
+  if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KB';
+  if (value < 1024 * 1024 * 1024) return (value / (1024 * 1024)).toFixed(1) + ' MB';
+  return (value / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+}
+
 function render(next) {
   const prevPath = state?.path || '';
   state = next;
@@ -23,27 +53,45 @@ function render(next) {
     $('lastScope').textContent='继续后自动连接 OpenFilmCut，'+(state.last.previews?'允许读取抽帧预览。':'不分享抽帧。')+
       (state.last.autoApply === false ? '每次应用仍需本机确认。' : '方案通过预检后自动应用到副本并推送至 OpenFilm 桌面版。');
   }
+  renderProjects(state);
   $('choose').hidden = !!state.folder;
   $('options').hidden = !!state.folder;
   $('session').hidden = !state.folder;
   $('folder').textContent = state.folder || '';
   $('resume').hidden = !state.url;
   $('resume').href = state.url || '';
-  $('message').textContent = state.active ? '当前连接仍在进行。' : '';
+  $('message').textContent = state.active ? '当前连接仍在进行。' : state.busy ? '正在准备工程副本与助手，请稍候…' : '';
+  const progress = state.progress;
+  const showProgress = !!state.busy && progress && progress.total > 0;
+  $('progressBox').hidden = !showProgress;
+  if (showProgress) {
+    const percent = Math.min(100, Math.round((progress.done / progress.total) * 100));
+    $('progressBar').style.width = percent + '%';
+    $('progressText').textContent = `正在建立独立副本 ${progress.done} / ${progress.total}（${percent}%）` +
+      (progress.current ? ' · ' + progress.current : '');
+  }
+  const cleanup = state.cleanup;
+  $('cleanupResult').textContent = cleanup
+    ? `已清理 ${cleanup.deletedCount} 个旧副本，释放 ${formatBytes(cleanup.freedBytes)}` +
+      (cleanup.keptCount ? `；保留 ${cleanup.keptCount} 个（当前/使用中/记住授权/最近）` : '') +
+      (cleanup.errorCount ? `；${cleanup.errorCount} 个未能清理` : '') + '。'
+    : '';
+  $('cleanupCopies').disabled = !!state.busy;
+  $('quitWorkbench').disabled = false;
   $('choose').disabled = $('previews').disabled = $('folderInput').disabled = state.busy;
   updateButtons();
   $('switch').disabled = state.busy;
   $('finish').disabled = state.active || state.busy;
 }
 
-async function sync(action) {
+async function sync(action, valueOverride) {
   $('error').hidden = true;
-  let value;
+  let value = valueOverride;
   if (action === 'resume') {
     value = state.last.id;
   } else if (action === 'setPath') {
     value = $('folderInput').value.trim();
-  } else if (action === 'prepare') {
+  } else if (action === 'prepare' && valueOverride === undefined) {
     const typed = $('folderInput').value.trim();
     value = typed && typed !== (state.path || '')
       ? { previews: $('previews').checked, path: typed }
@@ -57,6 +105,7 @@ async function sync(action) {
       prepare:'正在复制并检查素材，准备本机工程助手…',
       switch:'正在结束当前项目并准备切换…',
       finish:'正在结束工作台…',
+      cleanupCopies:'正在扫描并清理旧临时副本…',
     }[action];
   }
   try {
@@ -68,7 +117,8 @@ async function sync(action) {
     const result = await response.json();
     if (!response.ok) throw Error(result.error || '页面已过期，请刷新。');
     render(result);
-    if (result.busy || result.active) setTimeout(() => sync(), 1500);
+    if (result.busy) setTimeout(() => sync(), result.progress ? 350 : 1500);
+    else if (result.active) setTimeout(() => sync(), 1500);
     if (['prepare','resume'].includes(action) && result.url) location.assign(result.url);
   } catch (error) {
     if (state) render(state);
@@ -88,8 +138,34 @@ $('folderInput').onkeydown = (event) => {
     sync('setPath');
   }
 };
+$('projects').onclick = (event) => {
+  const card = event.target.closest('[data-project-path]');
+  if (!card || card.disabled || !state || state.busy) return;
+  const path = card.dataset.projectPath;
+  $('folderInput').value = path;
+  updateButtons();
+  sync('prepare', { previews: $('previews').checked, path });
+};
+$('quitWorkbench').onclick = async () => {
+  if (!confirm('关闭隧道并退出本机工作台？当前副本工作台也会停止。')) return;
+  for (const button of document.querySelectorAll('button')) button.disabled = true;
+  $('message').textContent = '正在关闭隧道并退出工作台…';
+  try {
+    await fetch('/control', {
+      method: 'POST', redirect: 'error',
+      headers: { 'x-local-key': key, 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'quitWorkbench', run: state?.run }),
+    });
+  } catch { /* listener already closed after shutdown */ }
+  $('message').textContent = '工作台已退出，可关闭此页面。';
+};
+$('cleanupCopies').onclick = () => {
+  if (!confirm('清理 7 天前且未在使用的临时副本？当前副本、正在使用的副本和记住授权的副本会自动保留。')) return;
+  sync('cleanupCopies');
+};
 $('continue').onclick = () => sync('resume');
 $('toggle').onclick = () => sync('prepare');
 $('switch').onclick = () => sync('switch');
 $('finish').onclick = () => sync('finish');
+for (const el of document.querySelectorAll('input[readonly], code')) el.setAttribute('translate', 'no');
 window.addEventListener('pageshow', () => sync());

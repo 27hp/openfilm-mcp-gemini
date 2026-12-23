@@ -188,6 +188,14 @@ export function controller(spawnWorker = launch, save = () => {}, storage = {for
       send({ type: action });
       return;
     }
+    if (action === 'approvePending') {
+      if (state.phase === 'oauth_ready' && state.pending && state.approval !== 'checking') {
+        state.approval = 'checking';
+        send({ value: 'approve-pending' });
+        return;
+      }
+      throw new Error('此步骤已完成或尚未就绪。');
+    }
     if (typeof value !== 'string') throw new Error('缺少输入。');
     if (action === 'redirect' && state.phase === 'awaiting_redirect') {
       let uri;

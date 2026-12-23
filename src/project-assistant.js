@@ -2,8 +2,17 @@ const $=id=>document.getElementById(id);
 const key=document.querySelector('meta[name="local-key"]').content;
 const defaultThreeHtml=document.querySelector('#three p').innerHTML;
 const syncHint='授权已通过，但尚未收到 Gemini 同步工具列表。若是重新连接已有 OpenFilmCut，请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema，确认工具同步变为「已同步」后再到新对话用 @OpenFilmCut 发起剪辑。';
-let state, busy=false, seq=0, userToggledBindBox=false;
+let state, busy=false, seq=0, userToggledBindBox=false, keyframeUiError='';
 function showError(text='') { $('error').hidden=!text; $('error').textContent=text; }
+function showKeyframeError(text='') {
+  if (!text || !$('kfResult') || !$('kfStatus')) return false;
+  keyframeUiError = text;
+  $('kfResult').hidden = false;
+  $('kfStatus').className = 'kf-status warn';
+  $('kfStatus').textContent = text;
+  for (const id of ['openKeyframesDir', 'copyKfPath', 'copyKfNote']) $(id).hidden = true;
+  return true;
+}
 function setBindSub(id, num, status) {
   const el = $(id);
   if (!el) return;
@@ -31,8 +40,8 @@ function renderFirstBindGuide(s) {
     startBar.hidden = !canStart;
     if (canStart) {
       $('step1ConnectBtn').textContent = retry ? '立即重新连接' : '立即开启本次连接';
-      $('step1ConnectBtn').disabled = phase === 'closing' || busy;
-      if ($('ngrokPrecheck')) $('ngrokPrecheck').hidden = s.ngrokReady !== false;
+      $('step1ConnectBtn').disabled = phase === 'closing' || busy || !!s.ngrok?.task?.running;
+      if ($('ngrokPrecheck')) $('ngrokPrecheck').hidden = s.ngrok ? !!s.ngrok.ready : s.ngrokReady !== false;
       if ($('step1RememberHint')) {
         $('step1RememberHint').textContent = $('continuous')?.checked
           ? '✓ 已勾选记住本工程授权（30 天内同一工程免重绑）'
@@ -69,8 +78,8 @@ function renderFirstBindGuide(s) {
     badge.className = 'bind-badge active';
     badge.textContent = s.reused ? '重新关联步骤' : '自动注册已完成';
     summary.textContent = s.reused
-      ? '已有 OpenFilmCut：在连接器页重连并把 16 位核对码粘到下方第 2 栏（点击展开首次新建教程）'
-      : '请将 Gemini 弹出页上的 16 位核对码粘到下方第 2 栏批准，最后保存名称为 OpenFilmCut';
+      ? '已有 OpenFilmCut：在连接器页重连后点下方第 2 栏「核对一致，一键批准」（点击展开首次新建教程）'
+      : '等待页出现后点下方第 2 栏「核对一致，一键批准」（无需复制粘贴），最后保存名称为 OpenFilmCut';
   } else if (waiting) {
     badge.className = 'bind-badge active';
     badge.textContent = '绑定第 2 步';
@@ -123,6 +132,7 @@ function renderKeyframes(s) {
   const kf = s.keyframes || {};
   const running = !!kf.running;
   const hasOutput = !running && Array.isArray(kf.files) && kf.files.length > 0 && !!kf.outDir;
+  if (running || kf.error) keyframeUiError = '';
   $('exportKeyframes').disabled = running || busy;
   $('exportKeyframes').textContent = running
     ? (kf.total > 0 ? `正在生成 ${kf.done} / ${kf.total}…` : '正在生成…')
@@ -145,15 +155,23 @@ function renderKeyframes(s) {
     statusEl.className = 'kf-status warn';
     statusEl.textContent = kf.error;
     $('openKeyframesDir').hidden = $('copyKfPath').hidden = $('copyKfNote').hidden = true;
+  } else if (keyframeUiError) {
+    resBox.hidden = false;
+    statusEl.className = 'kf-status warn';
+    statusEl.textContent = keyframeUiError;
+    $('openKeyframesDir').hidden = $('copyKfPath').hidden = $('copyKfNote').hidden = true;
   } else if (hasOutput) {
     resBox.hidden = false;
     statusEl.className = 'kf-status good';
     const parts = [];
     if (kf.imageCount > 0) parts.push(`${kf.imageCount} 张拼图/波形图` + (kf.totalFrames > 0 ? `（共 ${kf.totalFrames} 帧）` : ''));
     if (kf.audioCount > 0) parts.push(`${kf.audioCount} 个音频 (.mp3)`);
-    const quotaTip = kf.files.length > 10
-      ? ` · 共 ${kf.files.length} 个文件（Gemini 网页单次上限 10 个附件，建议分批拖入）`
-      : ' · 在弹出文件夹中按 Ctrl+A 全选即可拖入 Gemini';
+    const quotaTip = kf.packed
+      ? ` · 已自动合并为 ${kf.imageCount} 张拼图以适配 Gemini 10 附件上限` +
+        (kf.droppedCount ? `（超出上限的 ${kf.droppedCount} 个音频已省略，详见附图说明）` : '') + '，可直接全选拖入'
+      : kf.files.length > 10
+        ? ` · 共 ${kf.files.length} 个文件（Gemini 网页单次上限 10 个附件，建议分批拖入）`
+        : ' · 在弹出文件夹中按 Ctrl+A 全选即可拖入 Gemini';
     statusEl.textContent = '已生成 ' + parts.join('、') + quotaTip;
     $('kfPathValue').value = kf.outDir;
     $('kfNoteValue').value = kf.note || '';
@@ -162,6 +180,102 @@ function renderKeyframes(s) {
     $('copyKfNote').hidden = !kf.note;
   } else {
     resBox.hidden = true;
+  }
+}
+function formatSize(bytes) {
+  const value = Number(bytes) || 0;
+  if (value < 1024) return value + ' B';
+  if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KB';
+  return (value / (1024 * 1024)).toFixed(1) + ' MB';
+}
+function renderNgrok(s) {
+  const pre = $('ngrokPrecheck');
+  if (!pre) return;
+  const info = s.ngrok || {};
+  const task = info.task || {};
+  const ready = info.ready !== undefined ? !!info.ready : s.ngrokReady !== false;
+  pre.hidden = ready;
+  if (ready) return;
+  const binOk = !!info.binaryReady;
+  const credOk = !!info.credentialReady;
+  $('downloadNgrok').hidden = binOk;
+  $('downloadNgrok').disabled = !!task.running || busy;
+  $('ngrokBinaryStatus').textContent = binOk
+    ? '✓ 官方 ngrok 已下载并通过校验'
+    : task.running
+      ? (task.phase === 'verify' ? '正在校验官方数字签名与 SHA-256…' : task.phase === 'extract' ? '正在解压安装…' : '正在下载官方 ngrok…')
+      : '尚未安装或校验官方 ngrok';
+  $('ngrokProgressBox').hidden = !task.running;
+  if (task.running) {
+    const percent = Number.isFinite(task.percent) ? task.percent : null;
+    $('ngrokProgressBar').style.width = percent !== null ? Math.min(100, percent) + '%' : '35%';
+    $('ngrokProgressText').textContent = percent !== null
+      ? `已下载 ${percent}%` + (task.total ? `（${formatSize(task.received)} / ${formatSize(task.total)}）` : '')
+      : '正在下载…';
+  }
+  $('ngrokTokenRow').hidden = !binOk;
+  $('ngrokTokenStatus').textContent = credOk
+    ? '✓ Authtoken 已加密保存到当前用户的系统安全存储'
+    : '请由用户接管并在本机安全输入框中保存 ngrok Authtoken';
+  $('configureNgrokToken').disabled = !!task.running || busy;
+  $('forgetNgrokToken').hidden = !credOk;
+  $('forgetNgrokToken').disabled = !!task.running || busy;
+  $('ngrokTaskError').hidden = !task.error;
+  $('ngrokTaskError').textContent = task.error || '';
+}
+function renderPreviewSheet(s) {
+  const box = $('previewSheetBox');
+  if (!box) return;
+  const p = s.preview || {};
+  const running = !!p.running;
+  const hasOutput = !running && !!p.outDir && !!p.file;
+  $('exportPreviewSheet').disabled = running || busy;
+  $('exportPreviewSheet').textContent = running
+    ? '正在合成并抽取成片画面…'
+    : hasOutput ? '重新导出当前成片画面拼图' : '导出当前成片画面拼图';
+  const resBox = $('previewSheetResult');
+  const statusEl = $('previewSheetStatus');
+  if (running) {
+    resBox.hidden = false;
+    statusEl.className = 'kf-status';
+    statusEl.textContent = '正在用 OpenFilm 渲染当前时间线的成片画面（含标题、转场、动效与混音波形），完成后自动打开文件夹…';
+    $('openPreviewDir').hidden = $('copyPreviewNote').hidden = true;
+  } else if (p.error) {
+    resBox.hidden = false;
+    statusEl.className = 'kf-status warn';
+    statusEl.textContent = p.error;
+    $('openPreviewDir').hidden = $('copyPreviewNote').hidden = true;
+  } else if (hasOutput) {
+    resBox.hidden = false;
+    statusEl.className = 'kf-status good';
+    statusEl.textContent = `已导出当前成片画面拼图（${p.frameCount} 帧，含时间轴秒数与混音波形） · 拖入 Gemini 对话即可让 AI 对照成片审片自检`;
+    $('previewNoteValue').value = p.note || '';
+    $('openPreviewDir').hidden = false;
+    $('copyPreviewNote').hidden = !p.note;
+  } else {
+    resBox.hidden = true;
+  }
+}
+function renderSaveProject(s) {
+  const btn = $('saveAsProject');
+  if (!btn) return;
+  const task = s.saveProject || {};
+  btn.disabled = !!task.running || busy;
+  btn.textContent = task.running ? '正在另存为正式工程…' : '另存为正式工程（不覆盖原工程）';
+  const el = $('saveProjectState');
+  if (task.running) {
+    el.className = '';
+    el.textContent = '正在把当前副本另存到 OpenFilm 日常工程库（不覆盖原工程）…';
+  } else if (task.error) {
+    el.className = 'warn';
+    el.textContent = task.error;
+  } else if (task.done && task.result) {
+    el.className = 'good';
+    el.textContent = `已另存为正式工程「${task.result.name}」` +
+      (task.result.renamed ? '（同名已自动改名，未覆盖原工程）' : '') + ` · ${task.result.folder}`;
+  } else {
+    el.className = '';
+    el.textContent = '剪满意后可将当前独立副本另存到 OpenFilm 日常工程库；同名时自动追加「剪辑版」，绝不覆盖原工程。';
   }
 }
 function connectionDetail(s) {
@@ -321,15 +435,19 @@ function render(s) {
       : autoApply
         ? '方案通过预检后将自动应用到副本并推送至 OpenFilm 桌面版。本次连接最长 2 小时，支持连续修改。请使用工程连接器 OpenFilmCut。'
         : '收到有效方案就会断开。本次连接最长 2 小时。请使用工程连接器 OpenFilmCut。');
-  $('confirm').hidden=!(ready&&s.pending>Date.now());
+  const pendingNow = ready && s.pending && s.pending > Date.now();
+  $('confirm').hidden = !pendingNow;
+  $('approvePending').hidden = !pendingNow;
+  $('approvePending').disabled = busy || s.approval === 'checking';
+  $('approvePending').textContent = s.approval === 'checking' ? '正在批准…' : '核对一致，一键批准';
   $('auth').textContent=needsSync?'授权已通过，等待工具列表同步。请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema，确认右侧「工具同步」变为「已同步」。':s.token?'授权成功。首次添加请保存连接器，已有 OpenFilmCut 可直接回到原对话。':s.pending&&s.pending<=Date.now()?'编号已过期，回 Gemini 重新连接。':
-    ({approved:'已批准。回原授权页点「检查确认结果」。',duplicate:'已批准，请回原页检查。',unknown:'编号不匹配，请重试。',expired:'编号过期，请重新连接。'})[s.approval]||'确认域名后，将等待页的 16 位编号粘贴到这里。';
+    ({checking:'正在批准，等待授权页自动回跳…',approved:'已批准。等待页会自动回跳；若未自动跳转，请回原授权页点「检查确认结果」。',duplicate:'已批准，等待页会自动回跳；也可回原页检查。',unknown:'编号不匹配，请重试。',expired:'编号过期，请重新连接。'})[s.approval]||'确认域名后，请直接点下方「核对一致，一键批准」；也可将等待页的 16 位编号粘贴到这里。';
   if(s.reused){
     $('setup').hidden=true;
     if(s.token) $('auth').textContent=needsSync
       ? '授权已通过，等待工具列表同步。请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema，确认右侧「工具同步」变为「已同步」。'
       : continuous?'已授权。提交后可继续剪辑。':autoApply?'本次授权成功。方案通过预检后将自动应用并推送至桌面版。':'本次授权成功。项目提交后自动断开。';
-    if(!s.token&&!s.pending&&!s.approval&&!closed) $('auth').textContent='若出现授权核对编号，请粘贴到这里。';
+    if(!s.token&&!s.pending&&!s.approval&&!closed) $('auth').textContent='若出现授权核对页，直接点下方「核对一致，一键批准」。';
   }
   if (waiting) $('auth').textContent='在 Gemini 粘贴地址点「下一个」后将自动弹出 16 位核对码（若已打开旧授权页，请保留该页并在第一步提交回调）。';
   if (closed || local) $('auth').textContent='连接已断开。';
@@ -382,21 +500,37 @@ function render(s) {
     $('reviewState').textContent=({pending:closed?'待审已结束。':canReview?'方案已收到，请打开副本确认。':'方案已收到，正在断开公网。',confirmed:'等待应用结果。',applied:'已应用到副本，请播放核对。',failed:'应用失败，请核对副本。',stale:'方案已失效。',discarded:'方案已丢弃。'})[s.reviewStage]||'提交后请在这里打开副本查看。';
   }
   renderKeyframes(s);
+  renderPreviewSheet(s);
+  renderNgrok(s);
+  renderSaveProject(s);
   renderFirstBindGuide(s);
   renderFlowchart(s);
+  $('quitWorkbench').disabled = false;
 }
 async function sync(action,value) {
   if (busy) return;
   const request=++seq;
-  if(action){busy=true;showError();}
+  if(action){
+    busy=true;showError();
+    if (action === 'exportKeyframes' || action === 'openKeyframesDir') keyframeUiError = '';
+  }
   try {
     const r=await fetch(action?'/control':'/status',{method:action?'POST':'GET',headers:{'x-local-key':key,'content-type':'application/json'},
-      body:action?JSON.stringify({action,run:state?.run,value}):undefined,signal:AbortSignal.timeout(action==='pastePlan'?30000:6500)});
+      body:action?JSON.stringify({action,run:state?.run,value}):undefined,signal:AbortSignal.timeout(action==='pastePlan'?30000:action==='configureNgrokToken'?120000:6500)});
     const s=await r.json();
     if (request!==seq) return;
-    if(!r.ok) return showError(s.error||'请刷新页面。');
+    if(!r.ok) {
+      const message = s.error || '请刷新页面。';
+      if (action === 'exportKeyframes' || action === 'openKeyframesDir') return showKeyframeError(message) || showError(message);
+      return showError(message);
+    }
     busy=false; render(s);
-  } catch { if(request===seq) showError('本机助手未响应（请确认启动工作台的黑色命令行窗口未关闭；若已关闭请重新双击「用 Gemini 剪辑工程.cmd」）。'); }
+  } catch {
+    if(request!==seq) return;
+    const message = '本机助手未响应（请确认启动工作台的黑色命令行窗口未关闭；若已关闭请重新双击「用 Gemini 剪辑工程.cmd」）。';
+    if (action === 'exportKeyframes' || action === 'openKeyframesDir') showKeyframeError(message);
+    else showError(message);
+  }
   finally { if(action) busy=false; }
 }
 $('toggle').onclick = () => {
@@ -419,6 +553,28 @@ $('desktop').onclick=()=>sync('openDesktop');
 $('undoAuto').onclick=()=>{if(confirm('撤销最近一次 AI 修改，恢复到上一版本？'))sync('undoLast');};
 $('editor').onclick=()=>sync('openEditor');
 $('forget').onclick=()=>{if(confirm('清除此工程的本机授权？下次需要重新授权。'))sync('forget');};
+if ($('approvePending')) $('approvePending').onclick=()=>sync('approvePending');
+if ($('quitWorkbench')) $('quitWorkbench').onclick=async()=>{
+  if(!confirm('关闭隧道并退出本机工作台？当前副本工作台也会停止。')) return;
+  for(const button of document.querySelectorAll('button')) button.disabled=true;
+  $('status').textContent='正在关闭隧道并退出工作台…';
+  try {
+    await fetch('/control',{
+      method:'POST',
+      headers:{'x-local-key':key,'content-type':'application/json'},
+      body:JSON.stringify({action:'quitWorkbench',run:state?.run}),
+    });
+  } catch {}
+  $('status').textContent='工作台已退出，可以关闭此页面。';
+};
+if ($('downloadNgrok')) $('downloadNgrok').onclick=()=>sync('downloadNgrok');
+if ($('openNgrokDashboard')) $('openNgrokDashboard').onclick=()=>sync('openNgrokDashboard');
+if ($('configureNgrokToken')) $('configureNgrokToken').onclick=()=>sync('configureNgrokToken');
+if ($('forgetNgrokToken')) $('forgetNgrokToken').onclick=()=>{
+  if(confirm('删除本机已保存的 ngrok Authtoken？')) sync('forgetNgrokToken');
+};
+if ($('exportPreviewSheet')) $('exportPreviewSheet').onclick=()=>sync('exportPreviewSheet',{count:12});
+if ($('openPreviewDir')) $('openPreviewDir').onclick=()=>sync('openPreviewDir');
 if ($('toggleTutorial')) {
   const applyTutorialOpen = (open) => {
     $('tutorialPanel').hidden = !open;

@@ -186,20 +186,40 @@ for (const [id,button,action] of [['redirect','submit','redirect'],['code','appr
   };
   $(id).onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) $(button).click(); };
 }
+async function copyText(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* Edge may deny clipboard permission; fall through. */ }
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    return ok;
+  } catch { return false; }
+}
 for (const button of document.querySelectorAll('[data-copy]')) {
   const original = button.textContent;
   button.onclick = async () => {
     const source = $(button.dataset.copy);
-    try {
-      await navigator.clipboard.writeText(source.value || source.textContent);
+    const ok = await copyText(source.value || source.textContent);
+    if (ok) {
       button.textContent = '已复制';
       setTimeout(() => { button.textContent = original; },1400);
-    } catch {
+    } else {
       if (source.select) source.select();
       else { source.closest('details').open = true; window.getSelection().selectAllChildren(source); }
       error('已选中内容，按 Ctrl+C 手动复制。');
     }
   };
 }
+for (const el of document.querySelectorAll('input[readonly], code')) el.setAttribute('translate', 'no');
 async function poll() { await sync(); setTimeout(poll, state.active ? 850 : 2200); }
 poll();

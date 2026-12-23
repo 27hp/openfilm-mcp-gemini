@@ -6,24 +6,33 @@ import { promisify } from 'node:util';
 import { WORKBENCH_ROOT, assertInsideWorkbench, runtimes } from './config.mjs';
 import { controller, serve } from './gemini-assistant.mjs';
 import { bindProjectSession } from './project-copy.mjs';
-import { openCopyInDesktop } from './auto-apply.mjs';
+import { bindDesktopProject, openCopyInDesktop } from './auto-apply.mjs';
 import { bindProject, callProjectTool } from './mcp-project.mjs';
 import { openBrowser } from './browser.mjs';
-import { checkAgent } from './ngrok.mjs';
+import {
+  checkAgent,
+  downloadNgrok,
+  forgetNgrokAuthtoken,
+  ngrokSetupStatus,
+  openNgrokCredentialDialog,
+} from './ngrok.mjs';
 import { startEditorReview } from './editor-review.mjs';
 import { forgetProject, projectGrantDir } from './project-grant.mjs';
 import { hasGrants } from './remember-grant.mjs';
 import { inspectStudio } from './studio.mjs';
+import { saveCopyAsProject } from './desktop-copy.mjs';
+import { generatePreviewSheet } from './preview-sheet.mjs';
 import {
   DEFAULT_KEYFRAME_OPTIONS,
   generateProjectKeyframes,
+  isBuiltinShortAudio,
   normalizeKeyframeOptions,
   openFolderInExplorer,
 } from './keyframes.mjs';
 
 const runFile = promisify(execFile);
 
-export async function projectController(id, worker, existing=false, {pickerUrl, previews=false, autoApply, onOwnerChange, openFolder=openFolderInExplorer} = {}) {
+export async function projectController(id, worker, existing=false, {pickerUrl, previews=false, autoApply, onOwnerChange, openFolder=openFolderInExplorer, onQuit} = {}) {
   // Project sessions are intended to apply validated plans locally. Keep the
   // manual inbox available for offline and explicit fallback sessions, while
   // making a connected project default to the direct Desktop path.
@@ -35,7 +44,10 @@ export async function projectController(id, worker, existing=false, {pickerUrl, 
   const info = {name,stage,duration,trackCount,clipCount,existing,pickerUrl,previews,autoApply:Boolean(autoApply),
     videoCount:assets.filter(asset => asset.kind === 'video').length,
     audioCount:assets.filter(asset => asset.kind === 'audio').length};
-  let importing=false, inbox, local, expiry, kfAbort=null;
+  let importing=false, inbox, local, expiry, kfAbort=null, previewAbort=null;
+  let preview = { running:false, outDir:'', file:'', name:'', frameCount:0, note:'', error:'' };
+  let ngrokTask = { running:false, phase:'', received:0, total:null, percent:null, error:'', ok:false };
+  let saveTask = { running:false, done:false, error:'', result:null };
   let keyframes = {
     running: false,
     done: 0,
@@ -47,6 +59,10 @@ export async function projectController(id, worker, existing=false, {pickerUrl, 
     audioCount: 0,
     totalFrames: 0,
     skippedCount: 0,
+    maxAttachments: DEFAULT_KEYFRAME_OPTIONS.maxAttachments,
+    packed: false,
+    packedCount: 0,
+    droppedCount: 0,
     note: '',
     error: '',
   };
@@ -113,7 +129,11 @@ export async function projectController(id, worker, existing=false, {pickerUrl, 
     });
   },()=>{},{hasGrants:()=>!!pickerUrl && hasGrants(projectGrantDir(id)), forgetGrants:()=>forgetProject(id)});
   function snapshot() {
-    const state = {...inner.snapshot(),...local,info,keyframes:{...keyframes,options:{...keyframes.options},files:[...keyframes.files]}};
+    const state = {...inner.snapshot(),...local,info,
+      keyframes:{...keyframes,options:{...keyframes.options},files:[...keyframes.files]},
+      preview:{...preview},
+      ngrok:{...ngrokSetupStatus(),task:{...ngrokTask}},
+      saveProject:{...saveTask,result:saveTask.result?{...saveTask.result}:null}};
     state.canReconnect = !!pickerUrl && !state.active && state.phase === 'closed' &&
       (!state.reviewStage || ['discarded','pending'].includes(state.reviewStage) || (info.continuous && state.reviewStage==='applied') || info.autoApply);
     return state;
@@ -126,13 +146,27 @@ export async function projectController(id, worker, existing=false, {pickerUrl, 
         if (keyframes.running) throw Error('正在生成关键帧与音频，请稍候。');
         const opts = normalizeKeyframeOptions(value);
         const shouldOpen = value?.openFolder !== false;
-        if (info.autoApply) copy.acceptDesktopChanges();
-        else copy.verifyInputs();
-        const latest = await read();
+        // In Desktop-exclusive mode the child MCP process stops the isolated
+        // Studio and may import library audio after this controller started.
+        // Reload the manifest from disk and rebind directly to the live Desktop
+        // project so keyframes always see the current on-disk asset list.
+        copy.reloadInputs();
+        let latest;
+        if (info.autoApply) {
+          const readDesktop = await bindDesktopProject(copy.folder, {
+            paths: copy.paths,
+            projectId: copy.projectId,
+          });
+          latest = await readDesktop();
+        } else {
+          copy.verifyInputs();
+          latest = await read();
+        }
         const sum = await callProjectTool(async () => latest, 'get_project_summary');
+        const candidates = sum.assets.filter((a) => !isBuiltinShortAudio(a));
         const hasTarget = opts.audioMode === 'audio_only'
-          ? sum.assets.some((a) => a.kind === 'video' || a.kind === 'audio')
-          : sum.assets.some((a) => a.kind === 'video') || (['waveform', 'waveform_bgm', 'waveform_all'].includes(opts.audioMode) && sum.assets.some((a) => a.kind === 'audio'));
+          ? candidates.some((a) => a.kind === 'video' || a.kind === 'audio')
+          : candidates.some((a) => a.kind === 'video') || (['waveform', 'waveform_bgm', 'waveform_all'].includes(opts.audioMode) && candidates.some((a) => a.kind === 'audio'));
         if (!hasTarget) {
           throw Error(opts.audioMode === 'audio_only' ? '当前工程中没有可提取的音视频素材。' : '当前工程中没有可抽帧的视频素材。');
         }
@@ -149,6 +183,10 @@ export async function projectController(id, worker, existing=false, {pickerUrl, 
           audioCount: 0,
           totalFrames: 0,
           skippedCount: 0,
+          maxAttachments: opts.maxAttachments,
+          packed: false,
+          packedCount: 0,
+          droppedCount: 0,
           note: '',
           error: '',
         };
@@ -173,6 +211,10 @@ export async function projectController(id, worker, existing=false, {pickerUrl, 
               audioCount: res.audioCount,
               totalFrames: res.totalFrames,
               skippedCount: res.skippedCount,
+              maxAttachments: res.maxAttachments,
+              packed: res.packed,
+              packedCount: res.packedCount,
+              droppedCount: res.droppedCount,
               note: res.note,
               error: '',
             };
@@ -195,6 +237,124 @@ export async function projectController(id, worker, existing=false, {pickerUrl, 
         const dir = assertInsideWorkbench({ data: copy.folder }, keyframes.outDir);
         const res = openFolder(dir);
         if (!res?.ok) throw Error('未能打开导出文件夹，请复制路径手动打开。');
+        return;
+      }
+      if (action === 'exportPreviewSheet') {
+        if (preview.running) throw Error('正在导出当前成片画面拼图，请稍候。');
+        const count = Math.min(24, Math.max(1, Math.round(Number(value?.count) || 12)));
+        const shouldOpen = value?.openFolder !== false;
+        const ctrl = new AbortController();
+        previewAbort = ctrl;
+        preview = { running: true, outDir: '', file: '', name: '', frameCount: 0, note: '', error: '' };
+        void (async () => {
+          try {
+            const res = await generatePreviewSheet(copy.folder, { data: copy.paths.data, count, signal: ctrl.signal });
+            if (ctrl.signal.aborted) return;
+            preview = {
+              running: false,
+              outDir: res.outDir,
+              file: res.file,
+              name: res.name,
+              frameCount: res.frameCount,
+              note: res.note,
+              error: '',
+            };
+            if (shouldOpen) openFolder(res.outDir);
+          } catch (err) {
+            if (ctrl.signal.aborted) {
+              preview.running = false;
+              return;
+            }
+            preview.running = false;
+            preview.error = /^[\u4e00-\u9fff]/.test(err?.message ?? '')
+              ? err.message
+              : '导出当前成片画面拼图失败，请检查时间线和素材。';
+          }
+        })();
+        return;
+      }
+      if (action === 'openPreviewDir') {
+        if (!preview.outDir) throw Error('请先导出当前成片画面拼图。');
+        const dir = assertInsideWorkbench({ data: copy.folder }, preview.outDir);
+        const res = openFolder(dir);
+        if (!res?.ok) throw Error('未能打开导出文件夹，请复制路径手动打开。');
+        return;
+      }
+      if (action === 'saveAsProject') {
+        if (saveTask.running) throw Error('正在另存为正式工程，请稍候。');
+        const name = typeof value === 'string' ? value : value?.name;
+        saveTask = { running: true, done: false, error: '', result: null };
+        void (async () => {
+          try {
+            const res = await saveCopyAsProject({ copyId: id, ...(name ? { name } : {}) });
+            saveTask = { running: false, done: true, error: '', result: res };
+          } catch (err) {
+            saveTask = {
+              running: false,
+              done: false,
+              error: /^[\u4e00-\u9fff]/.test(err?.message ?? '')
+                ? err.message
+                : '另存为正式工程失败，请检查工程库与磁盘空间。',
+              result: null,
+            };
+          }
+        })();
+        return;
+      }
+      if (action === 'downloadNgrok') {
+        if (ngrokTask.running) throw Error('正在下载并校验 ngrok，请稍候。');
+        ngrokTask = { running: true, phase: 'download', received: 0, total: null, percent: null, error: '', ok: false };
+        void (async () => {
+          try {
+            const res = await downloadNgrok({
+              onProgress: (event) => {
+                if (!ngrokTask.running) return;
+                if (event.phase) ngrokTask.phase = event.phase;
+                if (Number.isFinite(event.received)) ngrokTask.received = event.received;
+                if (event.total !== undefined) ngrokTask.total = event.total;
+                if (event.percent !== undefined) ngrokTask.percent = event.percent;
+              },
+            });
+            ngrokTask = res.ok
+              ? { running: false, phase: 'done', received: 0, total: null, percent: 100, error: '', ok: true }
+              : { running: false, phase: 'error', received: 0, total: null, percent: null, error: res.error || '下载或校验 ngrok 失败。', ok: false };
+          } catch (err) {
+            ngrokTask = {
+              running: false,
+              phase: 'error',
+              received: 0,
+              total: null,
+              percent: null,
+              error: /^[\u4e00-\u9fff]/.test(err?.message ?? '')
+                ? err.message
+                : '下载或校验 ngrok 失败，请检查网络后重试。',
+              ok: false,
+            };
+          }
+        })();
+        return;
+      }
+      if (action === 'configureNgrokToken') {
+        const res = await openNgrokCredentialDialog();
+        if (!res.ok) throw Error(res.error || '未完成 ngrok Authtoken 配置。');
+        ngrokTask = { ...ngrokTask, error: '', ok: false };
+        return;
+      }
+      if (action === 'openNgrokDashboard') {
+        // The Agent may open the official page, but never signs in or reads
+        // the user's password or Authtoken.
+        const opened = await openBrowser('https://dashboard.ngrok.com/get-started/your-authtoken');
+        if (!opened?.ok) throw Error('无法打开 ngrok 官方控制台，请手动打开 https://dashboard.ngrok.com/get-started/your-authtoken。');
+        return;
+      }
+      if (action === 'forgetNgrokToken') {
+        const res = forgetNgrokAuthtoken();
+        if (!res.ok) throw Error(res.error || '删除 ngrok Authtoken 失败。');
+        return;
+      }
+      if (action === 'quitWorkbench') {
+        if (!onQuit) throw Error('当前页面不支持退出工作台。');
+        onQuit();
         return;
       }
       if(local) {
@@ -237,15 +397,15 @@ export async function projectController(id, worker, existing=false, {pickerUrl, 
         await openCopyInDesktop(copy);
         return;
       }
-      if (!['stop','openEditor','openDesktop','undoLast','redirect','approve'].includes(action)) throw Error('本页仅用于已选副本。');
+      if (!['stop','openEditor','openDesktop','undoLast','redirect','approve','approvePending'].includes(action)) throw Error('本页仅用于已选副本。');
       return inner.command({action,value,run});
     },
-    async close(){ kfAbort?.abort(); await finishLocal(); await inner.close(); },
+    async close(){ kfAbort?.abort(); previewAbort?.abort(); await finishLocal(); await inner.close(); },
   };
 }
 
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
-  const control=await projectController(process.argv[2],undefined,!process.argv.includes('--fresh'));
+  const control=await projectController(process.argv[2],undefined,!process.argv.includes('--fresh'),{onQuit:()=>process.exit(0)});
   const app=await serve(control,0,true);
   console.log('单次工程助手 '+app.url);
   for (const signal of ['SIGTERM','SIGINT']) process.once(signal,()=>void app.close());

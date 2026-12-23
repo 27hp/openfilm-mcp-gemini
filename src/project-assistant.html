@@ -3,7 +3,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="local-key" content="__KEY__"><title>OpenFilm · 工程剪辑</title>
 <link rel="stylesheet" href="/app.css"><script defer src="/app.js"></script></head>
-<body><header><div class="wrap nav"><div class="brand"><span class="logo">▶</span>OpenFilm <span class="slash">/</span> Gemini 剪辑</div><div class="run"><button type="button" class="flow-toggle" id="navTutorialBtn">教程与流程图</button><span class="pill" id="status">本机就绪</span></div></div></header>
+<body><header><div class="wrap nav"><div class="brand"><span class="logo">▶</span>OpenFilm <span class="slash">/</span> Gemini 剪辑</div><div class="run"><button type="button" class="flow-toggle" id="navTutorialBtn">教程与流程图</button><span class="pill" id="status">本机就绪</span><button type="button" id="quitWorkbench" class="quit-btn">关闭隧道并退出工作台</button></div></div></header>
 <main class="wrap"><div class="actions" id="picker" hidden><a id="back">← 工程选择与副本位置</a></div><div class="intro"><div><h1 id="title">独立工程副本</h1><p id="meta"></p></div>
 <div class="run"><span id="window">单次连接 · 最长 2 小时</span><span id="time"></span><button id="toggle" disabled>开启本次连接</button></div></div>
 <div class="modes" id="continuousOption"><label><input type="checkbox" id="continuous"> 记住本工程授权，之后打开此副本自动连接（持续连接，授权最长 30 天，可随时忘记）</label><button id="forget" hidden>忘记此工程授权</button></div>
@@ -75,7 +75,7 @@
 <h3><span class="tut-tag">教程 1</span> 首次连接与 30 天免绑复连（已支持自动注册）</h3>
 <ul class="tut-list">
 <li><b>首次绑定只需 2 步</b>：先勾选上方「记住本工程授权」，点 <b>开启本次连接</b> → 点「打开 Gemini 连接器」→ 选 <code>+ Custom</code>，粘贴本页的 <b>MCP Server URL</b> 直接点 <b>「下一个 / Next」</b>（已内置 Google 回调白名单自动注册，无需填客户端 ID 或手动复制回调）。</li>
-<li><b>核对编号保存</b>：在弹出的核对页复制 <b>16 位核对编号</b> 粘回本页第 2 步点「核对并批准」，回授权页确认并保存名称为 <b>OpenFilmCut</b> 即可。</li>
+<li><b>核对编号保存</b>：等待页出现后回到本页第 2 步，直接点 <b>「核对一致，一键批准」</b>，等待页会自动回跳完成授权；最后把连接器保存为 <b>OpenFilmCut</b> 即可。</li>
 <li><b>日常秒连</b>：同一工程下次直接从选择页点 <b>「继续上次剪辑」</b> 自动复连；若右侧「工具同步」显示“待同步”，去 <code>gemini.google.com/devmode</code> → Tool schemas 点一次 <b>Sync schema</b>。</li>
 </ul>
 </div>
@@ -119,8 +119,22 @@
 <p id="guide">连接后在 Gemini 对话中直接描述想要的剪辑效果。</p>
 <div class="step1-start" id="step1StartBar" hidden>
 <div class="ngrok-precheck" id="ngrokPrecheck" hidden>
-<b>首次使用提醒：本机尚未检测到已就绪的 ngrok 隧道或 Authtoken</b>
-<span>请先双击工作台根目录的 <code>首次配置运行环境.cmd</code>（Mac 双击 <code>首次配置运行环境.command</code>），自动下载校验官方 <code>ngrok</code>，并弹窗加密保存你在 <a href="https://dashboard.ngrok.com/get-started/your-authtoken" target="_blank" rel="noreferrer">ngrok 控制台 ↗</a> 免费复制的 Authtoken。配置完成后无需刷新本页，页面会自动检测就绪。</span>
+<b>首次使用提醒：本机尚未就绪 ngrok 隧道环境</b>
+<div class="ngrok-step">
+<span id="ngrokBinaryStatus">正在检测官方 ngrok…</span>
+<button type="button" id="downloadNgrok">一键下载并校验官方 ngrok</button>
+</div>
+<div class="progress-box" id="ngrokProgressBox" hidden>
+<div class="progress-track"><i id="ngrokProgressBar"></i></div>
+<span id="ngrokProgressText"></span>
+</div>
+<div class="ngrok-step" id="ngrokTokenRow" hidden>
+<span id="ngrokTokenStatus">请由用户接管并在本机安全输入框中保存 ngrok Authtoken</span>
+<div class="line"><button type="button" id="openNgrokDashboard">打开 ngrok 官方控制台</button><button type="button" id="configureNgrokToken">打开本机安全输入框</button></div>
+<small>Agent 只负责打开官方控制台和本机输入框，不会登录、读取密码或接触 Token。请你接管浏览器登录并复制 Token，再粘贴到本机安全输入框。页面和 Agent 只收到“已保存”或“未完成”。无需安装 Node.js / npm，也无需先运行环境脚本。</small>
+<button type="button" id="forgetNgrokToken" hidden>忘记已保存的 Authtoken</button>
+</div>
+<p role="alert" id="ngrokTaskError" class="wb-alert" hidden></p>
 </div>
 <div class="step1-actions">
 <button type="button" class="primary-btn" id="step1ConnectBtn" disabled>立即开启本次连接</button>
@@ -137,7 +151,7 @@
 <div class="bind-steps">
 <div class="bind-sub" id="bindSub1"><span class="bind-num">1</span><div><b>开启本机连接</b><span>勾选「记住本工程授权」，点击上方 <b>「立即开启本次连接」</b>，下方自动生成你的专属 <code>MCP Server URL</code>。</span></div></div>
 <div class="bind-sub" id="bindSub2"><span class="bind-num">2</span><div><b>在 Gemini 粘贴网址直接点「下一个」</b><span>点击 <a href="https://gemini.google.com/customize/connectors" target="_blank" rel="noreferrer">打开 Gemini 连接器 ↗</a> → 点 <code>+ Custom</code> → 将下方 <code>MCP Server URL</code> 粘贴进「MCP 服务器网址」框，<b>无需展开其他设置，直接点右下角「下一个 / Next」</b>（本机自动完成 Google 官方回调白名单注册）。</span></div></div>
-<div class="bind-sub" id="bindSub3"><span class="bind-num">3</span><div><b>粘贴 16 位核对码并保存为 OpenFilmCut</b><span>在弹出的等待页复制 <b>16 位核对编号</b> → 粘到下方 <b>第 2 栏（核对授权）</b> 点 <b>「核对并批准」</b> → 回等待页点「检查确认结果」，将连接器名称保存为 <b>OpenFilmCut</b>。右侧回执 <b>授权 = 已通过</b>、<b>工具同步 = 已同步</b> 即完成！</span></div></div>
+<div class="bind-sub" id="bindSub3"><span class="bind-num">3</span><div><b>本机一键批准并保存为 OpenFilmCut</b><span>等待页出现后回到本页第 2 步，直接点 <b>「核对一致，一键批准」</b>（无需复制粘贴 16 位编号），等待页会自动回跳完成授权；也可在下方手动粘贴编号作为备用。最后将连接器名称保存为 <b>OpenFilmCut</b>。右侧回执 <b>授权 = 已通过</b>、<b>工具同步 = 已同步</b> 即完成！</span></div></div>
 </div>
 <div class="bind-relink"><b>已有 OpenFilmCut 换新工程？</b> 在连接器页对已有 <code>OpenFilmCut</code> 先点 <code>Disconnect</code> 再点 <code>Connect</code>，按提示粘回 16 位核对码即可（旧版手动连接器如需手动交回调，可展开下方兼容选项）。</div>
 </div>
@@ -156,7 +170,8 @@
 </div></div>
 <div class="step" id="two"><div class="number">2</div><div><h2>核对授权</h2><p id="auth">确认域名后，将等待页的 16 位编号粘贴到这里。</p>
 <div class="sync-action" id="devmodeSyncBox" hidden><a href="https://gemini.google.com/devmode" target="_blank" rel="noreferrer">打开 Gemini Developer Mode → Tool schemas 点 Sync schema ↗</a></div>
-<div class="line" id="confirm" hidden><input id="code" placeholder="粘贴核对编号" autocomplete="off"><button id="approve">核对并批准</button></div></div></div>
+<div class="line" id="confirm" hidden><input id="code" placeholder="备用：粘贴核对编号" autocomplete="off" autocapitalize="off" spellcheck="false" translate="no"><button id="approve">核对并批准</button></div>
+<button type="button" id="approvePending" class="primary-btn" hidden>核对一致，一键批准</button></div></div>
 <div class="step" id="three"><div class="number">3</div><div><h2>让 Gemini 大胆重剪</h2>
 <p>保存为 <b>OpenFilmCut</b>。在新对话输入 @ 并选中它。可手动附上原片预览，再粘贴剪辑指令。遇到 submit_plan 提示，选「允许一次」。</p>
 <div class="kf-box" id="keyframeBox">
@@ -192,6 +207,20 @@
 <textarea id="kfNoteValue" readonly hidden></textarea>
 </div>
 </div>
+<div class="kf-box preview-box" id="previewSheetBox">
+<div class="kf-bar">
+<button type="button" id="exportPreviewSheet">导出当前成片画面拼图</button>
+<span class="kf-summary">把当前时间线合成后的成片画面（含标题、转场、动效与混音波形）抽成带时间轴秒数的总览图，拖回 Gemini 让 AI 对照成片审片自检</span>
+</div>
+<div class="kf-result" id="previewSheetResult" hidden>
+<div class="kf-status" id="previewSheetStatus"></div>
+<div class="kf-actions">
+<button type="button" id="openPreviewDir" hidden>打开文件夹 ↗</button>
+<button type="button" data-copy="previewNoteValue" id="copyPreviewNote" hidden>复制附图说明（发给 Gemini）</button>
+</div>
+<textarea id="previewNoteValue" readonly hidden></textarea>
+</div>
+</div>
 <div class="submit-guide" id="submitGuide">
 <div class="sg-title">当 Gemini 弹出「要允许 Gemini 使用 “submit plan” 吗？」时怎么选？</div>
 <div class="sg-item"><span class="sg-badge rec">始终允许（推荐）</span><span>本轮及后续多轮连续修改预检通过后直接写入本机独立副本并同步到 OpenFilm 桌面版，无需每轮重点（原工程不受影响；随时可在提示卡「查看权限」或 Gemini 连接器设置中更改）。</span></div>
@@ -205,6 +234,7 @@
 <p id="connectionDetail" hidden></p>
 <div class="tools"><div>工程摘要<span id="get_project_summary"></span></div><div>时间线<span id="get_timeline"></span></div>
 <div>方案预检<span id="validate_plan"></span></div><div>提交待审<span id="submit_plan"></span></div></div>
-<div id="editorBox"><div class="submit-alert" id="submitApprovalAlert" hidden><b>预检已通过，等待你在 Gemini 授权写入</b><span>请切回 Gemini 对话页，在「要允许 Gemini 使用 “submit plan” 吗？」卡片点击 <b>始终允许</b>（推荐）或 <b>允许一次</b>。</span></div><button id="desktop" hidden style="width:100%;margin-bottom:8px;background:var(--accent);color:white;border:none">在 OpenFilm 桌面版查看 ↗</button><button id="undoAuto" hidden style="width:100%;margin-bottom:8px">撤销上次 AI 修改</button><button id="editor" disabled>打开副本看方案 ↗</button><p id="reviewState"></p></div></div>
+<div id="editorBox"><div class="submit-alert" id="submitApprovalAlert" hidden><b>预检已通过，等待你在 Gemini 授权写入</b><span>请切回 Gemini 对话页，在「要允许 Gemini 使用 “submit plan” 吗？」卡片点击 <b>始终允许</b>（推荐）或 <b>允许一次</b>。</span></div><button id="desktop" hidden style="width:100%;margin-bottom:8px;background:var(--accent);color:white;border:none">在 OpenFilm 桌面版查看 ↗</button><button id="undoAuto" hidden style="width:100%;margin-bottom:8px">撤销上次 AI 修改</button><button id="editor" disabled>打开副本看方案 ↗</button><p id="reviewState"></p>
+<div id="saveProjectBox"><button id="saveAsProject" type="button" style="width:100%;margin-top:8px">另存为正式工程（不覆盖原工程）</button><p id="saveProjectState" role="status"></p></div></div></div>
 <div class="scope"><b id="scopeTitle">单个独立副本 · 权限隔离</b><p>Gemini 可读取工程名、素材相对路径、时长和时间线。原视频和音频文件留在本机。</p><p id="previewNotice"></p><p id="scopeNotice">本次连接收到方案后自动关闭公网入口，仍可在本机确认或丢弃。关标签页不会结束本次连接。修改只保存在副本中。</p></div>
 </aside></div></main></body></html>
