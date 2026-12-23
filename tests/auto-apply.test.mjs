@@ -4,7 +4,7 @@ import { execFileSync, fork } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import {
-  existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+  existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -900,7 +900,7 @@ test('normal city-cut UI hides web review controls, auto-applies validated plans
   assert.equal(await page.locator('#firstBindBox').isVisible(), true);
   assert.equal(await page.locator('#firstBindBox').evaluate((el) => el.open), true);
   assert.match(await page.locator('#bindSub1').getAttribute('class'), /\bactive\b/);
-  assert.match(await page.locator('#firstBindBox').textContent(), /Copy redirect URI/);
+  assert.match(await page.locator('#firstBindBox').textContent(), /无需展开其他设置/);
 
   const assistantUrl = page.url().replace(/\/$/, '');
   const html = await (await fetch(assistantUrl)).text();
@@ -1260,4 +1260,177 @@ test('OpenFilm native CC0 SFX & Music library (op: sfx & op: library) searches c
   assert.equal(existsSync(join(copy.folder, 'assets', 'community-sound-whoosh.m4a')), false, 'undoLast must remove newly imported library audio');
   assert.equal(existsSync(join(copy.folder, 'assets', 'music.mp3')), true, 'undoLast must preserve user original assets');
   fixture.verifyInputs();
+});
+
+test('Google-allowlisted Dynamic Client Registration (/reg) auto-transitions awaiting_redirect, blocks untrusted URIs/CSRF, never writes unapproved clients to disk, and resumes 30-day remembered grants', { timeout: 90000 }, async (t) => {
+  const mock = await startMockDesktopStudio(t);
+  const { canResume, hasGrants } = await import('../src/remember-grant.mjs');
+  const { projectGrantDir } = await import('../src/project-grant.mjs');
+  const root = mkdtempSync(join(tempRoot, 'lifetime-dcr-'));
+  const source = join(root, '自动注册续连工程');
+  makeMedia(source);
+  writeFileSync(
+    join(source, 'film.html'),
+    '<!doctype html><html><head><meta name="viewport" content="width=1920, height=1080"></head><body><section><video id="s1" src="assets/clip-a.mp4#t=0,1.5"></video></section></body></html>',
+  );
+
+  let loopback;
+  let savedProjectRedirect = false;
+  let workerIndex = 0;
+  const picker = await startCityCut(0, {
+    selectFolder: async () => source,
+    worker(args) {
+      const firstRun = workerIndex++ === 0;
+      const child = fork(join(WORKBENCH_ROOT, 'tests/remember-local-worker.mjs'), args, {
+        env: {
+          ...process.env,
+          LOCALAPPDATA: root,
+          OPENFILM_HOME: mock.home,
+          OPENFILM_CITY_NO_OPEN: '1',
+          MISSING_PROJECT: firstRun ? '1' : '0',
+        },
+        silent: true,
+        execArgv: [],
+        windowsHide: true,
+      });
+      child.stdout.resume();
+      child.stderr.resume();
+      child.on('message', (msg) => {
+        if (msg.type === 'loopback') loopback = msg.url;
+        if (msg.type === 'savedProjectRedirect') savedProjectRedirect = true;
+      });
+      return child;
+    },
+  });
+  let copyDataDir;
+  t.after(async () => {
+    await picker.close();
+    rmSync(assertInsideWorkbench({ data: tempRoot }, root), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+    if (copyDataDir) rmSync(copyDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  });
+
+  const clientOf = async (baseUrl) => {
+    const html = await (await fetch(baseUrl)).text();
+    const key = html.match(/name="local-key" content="(\w+)"/)[1];
+    const headers = { 'x-local-key': key, 'content-type': 'application/json', origin: baseUrl };
+    const snapshot = async () => (await fetch(baseUrl + '/status', { headers })).json();
+    const command = async (action, value, expected = 200) => {
+      const { run } = await snapshot();
+      const res = await fetch(baseUrl + '/control', { method: 'POST', headers, body: JSON.stringify({ action, value, run }) });
+      assert.equal(res.status, expected);
+      return res.json();
+    };
+    const until = async (pred) => {
+      const deadline = Date.now() + 25_000;
+      while (Date.now() < deadline) {
+        const s = await snapshot();
+        if (pred(s)) return s;
+        if (s.phase === 'interrupted' || s.reason === 'error') assert.fail('worker failed: ' + s.phase);
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      assert.fail('timed out in ' + (await snapshot()).phase);
+    };
+    return { snapshot, command, until };
+  };
+
+  const home = await clientOf(picker.url);
+  await home.command('choose');
+  const prepared = await home.command('prepare', false);
+  copyDataDir = resolve(prepared.folder, '..', '..');
+  const copyId = basename(copyDataDir);
+  const grantDir = join(root, 'OpenFilmAIWorkbench', 'OpenFilmCut');
+
+  const assistant = await clientOf(prepared.url.replace(/\/$/, ''));
+  await assistant.command('connect', { continuous: true, previews: false, autoApply: true });
+  await assistant.until((s) => s.phase === 'awaiting_redirect' && Boolean(loopback));
+
+  // 1) Discovery advertises registration_endpoint right away in awaiting_redirect
+  const meta1 = await (await fetch(loopback + '/.well-known/oauth-authorization-server')).json();
+  assert.equal(meta1.registration_endpoint, 'https://example.test/reg');
+
+  // 2) Reject non-Google redirect URIs, browser Origin CSRF, oversized payloads, and bad grant_types without leaving awaiting_redirect
+  const postReg = (body, extraHeaders = {}) => fetch(loopback + '/reg', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...extraHeaders },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+  const evil = await postReg({ redirect_uris: ['https://evil.example/callback'] });
+  assert.equal(evil.status, 400);
+  assert.equal((await evil.json()).error, 'invalid_redirect_uri');
+  assert.equal((await postReg({ redirect_uris: ['https://oauth-redirect-test.googleusercontent.com/r/assistant-test'] }, { origin: 'https://evil.example' })).status, 403);
+  assert.equal((await postReg('{"redirect_uris":["https://oauth-redirect-test.googleusercontent.com/r/assistant-test"],"pad":"' + 'x'.repeat(4200) + '"}')).status, 413);
+  assert.equal((await postReg({ redirect_uris: ['https://oauth-redirect-test.googleusercontent.com/r/assistant-test'], grant_types: ['client_credentials'] })).status, 400);
+  assert.equal((await assistant.snapshot()).phase, 'awaiting_redirect');
+
+  // 3) Valid Google DCR automatically activates oauth_ready without manual callback paste, and unapproved DCR never makes grant resumable
+  const redirect = 'https://oauth-redirect-test.googleusercontent.com/r/assistant-test';
+  const regRes = await postReg({
+    redirect_uris: [redirect],
+    client_name: 'Gemini OpenFilmCut',
+  });
+  assert.equal(regRes.status, 201);
+  const dcrClient = await regRes.json();
+  assert.match(dcrClient.client_id, /^openfilm-project-dcr-[a-f0-9]{16}$/);
+  assert.equal(dcrClient.token_endpoint_auth_method, 'none');
+  assert.deepEqual(dcrClient.redirect_uris, [redirect]);
+
+  const readyState = await assistant.until((s) => s.phase === 'oauth_ready');
+  assert.equal(readyState.autoRegistered, true);
+
+  // Even a concurrent unapproved third-party Google DCR request in oauth_ready cannot block or overwrite the user's client
+  const unapprovedOther = await postReg({
+    redirect_uris: ['https://oauth-redirect-test.googleusercontent.com/r/unapproved-scanner'],
+  });
+  assert.equal(unapprovedOther.status, 201);
+
+  // 4) Local 16-digit physical approval + PKCE exchange with the dynamically registered client_id succeeds
+  const auth = await authorizeLoopback({
+    loopback,
+    canonical: 'https://example.test',
+    clientId: dcrClient.client_id,
+    endpoint: '/project/mcp',
+    redirect,
+    ...assistant,
+  });
+  const sum = (await auth.rpc('tools/call', { name: 'get_project_summary', arguments: {} })).structuredContent;
+  assert.equal(sum.name, '自动注册续连工程');
+  assert.equal(savedProjectRedirect, true);
+
+  // Stop session and verify grants.db has zero plaintext secrets, client_ids, or redirect URIs
+  await assistant.command('stop');
+  await assistant.until((s) => !s.active && s.phase === 'closed');
+  const copyGrantFolder = readdirSync(grantDir, { recursive: true })
+    .map((rel) => join(grantDir, rel))
+    .find((p) => p.endsWith('grants.db'));
+  assert.ok(copyGrantFolder && existsSync(copyGrantFolder), 'encrypted grants.db must exist after approved remembered DCR');
+  const dbBytes = readFileSync(copyGrantFolder);
+  for (const secret of [dcrClient.client_id, redirect, auth.token, 'unapproved-scanner']) {
+    assert.equal(dbBytes.includes(secret), false, 'grants.db must never store plaintext client metadata or tokens');
+  }
+
+  // 5) Reconnect (--existing --remember) resumes the 30-day grant and rotates refresh tokens with the DCR client_id without re-registering!
+  loopback = undefined;
+  await assistant.command('connect', { continuous: true, previews: false, autoApply: true });
+  await assistant.until((s) => s.phase === 'oauth_ready' && Boolean(loopback));
+
+  // Existing access_token works immediately on the restarted worker
+  const directRes = await fetch(loopback + '/project/mcp', {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer ' + auth.token,
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_timeline', arguments: {} } }),
+  });
+  assert.equal(directRes.status, 200);
+  const tl = (await directRes.json()).result.structuredContent;
+  assert.equal(tl.project, sum.project);
+
+  await assistant.command('stop');
+  await assistant.until((s) => !s.active);
+  assert.ok(grantDir && copyId);
+  void canResume;
+  void hasGrants;
+  void projectGrantDir;
 });

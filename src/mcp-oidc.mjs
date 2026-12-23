@@ -1,10 +1,10 @@
-import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { WORKBENCH_ROOT } from './config.mjs';
 import { startLocalMcp } from './mcp-local.mjs';
-import { createMcpOAuth, mcpReadScope, mcpReviewScope, projectReviewScope, projectEndpoint, sessionWindowMs } from './mcp-oauth.mjs';
+import { createMcpOAuth, isDynamicClientId, mcpReadScope, mcpReviewScope, projectReviewScope, projectEndpoint, sessionWindowMs } from './mcp-oauth.mjs';
 import { openGrantStore, grantSeconds } from './remember-grant.mjs';
 
 const discovery = '/.well-known/oauth-authorization-server';
@@ -35,6 +35,101 @@ export function geminiRedirect(value) {
     throw new Error('请配置 Google 提供的完整 HTTPS 回调地址。');
   }
   return url.href;
+}
+
+export const MAX_REGISTRATION_BYTES = 4096;
+const MAX_UNAPPROVED_DYNAMIC_CLIENTS = 64;
+
+export function parseDynamicRegistration(rawBody, baseClientId) {
+  if (typeof baseClientId !== 'string' || !baseClientId) {
+    return { ok: false, status: 400, error: 'invalid_client_metadata' };
+  }
+  let body;
+  try {
+    body = typeof rawBody === 'string' ? JSON.parse(rawBody) : rawBody;
+  } catch {
+    return { ok: false, status: 400, error: 'invalid_client_metadata' };
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, status: 400, error: 'invalid_client_metadata' };
+  }
+  if (!Array.isArray(body.redirect_uris) || body.redirect_uris.length < 1 || body.redirect_uris.length > 4) {
+    return { ok: false, status: 400, error: 'invalid_redirect_uri', description: 'A valid Google HTTPS OAuth redirect URI is required.' };
+  }
+  const redirectUris = [];
+  for (const item of body.redirect_uris) {
+    if (typeof item !== 'string' || item.length > 512) {
+      return { ok: false, status: 400, error: 'invalid_redirect_uri', description: 'Only official Google HTTPS OAuth redirect URIs are allowed.' };
+    }
+    try {
+      const clean = geminiRedirect(item);
+      if (!redirectUris.includes(clean)) redirectUris.push(clean);
+    } catch {
+      return { ok: false, status: 400, error: 'invalid_redirect_uri', description: 'Only official Google HTTPS OAuth redirect URIs are allowed.' };
+    }
+  }
+  if (body.response_types !== undefined) {
+    if (!Array.isArray(body.response_types) || body.response_types.length !== 1 || body.response_types[0] !== 'code') {
+      return { ok: false, status: 400, error: 'invalid_client_metadata' };
+    }
+  }
+  if (body.grant_types !== undefined) {
+    if (!Array.isArray(body.grant_types) || !body.grant_types.includes('authorization_code')
+        || !body.grant_types.every((g) => g === 'authorization_code' || g === 'refresh_token')) {
+      return { ok: false, status: 400, error: 'invalid_client_metadata' };
+    }
+  }
+  const authMethod = body.token_endpoint_auth_method ?? 'none';
+  if (!['none', 'client_secret_post', 'client_secret_basic'].includes(authMethod)) {
+    return { ok: false, status: 400, error: 'invalid_client_metadata' };
+  }
+  const clientSecret = authMethod === 'none' ? null : randomBytes(32).toString('base64url');
+  const suffix = authMethod === 'none'
+    ? createHash('sha256').update(JSON.stringify([baseClientId, redirectUris])).digest('hex').slice(0, 16)
+    : randomBytes(8).toString('hex');
+  const dynamicId = `${baseClientId}-dcr-${suffix}`;
+  const cleanName = typeof body.client_name === 'string'
+    ? body.client_name.replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 80)
+    : '';
+  const metadata = {
+    client_id: dynamicId,
+    client_id_issued_at: Math.floor(Date.now() / 1000),
+    redirect_uris: redirectUris,
+    grant_types: ['authorization_code', 'refresh_token'],
+    response_types: ['code'],
+    token_endpoint_auth_method: authMethod,
+    ...(clientSecret ? { client_secret: clientSecret, client_secret_expires_at: 0 } : {}),
+    ...(cleanName ? { client_name: cleanName } : {}),
+  };
+  return { ok: true, primaryRedirectUri: redirectUris[0], metadata };
+}
+
+export async function readRegistrationRequest(req, baseClientId) {
+  if (req.headers.origin) {
+    return { ok: false, status: 403, error: 'invalid_request' };
+  }
+  if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) {
+    return { ok: false, status: 400, error: 'invalid_client_metadata' };
+  }
+  let raw = '';
+  let bytes = 0;
+  req.setEncoding('utf8');
+  for await (const chunk of req) {
+    bytes += Buffer.byteLength(chunk, 'utf8');
+    if (bytes > MAX_REGISTRATION_BYTES) {
+      return { ok: false, status: 413, error: 'invalid_client_metadata' };
+    }
+    raw += chunk;
+  }
+  return parseDynamicRegistration(raw, baseClientId);
+}
+
+export function replyDynamicRegistration(res, status, payload) {
+  return res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    pragma: 'no-cache',
+  }).end(JSON.stringify(payload));
 }
 
 // A previously registered connector may have no callback field in its UI.
@@ -94,10 +189,13 @@ export async function startLocalOidcGate(port = 0) {
   };
 }
 
-export async function activateLocalOidc({ gate, readProject, submitReview, onValidated, previewImages, origin, redirectUri, ttlMs = sessionWindowMs, remember = false, projectCopy = false, autoApply = false, binding, storeDir, notify = () => {}, record, trace = () => {} }) {
+export async function activateLocalOidc({ gate, readProject, submitReview, onValidated, previewImages, origin, redirectUri, ttlMs = sessionWindowMs, remember = false, projectCopy = false, autoApply = false, dynamicRegistration = false, binding, storeDir, notify = () => {}, record, trace = () => {} }) {
   if (projectCopy && (!submitReview || (remember && (!storeDir || !/^[a-f0-9]{64}$/.test(binding))))) throw Error('工程授权必须绑定独立副本。');
   // Gemini keeps the original scope on reconnect. Never borrow the test registration.
   const clientId = projectCopy ? 'openfilm-project' : 'openfilm-synthetic';
+  const isAllowedClient = (candidate) => candidate === clientId || (dynamicRegistration && isDynamicClientId(clientId, candidate));
+  const unapprovedDynamic = new Map();
+  const approvedDynamic = new Map();
   const endpoint = projectCopy ? projectEndpoint : '/mcp';
   const mcpRoutes = routesFor(endpoint);
   const canonical = new URL(origin);
@@ -119,7 +217,14 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
   const introspectionSecret = randomBytes(32).toString('base64url');
   const cutoff = Date.now() + ttlMs;
   const remaining = max => Math.max(1, Math.min(max, Math.floor((cutoff - Date.now()) / 1000)));
-  const store = remember ? await openGrantStore([origin,redirectUri,clientId,requiredScope,projectCopy ? binding : 'TrailerVerify/creative/v1'],storeDir) : null;
+  const grantTarget = projectCopy ? binding : 'TrailerVerify/creative/v1';
+  const store = remember
+    ? await openGrantStore(
+      [origin, dynamicRegistration ? 'dcr-v1' : redirectUri, clientId, requiredScope, grantTarget],
+      storeDir,
+      dynamicRegistration ? [origin, redirectUri, clientId, requiredScope, grantTarget] : null,
+    )
+    : null;
   const config = {
     ...(store && {adapter:store.adapter,expiresWithSession:()=>false}),
     clients: [{
@@ -144,7 +249,7 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
       resourceIndicators: {
         defaultResource: () => resource, useGrantedResource: () => true,
         getResourceServerInfo: (_ctx, indicator, client) => {
-          if (indicator !== resource || client.clientId !== clientId) throw new errors.InvalidTarget();
+          if (indicator !== resource || !isAllowedClient(client.clientId)) throw new errors.InvalidTarget();
           return { scope: requiredScope, audience: resource, accessTokenFormat: 'opaque' };
         },
       },
@@ -152,7 +257,7 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
     ttl: { AccessToken: () => remember ? tokenSeconds : remaining(sessionSeconds), RefreshToken: () => remember ? grantSeconds : remaining(sessionSeconds),
       AuthorizationCode: 90, Interaction: interactionLifetime, Grant: remember ? grantSeconds : sessionSeconds,
       Session: sessionSeconds },
-    issueRefreshToken: (_ctx, client) => client.clientId === clientId,
+    issueRefreshToken: (_ctx, client) => isAllowedClient(client.clientId),
     rotateRefreshToken: true,
     renderError(ctx) { ctx.body = '授权请求无法完成。请回到 Gemini，重新发起连接。'; },
   };
@@ -208,6 +313,47 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
       <p>${message}</p>${receipt ? `<p>核对编号 <code>${receipt}</code></p><p>将编号复制到本机联调助手或在终端确认，然后回到此页，<a href="">检查确认结果</a>。</p>` : ''}</html>`);
   }
 
+  async function resolveRegisteredClient(candidateId) {
+    if (candidateId === clientId) {
+      return { client_id: clientId, redirect_uris: [redirectUri] };
+    }
+    if (!dynamicRegistration || !isDynamicClientId(clientId, candidateId)) {
+      return null;
+    }
+    const mem = approvedDynamic.get(candidateId) ?? unapprovedDynamic.get(candidateId);
+    if (mem) return mem;
+    const found = await provider.Client.find(candidateId);
+    if (!found || !Array.isArray(found.redirectUris) || !found.redirectUris.length) return null;
+    for (const u of found.redirectUris) {
+      try { geminiRedirect(u); } catch { return null; }
+    }
+    const meta = found.metadata();
+    approvedDynamic.set(candidateId, meta);
+    return meta;
+  }
+
+  async function registerDynamicClient(parsed) {
+    if (!dynamicRegistration || !parsed?.ok || !parsed.metadata) {
+      throw new Error('动态注册未启用或元数据无效。');
+    }
+    const meta = parsed.metadata;
+    if (!isDynamicClientId(clientId, meta.client_id)) {
+      throw new Error('动态客户端标识与当前作用域不匹配。');
+    }
+    if (!approvedDynamic.has(meta.client_id)) {
+      if (unapprovedDynamic.has(meta.client_id)) {
+        unapprovedDynamic.delete(meta.client_id);
+      } else if (unapprovedDynamic.size >= MAX_UNAPPROVED_DYNAMIC_CLIENTS) {
+        const oldestId = unapprovedDynamic.keys().next().value;
+        unapprovedDynamic.delete(oldestId);
+        await provider.Client.adapter.destroy(oldestId);
+      }
+      unapprovedDynamic.set(meta.client_id, meta);
+    }
+    await provider.Client.adapter.upsert(meta.client_id, meta, remember ? grantSeconds : sessionSeconds);
+    return meta;
+  }
+
   async function interaction(req, res, id) {
     let entry = intake.get(id);
     const expired = () => interactionPage(res, 410, '这个授权编号已过期。请回到 Gemini，重新发起连接并核对新编号。');
@@ -217,7 +363,8 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
     let details;
     const denied = () => interactionPage(res, 403, '无法恢复此授权请求。请在同一个浏览器窗口回到 Gemini，重新发起连接。');
     try { details = await provider.interactionDetails(req, res); } catch { return denied(); }
-    if (details.uid !== id || details.params.client_id !== clientId || details.params.redirect_uri !== redirectUri) {
+    const clientMeta = await resolveRegisteredClient(details.params.client_id);
+    if (details.uid !== id || !clientMeta || !clientMeta.redirect_uris.includes(details.params.redirect_uri)) {
       return denied();
     }
     if (details.prompt.name === 'login' || details.prompt.name === 'consent') {
@@ -231,7 +378,7 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
         const receipt = randomBytes(8).toString('hex');
         entry = { receipt, exp: details.exp * 1000, state: 'pending' };
         intake.set(id, entry);
-        notify({ receipt, redirectUri, resource, scope: requiredScope, expiresAt: entry.exp });
+        notify({ receipt, redirectUri: details.params.redirect_uri, resource, scope: requiredScope, expiresAt: entry.exp });
       }
       if (entry.state === 'submitted') {
         return interactionPage(res, 409, '此编号已提交。请查看 Gemini 中的授权结果。如果未返回 Gemini，请从 Gemini 重新发起连接。');
@@ -241,7 +388,13 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
         entry.state = 'submitted';
         const login = details.prompt.name === 'login';
         if (!login && details.session?.accountId !== tester) return denied();
-        const grant = new provider.Grant({ accountId: tester, clientId });
+        const activeClientId = details.params.client_id;
+        if (activeClientId !== clientId) {
+          approvedDynamic.set(activeClientId, clientMeta);
+          unapprovedDynamic.delete(activeClientId);
+          store?.persistClient?.(activeClientId, clientMeta);
+        }
+        const grant = new provider.Grant({ accountId: tester, clientId: activeClientId });
         grant.addResourceScope(resource, requiredScope);
         const grantId = await grant.save();
         if (authorizationGeneration !== generation) {
@@ -262,7 +415,7 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
     return denied();
   }
   try {
-    const oauth = createMcpOAuth({ resource, issuer: origin, clientId, subject: tester,
+    const oauth = createMcpOAuth({ resource, issuer: origin, clientId, allowDynamicClients: dynamicRegistration, subject: tester,
       introspection: origin + introspection, introspectionId, introspectionSecret, scope: requiredScope }, (url, options) => {
       const path = new URL(url).pathname;
       if (path !== discovery && path !== introspection) throw new Error('unexpected OAuth route');
@@ -279,7 +432,7 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
       let authFailure;
       // Log only known stages, fixed labels and status codes. Never record user input,
       // redirect URLs, request bodies, headers, cookies, codes or token responses.
-      const stage = path === '/token' ? 'token' : path === '/token/revocation' ? 'revoke' : path === '/auth' ? 'authorize'
+      const stage = path === '/token' ? 'token' : path === '/token/revocation' ? 'revoke' : path === '/reg' ? 'register' : path === '/auth' ? 'authorize'
         : path.startsWith('/auth/') ? 'resume' : path.startsWith('/interaction/') ? 'interaction'
         : path === endpoint ? 'mcp' : path.startsWith('/.well-known/') ? 'discovery' : null;
       if (stage) {
@@ -318,7 +471,21 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
         publicInfo.grant_types_supported = ['authorization_code', 'refresh_token'];
         publicInfo.response_types_supported = ['code'];
         publicInfo.token_endpoint_auth_methods_supported = ['none'];
+        if (dynamicRegistration) publicInfo.registration_endpoint = origin + '/reg';
+        else delete publicInfo.registration_endpoint;
         return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(publicInfo));
+      }
+      if (dynamicRegistration && path === '/reg') {
+        if (req.method !== 'POST' || target.search) return res.writeHead(405, { allow: 'POST' }).end();
+        const parsed = await readRegistrationRequest(req, clientId);
+        if (!parsed.ok) {
+          return replyDynamicRegistration(res, parsed.status, {
+            error: parsed.error,
+            ...(parsed.description ? { error_description: parsed.description } : {}),
+          });
+        }
+        const meta = await registerDynamicClient(parsed);
+        return replyDynamicRegistration(res, 201, meta);
       }
       if (oidcRoutes.get(path)?.includes(req.method) || (req.method === 'GET' && /^\/auth\/[\w-]+$/.test(path))) {
         if (path === '/auth') {
@@ -327,8 +494,9 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
             authFailure = reason;
             return interactionPage(res,400,'此授权请求与本次连接不匹配。请查看本机 OpenFilm 助手的诊断提示，无需复制或分享地址栏内容。');
           };
-          if (params.get('client_id') !== clientId) return refuse('client');
-          if (params.get('redirect_uri') !== redirectUri) return refuse('redirect');
+          const clientMeta = await resolveRegisteredClient(params.get('client_id'));
+          if (!clientMeta) return refuse('client');
+          if (!clientMeta.redirect_uris.includes(params.get('redirect_uri'))) return refuse('redirect');
           if (params.get('code_challenge_method') !== 'S256' || !params.get('code_challenge')) return refuse('pkce');
           if (params.get('response_type') !== 'code' || !params.get('state') || params.get('prompt')?.split(' ').includes('none')) return refuse('request');
           // A missing scope selects the window's only advertised permission.
@@ -352,7 +520,7 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
       timer.unref();
     }
     return {
-      clientId, mcpUrl: resource, expiresAt: mcp.expiresAt, revoke, close,
+      clientId, mcpUrl: resource, expiresAt: mcp.expiresAt, revoke, close, registerDynamicClient,
       approve(receipt) {
         const entry = [...intake.values()].find((item) => item.receipt === receipt);
         if (closed || Date.now() >= expiresAt) return 'closed';

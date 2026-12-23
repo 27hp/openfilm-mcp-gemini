@@ -14,17 +14,24 @@ function httpsUrl(value) {
   return url;
 }
 
+export function isDynamicClientId(baseClientId, candidate) {
+  return typeof baseClientId === 'string' && typeof candidate === 'string'
+    && candidate.startsWith(baseClientId + '-dcr-')
+    && /^[a-f0-9]{16,32}$/.test(candidate.slice(baseClientId.length + 5));
+}
+
 export function createMcpOAuth(config, request = fetch) {
   const scope = config.scope ?? mcpReadScope;
   if (![mcpReadScope,mcpReviewScope,projectReviewScope].includes(scope)) throw new Error('OAuth 联调权限无效。');
   const resource = httpsUrl(config.resource);
   const issuer = httpsUrl(config.issuer);
   const introspection = httpsUrl(config.introspection);
-  const { clientId, subject, introspectionId, introspectionSecret } = config;
+  const { clientId, subject, introspectionId, introspectionSecret, allowDynamicClients = false } = config;
   if (scope===projectReviewScope && clientId!=='openfilm-project') throw new Error('工程副本需要独立的工程客户端。');
   if (resource.pathname !== (scope===projectReviewScope ? projectEndpoint : '/mcp') || [clientId, subject, introspectionId, introspectionSecret].some(
     (value) => typeof value !== 'string' || !value.trim(),
   )) throw new Error('需要专用 /mcp 地址、Gemini 客户端、测试主体以及内省凭据。');
+  const matchesClient = (actual) => actual === clientId || (allowDynamicClients && isDynamicClientId(clientId, actual));
 
   const credentialField = (value) => new URLSearchParams({ value }).toString().slice('value='.length);
   const credentials = Buffer.from(credentialField(introspectionId) + ':' + credentialField(introspectionSecret)).toString('base64');
@@ -57,7 +64,7 @@ export function createMcpOAuth(config, request = fetch) {
     const now = Date.now() / 1000;
     const audience = Array.isArray(claims?.aud) ? claims.aud : [claims?.aud];
     if (claims?.active !== true || claims.iss !== config.issuer || !audience.includes(resource.href)
-        || claims.client_id !== clientId || claims.sub !== subject
+        || !matchesClient(claims.client_id) || claims.sub !== subject
         || !Number.isSafeInteger(claims.exp) || claims.exp <= now
         || (claims.nbf !== undefined && (!Number.isSafeInteger(claims.nbf) || claims.nbf > now))
         || typeof claims.token_type !== 'string' || claims.token_type.toLowerCase() !== 'bearer') {

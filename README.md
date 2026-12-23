@@ -1,4 +1,4 @@
-# OpenFilm AI 剪辑工作台 v0.2.2（网页版 Gemini × OpenFilm 0.5.7 / 0.5.8）
+# OpenFilm AI 剪辑工作台 v0.3.0（网页版 Gemini × OpenFilm 0.5.7 / 0.5.8）
 
 让 **网页版 Gemini** 通过「**原生附件看画面/听节奏 + `@OpenFilmCut` MCP 自动控时间线与编写 HTML/Canvas 代码动效**」双通道，在安全隔离的独立工程副本上完成剪辑，并**免网页审核自动直推本机 OpenFilm 桌面版**实时预览与多轮迭代。
 
@@ -34,9 +34,9 @@
 2. 双击 **`用 Gemini 剪辑工程.cmd`**：
    - 可直接在输入框粘贴工程文件夹路径（或 `film.html` 路径），也可点「浏览文件夹…」在带顶部地址栏的窗口中选择；
    - 若之前勾选过记住授权，直接点顶部的 **「继续上次剪辑」** 即可秒连。
-3. 进入连接工作台后（页面顶部带有实时高亮的 **5 步操作流程图**，第 1 步内置 **4 步实时首次绑定向导** 与 `ngrok` 环境自检提醒）：
+3. 进入连接工作台后（页面顶部带有实时高亮的 **5 步操作流程图**，第 1 步内置 **自动注册首次绑定向导** 与 `ngrok` 环境自检提醒）：
    - 勾选「记住本工程授权（最长 30 天）」，点击 **「开启本次连接」**（或第 1 步内的「立即开启本次连接」）；
-   - **首次登记连接器**：若看不到 `+ Custom`，先将 Google 账号语言设为 `English (United States)` 并点页面上的 `打开 Gemini Developer Mode ↗` 开启开发者模式；随后打开 `gemini.google.com/customize/connectors` → `+ Custom`，一键复制粘贴工作台显示的连接器名称 **`OpenFilmCut`**、`MCP Server URL` 与 `Client ID`（`openfilm-project`，密钥留空），在 Additional settings 点 `Copy redirect URI` **先粘回工作台第 1 步提交**，看到「回调已接受」后再回 Gemini 点 `Next`，将 16 位核对编号粘回工作台第 2 步批准。
+   - **首次登记连接器（已支持 Google 回调白名单自动注册）**：若看不到 `+ Custom`，先点页面上的 `打开 Gemini Developer Mode ↗` 开启开发者模式；随后打开 `gemini.google.com/customize/connectors` → `+ Custom`，粘贴工作台显示的 **`MCP Server URL`** 直接点 **「下一个 / Next」**（无需展开其他设置填写 Client ID 或手动复制回调 URI），将弹出的 **16 位核对编号**粘回工作台第 2 步批准，最后保存名称为 **`OpenFilmCut`** 即可（同时向下兼容旧版手动 `openfilm-project` 连接器）。
    - *提示：若重连旧 `OpenFilmCut` 时右侧「工具同步」显示“待同步”，点击第 2 步自动出现的 `打开 Gemini Developer Mode → Sync schema ↗` 同步一次即可。*
 
 ### 第三步：一键抽关键帧/音频 → Gemini 剪辑 → 直推桌面版

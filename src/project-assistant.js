@@ -50,11 +50,10 @@ function renderFirstBindGuide(s) {
   box.hidden = false;
 
   const connected = !!s.active && (!!s.url || waiting || ready || !!s.token);
-  const callbackDone = !!s.active && (ready || !!s.token);
+  const registered = !!s.active && (ready || !!s.token);
   setBindSub('bindSub1', 1, connected || fullyBound ? 'done' : (!closed ? 'active' : ''));
-  setBindSub('bindSub2', 2, callbackDone || fullyBound ? 'done' : (waiting ? 'active' : ''));
-  setBindSub('bindSub3', 3, callbackDone || fullyBound ? 'done' : (waiting ? 'active' : ''));
-  setBindSub('bindSub4', 4, fullyBound ? 'done' : (callbackDone ? 'active' : ''));
+  setBindSub('bindSub2', 2, registered || fullyBound ? 'done' : (waiting ? 'active' : ''));
+  setBindSub('bindSub3', 3, fullyBound ? 'done' : (registered ? 'active' : ''));
 
   const badge = $('firstBindBadge');
   const summary = $('firstBindSummary');
@@ -68,18 +67,18 @@ function renderFirstBindGuide(s) {
     summary.textContent = '授权已通过 · 请点下方链接到 Developer Mode 执行一次 Sync schema 同步工具';
   } else if (ready && !s.token) {
     badge.className = 'bind-badge active';
-    badge.textContent = s.reused ? '重新关联步骤' : '绑定第 4 步';
+    badge.textContent = s.reused ? '重新关联步骤' : '自动注册已完成';
     summary.textContent = s.reused
       ? '已有 OpenFilmCut：在连接器页重连并把 16 位核对码粘到下方第 2 栏（点击展开首次新建教程）'
-      : '回调已接受！回 Gemini 点 Next，把弹出页的 16 位核对码粘到下方第 2 栏批准';
+      : '请将 Gemini 弹出页上的 16 位核对码粘到下方第 2 栏批准，最后保存名称为 OpenFilmCut';
   } else if (waiting) {
     badge.className = 'bind-badge active';
-    badge.textContent = '绑定第 2～3 步';
-    summary.textContent = '在 Gemini 点 + Custom 填好下方参数 → 先点 Copy redirect URI 粘回下方提交回调，再点 Next';
+    badge.textContent = '绑定第 2 步';
+    summary.textContent = '复制下方 MCP Server URL 粘贴到 Gemini「MCP 服务器网址」，直接点「下一个 / Next」自动完成注册';
   } else {
     badge.className = 'bind-badge';
-    badge.textContent = '首次绑定流程';
-    summary.textContent = '第一次绑定 @OpenFilmCut 按这 4 步走（配好一次，勾选记住后 30 天免重绑）';
+    badge.textContent = '首次绑定 · 自动注册';
+    summary.textContent = '第一次绑定 @OpenFilmCut 只需 3 步（无需填客户端 ID 和回调，勾选记住后 30 天免重绑）';
   }
 
   if (!userToggledBindBox) {
@@ -168,7 +167,7 @@ function renderKeyframes(s) {
 function connectionDetail(s) {
   if (!s.run || s.phase==='local_review') return '';
   const http=s.http||{};
-  const stages=[['discovery','服务发现'],['authorize','发起授权'],['interaction','核对页'],['resume','授权回跳'],['token','令牌'],['mcp','MCP'],['authenticatedRequest','携带令牌的请求']];
+  const stages=[['discovery','服务发现'],['register','自动注册'],['authorize','发起授权'],['interaction','核对页'],['resume','授权回跳'],['token','令牌'],['mcp','MCP'],['authenticatedRequest','携带令牌的请求']];
   const details=stages.filter(([key])=>http[key]).map(([key,label])=>label+' '+http[key]);
   const catalog=s.authenticatedList?'已获取授权工具列表':s.catalog?'仅获取了公开工具列表':'未获取工具列表';
   const failure=({client:'客户端 ID 不匹配',redirect:'回调地址与登记值不一致',pkce:'缺少 PKCE S256 参数',request:'授权参数不完整或不支持静默授权',synthetic:'连接器仍在请求测试权限，无法用于工程副本。请使用独立工程连接器。',scope:'权限范围不匹配',resource:'MCP 地址不匹配'})[s.authFailure];
@@ -315,8 +314,8 @@ function render(s) {
   $('connect').href='https://gemini.google.com/customize/connectors';
   document.querySelector('#one h2').textContent=s.reused?'重新关联 OpenFilmCut':'连接工程专用的 OpenFilmCut';
   $('guide').textContent=s.problem || (closed||local?'公网已断开。':needsSync?'授权已通过，但尚未收到 Gemini 同步工具列表。若是重新连接已有 OpenFilmCut，请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema。':s.token?'已通过授权。请使用 OpenFilmCut。':ready?
-    (s.reused?'在 Gemini 使用已有 OpenFilmCut。若提示 401，请在连接器详情重新关联。':'回调已接受。已有 OpenFilmCut 请回到刚才的授权页，按 Ctrl+R 刷新。首次添加请回 Gemini 点 Next。'):
-    waiting?'尚未提交回调，读取工程会返回 401。已有 OpenFilmCut 请重新关联，从刚打开的授权页复制 Google 回调地址。仅首次登记时使用 + Custom。':
+    (s.reused?'在 Gemini 使用已有 OpenFilmCut。若提示 401，请在连接器详情重新关联。':'回调已接受。已有 OpenFilmCut 请回到刚才的授权页，按 Ctrl+R 刷新。首次添加请回 Gemini 点 Next（自动注册会自动弹出核对页）。'):
+    waiting?'复制下方 MCP Server URL 粘贴到 Gemini 点「下一个 / Next」即可自动注册回调（未完成授权前读取工程会返回 401；旧手动连接器可展开兼容选项提交 Google 回调地址）。':
     continuous
       ? '同一副本可继续剪辑，授权最长 30 天。到期后需要重新授权。'
       : autoApply
@@ -332,7 +331,7 @@ function render(s) {
       : continuous?'已授权。提交后可继续剪辑。':autoApply?'本次授权成功。方案通过预检后将自动应用并推送至桌面版。':'本次授权成功。项目提交后自动断开。';
     if(!s.token&&!s.pending&&!s.approval&&!closed) $('auth').textContent='若出现授权核对编号，请粘贴到这里。';
   }
-  if (waiting) $('auth').textContent='请先在第一步提交回调。若授权页已打开，请保留该页。';
+  if (waiting) $('auth').textContent='在 Gemini 粘贴地址点「下一个」后将自动弹出 16 位核对码（若已打开旧授权页，请保留该页并在第一步提交回调）。';
   if (closed || local) $('auth').textContent='连接已断开。';
   if(s.cacheFailed && s.token && !closed && !local) $('guide').textContent='本次授权已通过，未能保存工程连接器的回调地址。';
   $('token').textContent=local||closed?'已断开':s.token?'已通过':'等待中';

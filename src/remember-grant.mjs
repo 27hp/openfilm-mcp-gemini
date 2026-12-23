@@ -10,7 +10,7 @@ import { WORKBENCH_ROOT, assertInsideWorkbench } from './config.mjs';
 
 export const grantSeconds = 30 * 86400;
 const hash = value => createHash('sha256').update(value).digest('hex');
-const durable = new Set(['Grant','AccessToken','RefreshToken']);
+const durable = new Set(['Grant','AccessToken','RefreshToken','Client']);
 function folder() {
   if (process.platform !== 'win32' || !process.env.LOCALAPPDATA) throw Error('需要当前 Windows 账户。');
   return join(process.env.LOCALAPPDATA,'OpenFilmAIWorkbench','TrailerCreative');
@@ -54,10 +54,11 @@ export function canResume(dir = folder()) {
   } catch { return false; } finally { db?.close(); }
 }
 
-export async function openGrantStore(binding, dir = folder()) {
+export async function openGrantStore(binding, dir = folder(), fallbackBinding = null) {
   const { createMemoryAdapter } = await import(pathToFileURL(join(WORKBENCH_ROOT,'tests/.tmp/oidc-runtime/node_modules/oidc-provider/lib/adapters/memory_adapter.js')).href);
   const transient = createMemoryAdapter();
   const namespace = hash(JSON.stringify(binding));
+  const fallbackNamespace = fallbackBinding ? hash(JSON.stringify(fallbackBinding)) : null;
   const keyPath = localFile(dir,'key.dpapi');
   mkdirSync(dir,{recursive:true});
   if (!existsSync(keyPath)) writeFileSync(keyPath,protect(randomBytes(32),false),{flag:'wx'});
@@ -67,18 +68,24 @@ export async function openGrantStore(binding, dir = folder()) {
   const db = new DatabaseSync(localFile(dir,'grants.db'));
   db.exec('PRAGMA busy_timeout=2000; CREATE TABLE IF NOT EXISTS grants (id TEXT PRIMARY KEY, owner TEXT NOT NULL, expiry INTEGER NOT NULL, value BLOB NOT NULL, kind TEXT NOT NULL)');
   db.prepare('DELETE FROM grants WHERE expiry <= ?').run(Date.now());
-  const lookup = (model,id) => hash(JSON.stringify([namespace,model,id]));
+  const lookup = (model,id,ns=namespace) => hash(JSON.stringify([ns,model,id]));
   function put(model,id,payload,expiry) {
     const index = lookup(model,id);
-    const owner = lookup('Grant',model==='Grant' ? id : payload.grantId);
+    const owner = model === 'Client'
+      ? index
+      : lookup('Grant',model==='Grant' ? id : payload.grantId);
     const nonce = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm',key,nonce);
     cipher.setAAD(Buffer.from(index));
     const encrypted = Buffer.concat([cipher.update(JSON.stringify(payload)),cipher.final()]);
     db.prepare('INSERT OR REPLACE INTO grants VALUES (?,?,?,?,?)').run(index,owner,expiry,Buffer.concat([nonce,cipher.getAuthTag(),encrypted]),payload.consumed ? 'used' : model);
+    if (model !== 'Client' && typeof payload?.clientId === 'string') {
+      db.prepare("UPDATE grants SET expiry = max(expiry, ?) WHERE id = ? AND kind = 'Client'")
+        .run(expiry, lookup('Client', payload.clientId));
+    }
   }
-  function get(model,id) {
-    const index = lookup(model,id);
+  function getAt(ns, model, id) {
+    const index = lookup(model, id, ns);
     const row = db.prepare('SELECT expiry,value FROM grants WHERE id=? AND expiry>?').get(index,Date.now());
     if (!row) return;
     const b = Buffer.from(row.value);
@@ -87,13 +94,39 @@ export async function openGrantStore(binding, dir = folder()) {
     decipher.setAuthTag(b.subarray(12,28));
     return {expiry:row.expiry,payload:JSON.parse(Buffer.concat([decipher.update(b.subarray(28)),decipher.final()]))};
   }
-  const revoke = id => db.prepare('DELETE FROM grants WHERE owner=?').run(lookup('Grant',id));
+  function get(model,id) {
+    return getAt(namespace, model, id) ?? (fallbackNamespace ? getAt(fallbackNamespace, model, id) : undefined);
+  }
+  const revoke = id => {
+    db.prepare('DELETE FROM grants WHERE owner=?').run(lookup('Grant',id));
+    if (fallbackNamespace) db.prepare('DELETE FROM grants WHERE owner=?').run(lookup('Grant',id,fallbackNamespace));
+  };
   const adapter = model => {
     const memory = transient(model);
     if (!durable.has(model)) {
       const remove = memory.revokeByGrantId.bind(memory);
       memory.revokeByGrantId = async id => { revoke(id); await remove(id); };
       return memory;
+    }
+    if (model === 'Client') {
+      // Unapproved dynamic registrations stay in transient memory only and never touch disk.
+      // Only local physical operator approval promotes a dynamic client via persistClient().
+      return {
+        async upsert(id, payload) {
+          await memory.upsert(id, payload, grantSeconds);
+        },
+        async find(id) {
+          return (await memory.find(id)) ?? get('Client', id)?.payload;
+        },
+        async destroy(id) {
+          await memory.destroy(id);
+          db.prepare('DELETE FROM grants WHERE id=?').run(lookup('Client', id));
+        },
+        async consume(id) {
+          await memory.consume(id);
+        },
+        async revokeByGrantId() {},
+      };
     }
     return {
       async upsert(id,payload,ttl) {
@@ -103,7 +136,10 @@ export async function openGrantStore(binding, dir = folder()) {
       async find(id) { return get(model,id)?.payload; },
       async destroy(id) {
         if (model==='Grant') revoke(id);
-        else db.prepare('DELETE FROM grants WHERE id=?').run(lookup(model,id));
+        else {
+          db.prepare('DELETE FROM grants WHERE id=?').run(lookup(model,id));
+          if (fallbackNamespace) db.prepare('DELETE FROM grants WHERE id=?').run(lookup(model,id,fallbackNamespace));
+        }
       },
       async consume(id) {
         db.exec('BEGIN IMMEDIATE');
@@ -117,5 +153,14 @@ export async function openGrantStore(binding, dir = folder()) {
       async revokeByGrantId(id) { revoke(id); await transient('AuthorizationCode').revokeByGrantId(id); },
     };
   };
-  return { adapter, clear() { db.exec('DELETE FROM grants'); }, close() { db.close();key.fill(0); } };
+  return {
+    adapter,
+    persistClient(id, payload) {
+      if (typeof id === 'string' && id && payload && typeof payload === 'object') {
+        put('Client', id, payload, Date.now() + 1000 * grantSeconds);
+      }
+    },
+    clear() { db.exec('DELETE FROM grants'); },
+    close() { db.close();key.fill(0); },
+  };
 }

@@ -36,7 +36,7 @@ function launch(reviewMode = false, trailerMode = false, creativeMode = false, p
 export function trackEvent(s, e) {
   // In-memory only. Keep the most recent HTTP status per known stage, never
   // the request, the raw event, or a client-supplied string.
-  if (['discovery','authorize','interaction','resume','token','mcp'].includes(e.stage) &&
+  if (['discovery','register','authorize','interaction','resume','token','mcp'].includes(e.stage) &&
       Number.isInteger(e.status) && e.status >= 100 && e.status <= 599) {
     const http = s.http ??= {};
     http[e.stage] = e.status;
@@ -80,6 +80,7 @@ export function controller(spawnWorker = launch, save = () => {}, storage = {for
       if (state.phase === 'closing' && !['closing','closed','cleanup_failed'].includes(msg.phase)) return;
       state.phase = msg.phase;
       if (msg.reused) state.reused = true;
+      if (msg.autoRegistered) state.autoRegistered = true;
       if (msg.mcpUrl) Object.assign(state, { url: msg.mcpUrl, expires: msg.expiresAt ? Date.parse(msg.expiresAt) : null });
       if (msg.reason) state.reason = msg.reason;
       if (['closed','cleanup_failed','local_review'].includes(state.phase)) {
@@ -87,6 +88,7 @@ export function controller(spawnWorker = launch, save = () => {}, storage = {for
         delete state.expires;
         delete state.pending;
         delete state.awaitingSubmit;
+        delete state.autoRegistered;
       }
       if (state.phase === 'local_review' && Number.isSafeInteger(msg.reviewExpires)) state.expires = msg.reviewExpires;
     } else if (msg.type === 'workbenchMissing') {

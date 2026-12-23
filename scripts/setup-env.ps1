@@ -7,7 +7,7 @@ $Root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $Root
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "  OpenFilm AI 剪辑工作台 v0.2.0 · 首次运行环境检测与配置" -ForegroundColor Cyan
+Write-Host "  OpenFilm AI 剪辑工作台 v0.3.0 · 首次运行环境检测与配置" -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host ""
 

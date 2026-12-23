@@ -72,11 +72,11 @@
 </div>
 <div class="tut-grid">
 <div class="tut-box">
-<h3><span class="tut-tag">教程 1</span> 首次连接与 30 天免绑复连</h3>
+<h3><span class="tut-tag">教程 1</span> 首次连接与 30 天免绑复连（已支持自动注册）</h3>
 <ul class="tut-list">
-<li><b>首次绑定</b>：先勾选上方「记住本工程授权」，点右上角 <b>开启本次连接</b> → 点「打开 Gemini 连接器」→ 选 <code>+ Custom</code>，名称填 <b>OpenFilmCut</b>，填入本页的 MCP Server URL 与 Client ID（<code>openfilm-project</code>，密钥留空）。</li>
-<li><b>回调与核对</b>：展开连接器的 Additional settings 复制 Google Redirect URI，粘回本页第 1 步点「提交回调」；再点 Gemini 的 Next，在弹出核对页把 16 位编号粘回第 2 步批准即可。</li>
-<li><b>日常秒连</b>：同一工程下次直接从选择页点 <b>「继续上次剪辑」</b> 自动复连；若右侧「工具同步」长时间显示“待同步”，去 <code>gemini.google.com/devmode</code> → Tool schemas 点一次 <b>Sync schema</b>。</li>
+<li><b>首次绑定只需 2 步</b>：先勾选上方「记住本工程授权」，点 <b>开启本次连接</b> → 点「打开 Gemini 连接器」→ 选 <code>+ Custom</code>，粘贴本页的 <b>MCP Server URL</b> 直接点 <b>「下一个 / Next」</b>（已内置 Google 回调白名单自动注册，无需填客户端 ID 或手动复制回调）。</li>
+<li><b>核对编号保存</b>：在弹出的核对页复制 <b>16 位核对编号</b> 粘回本页第 2 步点「核对并批准」，回授权页确认并保存名称为 <b>OpenFilmCut</b> 即可。</li>
+<li><b>日常秒连</b>：同一工程下次直接从选择页点 <b>「继续上次剪辑」</b> 自动复连；若右侧「工具同步」显示“待同步”，去 <code>gemini.google.com/devmode</code> → Tool schemas 点一次 <b>Sync schema</b>。</li>
 </ul>
 </div>
 <div class="tut-box">
@@ -128,28 +128,31 @@
 </div>
 </div>
 <details class="bind-guide" id="firstBindBox" open>
-<summary><span class="bind-badge" id="firstBindBadge">首次绑定流程</span><span id="firstBindSummary">第一次绑定 @OpenFilmCut 按这 4 步走（配好一次，勾选记住后 30 天免重绑）</span></summary>
+<summary><span class="bind-badge" id="firstBindBadge">首次绑定 · 自动注册</span><span id="firstBindSummary">第一次绑定 @OpenFilmCut 只需 3 步（无需填客户端 ID 和回调，勾选记住后 30 天免重绑）</span></summary>
 <div class="bind-body">
 <div class="bind-prereq">
-<span class="tut-tag">前置开关</span>
-<span>若打开 Gemini 连接器页看不到 <code>+ Custom</code>：先将 Google 账号首选语言设为 <code>English (United States)</code>，再点击 <a href="https://gemini.google.com/devmode" target="_blank" rel="noreferrer">打开 Gemini Developer Mode ↗</a> 开启开发者模式开关。</span>
+<span class="tut-tag">前置入口</span>
+<span>若打开 Gemini 连接器页看不到 <code>+ Custom</code>：点击 <a href="https://gemini.google.com/devmode" target="_blank" rel="noreferrer">打开 Gemini Developer Mode ↗</a> 开启开发者模式开关即可（中文界面同样支持）。</span>
 </div>
 <div class="bind-steps">
-<div class="bind-sub" id="bindSub1"><span class="bind-num">1</span><div><b>开启本机连接</b><span>勾选「记住本工程授权」，点击上方 <b>「立即开启本次连接」</b>，下方会自动生成专属 <code>MCP Server URL</code> 与 <code>Client ID</code>。</span></div></div>
-<div class="bind-sub" id="bindSub2"><span class="bind-num">2</span><div><b>在 Gemini 新建 OpenFilmCut 填参数</b><span>点击 <a href="https://gemini.google.com/customize/connectors" target="_blank" rel="noreferrer">打开 Gemini 连接器 ↗</a> → 点 <code>+ Custom</code> → 名称填 <b>OpenFilmCut</b>，粘贴下方 <code>MCP Server URL</code>；展开 <b>Additional settings</b> 填入 <code>Client ID</code>（<code>openfilm-project</code>，<b>密钥 Client secret 留空</b>）。</span></div></div>
-<div class="bind-sub" id="bindSub3"><span class="bind-num">3</span><div><b>先提交回调 URI，再回 Gemini 点 Next（关键顺序）</b><span>在 Gemini 的 Additional settings 点 <b>Copy redirect URI</b> → <b>先别点 Next！</b> 切回本页粘贴到下方回调输入框点 <b>「提交回调」</b> → 等本页提示「回调已接受」后，再回 Gemini 点 <b>Next</b>。</span></div></div>
-<div class="bind-sub" id="bindSub4"><span class="bind-num">4</span><div><b>粘贴 16 位核对码并确认工具同步</b><span>在 Gemini 弹出的核对页复制 <b>16 位核对编号</b> → 粘到下方 <b>第 2 栏（核对授权）</b> 点 <b>「核对并批准」</b> → 回核对页点「检查确认结果」并保存连接器。右侧回执 <b>授权 = 已通过</b>、<b>工具同步 = 已同步</b> 即绑定完成！</span></div></div>
+<div class="bind-sub" id="bindSub1"><span class="bind-num">1</span><div><b>开启本机连接</b><span>勾选「记住本工程授权」，点击上方 <b>「立即开启本次连接」</b>，下方自动生成你的专属 <code>MCP Server URL</code>。</span></div></div>
+<div class="bind-sub" id="bindSub2"><span class="bind-num">2</span><div><b>在 Gemini 粘贴网址直接点「下一个」</b><span>点击 <a href="https://gemini.google.com/customize/connectors" target="_blank" rel="noreferrer">打开 Gemini 连接器 ↗</a> → 点 <code>+ Custom</code> → 将下方 <code>MCP Server URL</code> 粘贴进「MCP 服务器网址」框，<b>无需展开其他设置，直接点右下角「下一个 / Next」</b>（本机自动完成 Google 官方回调白名单注册）。</span></div></div>
+<div class="bind-sub" id="bindSub3"><span class="bind-num">3</span><div><b>粘贴 16 位核对码并保存为 OpenFilmCut</b><span>在弹出的等待页复制 <b>16 位核对编号</b> → 粘到下方 <b>第 2 栏（核对授权）</b> 点 <b>「核对并批准」</b> → 回等待页点「检查确认结果」，将连接器名称保存为 <b>OpenFilmCut</b>。右侧回执 <b>授权 = 已通过</b>、<b>工具同步 = 已同步</b> 即完成！</span></div></div>
 </div>
-<div class="bind-relink"><b>已有 OpenFilmCut 换新工程？</b> 在连接器页对已有 <code>OpenFilmCut</code> 先点 <code>Disconnect</code> 再点 <code>Connect</code>；若弹出页提示先交回调，复制该页框内 Google 回调地址粘到下方提交，再回该页按 <code>Ctrl+R</code> 刷新即可。</div>
+<div class="bind-relink"><b>已有 OpenFilmCut 换新工程？</b> 在连接器页对已有 <code>OpenFilmCut</code> 先点 <code>Disconnect</code> 再点 <code>Connect</code>，按提示粘回 16 位核对码即可（旧版手动连接器如需手动交回调，可展开下方兼容选项）。</div>
 </div>
 </details>
 <div id="setup" hidden>
 <div class="setup-links"><a id="connect" target="_blank" rel="noreferrer">打开 Gemini 连接器 (+ Custom) ↗</a><a href="https://gemini.google.com/devmode" target="_blank" rel="noreferrer">打开 Developer Mode (开入口 / Sync schema) ↗</a></div>
-<div class="field"><label for="connectorName">连接器名称（Connector Name）</label><button type="button" data-copy="connectorName">复制名称</button><input id="connectorName" readonly value="OpenFilmCut"></div>
-<div class="field"><label for="url">MCP Server URL</label><button type="button" data-copy="url">复制地址</button><input id="url" readonly></div>
+<div class="field"><label for="url">MCP Server URL（粘贴到 Gemini「MCP 服务器网址」直接点「下一个」）</label><button type="button" data-copy="url">复制地址</button><input id="url" readonly></div>
+<div class="field"><label for="connectorName">保存名称（Connector Name）</label><button type="button" data-copy="connectorName">复制名称</button><input id="connectorName" readonly value="OpenFilmCut"></div>
+<details class="manual-oauth" id="manualOAuthBox">
+<summary>兼容选项：手动填写客户端 ID 与回调 URI（自动注册默认无需展开）</summary>
 <div class="field"><label for="client">Client ID · 密钥留空</label><button type="button" data-copy="client">复制 ID</button><input id="client" readonly value="openfilm-project"></div>
-<div id="callback"><p>已有连接器若只显示 Disconnect，先断开再点 Connect。提交回调后刷新授权页。首次登记时，在 Additional settings 里点 Copy redirect URI，提交后再点 Next。请勿粘贴 MCP URL 或浏览器地址栏里的完整链接。</p>
-<div class="line"><input id="redirect" placeholder="粘贴 Google Redirect URI" autocomplete="off"><button id="submit">提交回调</button></div></div></div>
+<div id="callback"><p>仅在旧连接器提示先提交回调，或手动配置 Additional settings（Copy redirect URI）时使用。请勿粘贴 MCP URL 或浏览器地址栏里的完整链接。</p>
+<div class="line"><input id="redirect" placeholder="粘贴 Google Redirect URI" autocomplete="off"><button id="submit">提交回调</button></div></div>
+</details>
+</div>
 </div></div>
 <div class="step" id="two"><div class="number">2</div><div><h2>核对授权</h2><p id="auth">确认域名后，将等待页的 16 位编号粘贴到这里。</p>
 <div class="sync-action" id="devmodeSyncBox" hidden><a href="https://gemini.google.com/devmode" target="_blank" rel="noreferrer">打开 Gemini Developer Mode → Tool schemas 点 Sync schema ↗</a></div>

@@ -8,7 +8,7 @@ import { assertInsideWorkbench, WORKBENCH_ROOT, dataPaths } from './config.mjs';
 import { inspectStudio } from './studio.mjs';
 import { forgetGrants } from './remember-grant.mjs';
 import { projectBinding, projectGrantDir, saveLastProject } from './project-grant.mjs';
-import { activateLocalOidc, geminiRedirect, projectRedirectHint, loadOidcProvider, startLocalOidcGate } from './mcp-oidc.mjs';
+import { activateLocalOidc, geminiRedirect, projectRedirectHint, loadOidcProvider, readRegistrationRequest, replyDynamicRegistration, startLocalOidcGate } from './mcp-oidc.mjs';
 import { mcpReadScope, mcpReviewScope, projectReviewScope, projectEndpoint, sessionWindowMs } from './mcp-oauth.mjs';
 import { sampleVideos } from './city-draft.mjs';
 import { bindProjectSession } from './project-copy.mjs';
@@ -355,16 +355,52 @@ try {
     if (!values.fresh) presetRedirect = redirectCache(undefined,registration).read(origin);
   } else origin = values.origin ?? await quickOrigin(values.cloudflared, gate.url);
   if (cancelled || stopping) throw new Error('临时入口已关闭。');
+  terminal = assistant ? assistantConsole() : createOperatorConsole(process.stdin, process.stdout, () => void close());
+  const baseClientId = projectCopy ? 'openfilm-project' : 'openfilm-synthetic';
+  let autoRegisteredRedirect = null;
+  let resolveAutoRedirect;
+  const autoRedirectPromise = new Promise((r) => { resolveAutoRedirect = r; });
+  let resolveSessionReady;
+  let rejectSessionReady;
+  const sessionReadyPromise = new Promise((res, rej) => {
+    resolveSessionReady = res;
+    rejectSessionReady = rej;
+  });
+  sessionReadyPromise.catch(() => {});
   if (!presetRedirect) {
     const path = '/.well-known/oauth-protected-resource'+endpoint;
-    gate.stage((req, res) => {
+    gate.stage(async (req, res) => {
+      const urlPath = req.url?.split('?')[0] ?? '';
       const kind = req.url === endpoint ? 'preflight_mcp'
+        : urlPath === '/reg' ? 'register'
         : [path, '/.well-known/oauth-protected-resource'].includes(req.url) ? 'preflight_discovery' : null;
       if (kind) res.once('finish', () => diagnostic({ at: new Date().toISOString(), stage: kind, status: res.statusCode }));
       if (Date.now() >= stopAt || req.headers.origin) return res.writeHead(403).end();
+      if (urlPath === '/reg') {
+        if (req.method !== 'POST' || req.url !== '/reg') return res.writeHead(405, { allow: 'POST' }).end();
+        const parsed = await readRegistrationRequest(req, baseClientId);
+        if (!parsed.ok) {
+          return replyDynamicRegistration(res, parsed.status, {
+            error: parsed.error,
+            ...(parsed.description ? { error_description: parsed.description } : {}),
+          });
+        }
+        if (!autoRegisteredRedirect) {
+          autoRegisteredRedirect = parsed.primaryRedirectUri;
+          resolveAutoRedirect(parsed.primaryRedirectUri);
+        }
+        let liveSession;
+        try {
+          liveSession = await sessionReadyPromise;
+        } catch {
+          return res.writeHead(503).end();
+        }
+        const meta = await liveSession.registerDynamicClient(parsed);
+        return replyDynamicRegistration(res, 201, meta);
+      }
       // A browser can reach /auth before the operator has pinned the callback.
       // Do not store the query. Reloading still requires the exact locally pinned URI.
-      if (req.method === 'GET' && req.url.split('?')[0] === '/auth') {
+      if (req.method === 'GET' && urlPath === '/auth') {
         const hint = projectCopy && values.existing && projectRedirectHint(new URL(req.url,origin).searchParams, origin+endpoint);
         const guidance = hint
           ? `<p>仅在你刚刚从 Gemini 的 OpenFilmCut 主动点击连接时继续。请核对后只复制下方 Google 回调地址。</p>
@@ -380,11 +416,11 @@ try {
           <p>看到「回调已接受」后，回到本页按 Ctrl+R 刷新，继续核对编号。</p>
           <p>如果本次请求已过期，请从 Gemini 重新点 Connect。请勿分享本页完整网址。</p></html>`);
       }
-      // Gemini can discover an OAuth server as soon as its URL is typed.
-      // Grant endpoints stay closed until the operator supplies the exact redirect.
+      // Gemini discovers the OAuth server + registration_endpoint as soon as its URL is typed.
       if (req.url === '/.well-known/oauth-authorization-server' && req.method === 'GET') {
         return res.writeHead(200, { 'content-type':'application/json' }).end(JSON.stringify({
           issuer:origin, authorization_endpoint:origin+'/auth', token_endpoint:origin+'/token',
+          registration_endpoint:origin+'/reg',
           revocation_endpoint:origin+'/token/revocation', response_types_supported:['code'],
           grant_types_supported:['authorization_code','refresh_token'], scopes_supported:[requestedScope],
           token_endpoint_auth_methods_supported:['none'], code_challenge_methods_supported:['S256'],
@@ -400,30 +436,44 @@ try {
       }
       return res.writeHead(404).end();
     });
-    console.log(`回调准备 ${gate.url}\nMCP 地址 ${origin + endpoint}\n关闭时间 ${expiresAt ?? '停止工作台时'}\n在 Gemini 复制 Redirect URI 后，粘贴到此处并回车。`);
-    status({ phase: 'awaiting_redirect', mcpUrl: origin + endpoint, expiresAt });
+    console.log(`回调准备 ${gate.url}\nMCP 地址 ${origin + endpoint}\n关闭时间 ${expiresAt ?? '停止工作台时'}\n在 Gemini 粘贴 MCP 地址点击「下一个」自动注册，或手动粘贴 Redirect URI 后回车。`);
+    status({ phase: 'awaiting_redirect', mcpUrl: origin + endpoint, autoRegister: true, expiresAt });
   }
-  terminal = assistant ? assistantConsole() : createOperatorConsole(process.stdin, process.stdout, () => void close());
   let redirectUri = presetRedirect;
   while (!redirectUri && !stopping) {
-    const input = await terminal.next('Redirect URI> ');
+    const input = await Promise.race([
+      terminal.next('Redirect URI> '),
+      autoRedirectPromise.then((uri) => ({ autoUri: uri })),
+    ]);
+    if (input && typeof input === 'object' && input.autoUri) {
+      redirectUri = input.autoUri;
+      break;
+    }
     if (input === 'quit') { await close(); break; }
     try { redirectUri = geminiRedirect(input); }
     catch { terminal.notify('请粘贴 Gemini 的完整 HTTPS Redirect URI。'); }
   }
-  if (!stopping) {
+  if (!stopping && redirectUri) {
     if (values.remember && !projectCopy && values.fresh) forgetGrants();
     if (values.ngrok && !presetRedirect) rememberRedirect = () => redirectCache(undefined,registration).save(origin,redirectUri);
-    session = await activateLocalOidc({ gate, readProject, previewImages, origin, redirectUri, projectCopy, autoApply, remember:values.remember, ttlMs: stopAt - Date.now(),
-      ...(continuous && {binding:rememberProject.binding,storeDir:projectGrantDir(values.copy)}),
-      notify: ({ receipt, scope, expiresAt }) => assistant ? report({ type: 'pending', expiresAt }) : terminal.notify(`待确认编号 ${receipt} · ${scope}`),
-      record: diagnostic, trace: diagnostic, submitReview: correction?.submit ?? review?.submit,
-      onValidated: correction?.onValidated,
-    });
-    if (stopping) await session.close();
-    else {
+    try {
+      session = await activateLocalOidc({ gate, readProject, previewImages, origin, redirectUri, projectCopy, autoApply, dynamicRegistration: true, remember:values.remember, ttlMs: stopAt - Date.now(),
+        ...(continuous && {binding:rememberProject.binding,storeDir:projectGrantDir(values.copy)}),
+        notify: ({ receipt, scope, expiresAt }) => assistant ? report({ type: 'pending', expiresAt }) : terminal.notify(`待确认编号 ${receipt} · ${scope}`),
+        record: diagnostic, trace: diagnostic, submitReview: correction?.submit ?? review?.submit,
+        onValidated: correction?.onValidated,
+      });
+    } catch (err) {
+      rejectSessionReady(err);
+      throw err;
+    }
+    if (stopping) {
+      rejectSessionReady(new Error('stopped'));
+      await session.close();
+    } else {
+      resolveSessionReady(session);
       gate.server.once('close', () => { if (!localOnly) void close(Date.now() >= stopAt ? 'timeout' : 'listener_exit'); });
-      status({ phase: 'oauth_ready', mcpUrl: session.mcpUrl, reused: Boolean(values.ngrok && presetRedirect), expiresAt });
+      status({ phase: 'oauth_ready', mcpUrl: session.mcpUrl, reused: Boolean(values.ngrok && presetRedirect), autoRegistered: Boolean(autoRegisteredRedirect), expiresAt });
       console.log(`回环转发 ${gate.url}\nMCP 地址 ${session.mcpUrl}\n公开客户端 ID ${session.clientId}\n关闭时间 ${expiresAt ?? '停止工作台时'}`);
       console.log('核对浏览器等待页上的编号，再输入 approve <编号>。输入 quit 关闭并撤销。');
       if (review && !assistant) console.log('已启用合成工程待审。输入 editor 打开本机编辑器。');
@@ -439,6 +489,8 @@ try {
         } else terminal.notify(approvalFeedback(input, session.approve));
       }
     }
+  } else {
+    rejectSessionReady(new Error('stopped'));
   }
 } catch {
   if (stopping) await stopping;
