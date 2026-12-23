@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { isInside, OPENFILM_DIR, WORKBENCH_ROOT, runtimes } from './config.mjs';
-import { cleanupProjectCopies, prepareProjectCopyAsync, projectCopyInfo, sessionRoot } from './project-copy.mjs';
+import { cleanupProjectCopies, prepareProjectCopyAsync, processStartedAt, projectCopyInfo, sessionRoot } from './project-copy.mjs';
 import { lastProject } from './project-grant.mjs';
 import { serve } from './gemini-assistant.mjs';
 import { projectController } from './project-assistant.mjs';
@@ -229,7 +229,7 @@ export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, p
       }
       current = {copy};
       try {
-        writeFileSync(ownerFileOf(copy), JSON.stringify({ pid: process.pid }));
+        writeFileSync(ownerFileOf(copy), JSON.stringify({ pid: process.pid, startedAt: processStartedAt(process.pid) ?? Date.now(), ownerNonce: randomUUID() }), { flag: 'wx' });
         // If a previous cmd.exe window was closed with `X`, its detached Studio may still be alive;
         // `launcher.mjs start --no-open` is idempotent and adopts/verifies our exact copy Studio.
         await run(runtimes().node ?? process.execPath, [join(WORKBENCH_ROOT,'src/launcher.mjs'),'start','--no-open'],

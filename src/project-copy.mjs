@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { renameSync } from 'node:fs';
 import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync, openSync, readSync, closeSync } from 'node:fs';
 import { copyFile, open } from 'node:fs/promises';
@@ -295,18 +296,45 @@ export async function prepareProjectCopyAsync(source, { onProgress, signal } = {
   try {
     for (const {rel,size} of sourceFiles) {
       throwIfAborted(signal);
-      const hash = await digestAsync(from(rel), signal);
       const path = assertInsideWorkbench(paths,join(folder,rel));
       mkdirSync(dirname(path),{recursive:true});
-      await copyFile(from(rel),path,constants.COPYFILE_EXCL);
-      if (await digestAsync(path, signal)!==hash) throw Error('复制中原工程发生变化。');
-      files.push({rel,hash});
-      copiedBytes += size;
+      const sourceHandle = await open(from(rel), 'r');
+      let targetHandle;
+      const hash = createHash('sha256');
+      let fileBytes = 0;
+      try {
+        const before = await sourceHandle.stat({ bigint: true });
+        if (!before.isFile() || before.nlink !== 1n || Number(before.size) !== size) throw Error('复制中原工程发生变化。');
+        targetHandle = await open(path, 'wx');
+        const buffer = Buffer.allocUnsafe(1024 * 1024);
+        for (;;) {
+          throwIfAborted(signal);
+          const { bytesRead } = await sourceHandle.read(buffer, 0, buffer.length, null);
+          if (!bytesRead) break;
+          const chunk = buffer.subarray(0, bytesRead);
+          hash.update(chunk);
+          let written = 0;
+          while (written < bytesRead) {
+            const result = await targetHandle.write(chunk, written, bytesRead - written, null);
+            if (!result.bytesWritten) throw Error('工程副本写入失败。');
+            written += result.bytesWritten;
+          }
+          fileBytes += bytesRead;
+          copiedBytes += bytesRead;
+          report(rel);
+        }
+        const after = await sourceHandle.stat({ bigint: true });
+        const targetStat = await targetHandle.stat({ bigint: true });
+        const stable = before.dev === after.dev && before.ino === after.ino && before.size === after.size
+          && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
+        if (!stable || fileBytes !== Number(before.size) || targetStat.size !== before.size) throw Error('复制中原工程发生变化。');
+      } finally {
+        await targetHandle?.close();
+        await sourceHandle.close();
+      }
+      files.push({rel,hash:hash.digest('hex')});
       done++;
       report(rel);
-    }
-    for (const {rel,hash} of files) {
-      if (await digestAsync(from(rel), signal) !== hash) throw Error('复制中原工程发生变化。');
     }
     if (!hasFilm) {
       throwIfAborted(signal);
@@ -346,6 +374,30 @@ export async function prepareProjectCopyAsync(source, { onProgress, signal } = {
 const REVIEW_COPY_ID = /^review-[a-zA-Z0-9_-]{6}$/;
 export const DEFAULT_COPY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
+export function processStartedAt(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  try {
+    if (process.platform === 'win32') {
+      const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')`],
+        { encoding: 'utf8', windowsHide: true, timeout: 2500 }).trim();
+      const timestamp = Date.parse(output);
+      return Number.isFinite(timestamp) ? timestamp : null;
+    }
+    const output = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 2500 }).trim();
+    const timestamp = Date.parse(output);
+    return Number.isFinite(timestamp) ? timestamp : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isAssistantOwnerLive(owner, { modifiedAt, startedAt = Number.isFinite(owner?.startedAt) ? owner.startedAt : processStartedAt(owner?.pid), alive = pidAlive } = {}) {
+  if (!Number.isInteger(owner?.pid) || !alive(owner.pid)) return false;
+  if (!Number.isFinite(modifiedAt) || !Number.isFinite(startedAt)) return true;
+  return modifiedAt + 2000 >= startedAt;
+}
+
 function hasLiveAssistantOwner(copyDir) {
   const ownerFile = join(copyDir, 'assistant-owner.json');
   const stat = lstatSync(ownerFile, { throwIfNoEntry: false });
@@ -353,7 +405,7 @@ function hasLiveAssistantOwner(copyDir) {
   if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) return true;
   try {
     const raw = JSON.parse(readFileSync(ownerFile, 'utf8'));
-    return Number.isInteger(raw?.pid) && pidAlive(raw.pid);
+    return isAssistantOwnerLive(raw, { modifiedAt: stat.mtimeMs });
   } catch {
     return false;
   }
@@ -431,7 +483,12 @@ export async function cleanupProjectCopies(options = {}) {
     try {
       const studio = await inspectStudio(dataPaths(copyDir));
       if (studio.running || studio.alive.length) { keep('running-studio'); continue; }
-      desktopProjects ??= registeredDesktopProjects();
+      if (!desktopProjects) {
+        desktopProjects = registeredDesktopProjects().catch((error) => {
+          desktopProjects = undefined;
+          throw error;
+        });
+      }
       if ((await desktopProjects).some(path => isInside(copyDir, path))) { keep('desktop-project'); continue; }
     } catch {
       keep('studio-check-failed'); continue;

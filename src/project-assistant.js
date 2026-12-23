@@ -411,7 +411,7 @@ function render(s) {
   if(s.offline) $('planText').value='';
   const locked = !!s.run && !retry;
   $('continuousOption').hidden = !s.info.pickerUrl;
-  if (first || locked || justForgot) $('continuous').checked = !!s.info.continuous;
+  if (first || locked || justForgot) $('continuous').checked = first && !!s.info.pickerUrl ? true : !!s.info.continuous;
   $('continuous').disabled = locked;
   $('autoApplyOption').hidden = true;
   $('autoApply').checked = !!s.info.autoApply;

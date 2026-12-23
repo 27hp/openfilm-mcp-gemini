@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { assertInsideWorkbench, WORKBENCH_ROOT } from '../src/config.mjs';
 import { saveCopyAsProject, saveReviewCopy } from '../src/desktop-copy.mjs';
-import { prepareProjectCopyAsync, sessionRoot } from '../src/project-copy.mjs';
+import { isAssistantOwnerLive, prepareProjectCopyAsync, sessionRoot } from '../src/project-copy.mjs';
 
 const root = join(WORKBENCH_ROOT, 'tests', '.tmp');
 const revision = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16);
@@ -122,4 +122,20 @@ test('refuses source and destination junctions', (t) => {
   symlinkSync(referent, libraryLink, type);
   assert.throws(() => saveReviewCopy({ ...args, library: libraryLink }), /符号链接或目录联接/);
   assert.deepEqual(readdirSync(referent), []);
+});
+
+test('streams large copy bytes once and rejects a reused owner pid', async (t) => {
+  const source = mkdtempSync(join(root, 'stream-copy-'));
+  t.after(() => rmSync(assertInsideWorkbench({ data: root }, source), { recursive: true, force: true }));
+  const bytes = Buffer.alloc(3 * 1024 * 1024 + 17, 7);
+  writeFileSync(join(source, 'film.html'), bytes);
+  const progress = [];
+  const copy = await prepareProjectCopyAsync(source, { onProgress: event => progress.push(event) });
+  t.after(() => rmSync(assertInsideWorkbench({ data: sessionRoot }, copy.paths.data), { recursive: true, force: true }));
+  const total = bytes.length;
+  assert.ok(progress.some(event => event.copiedBytes > 0 && event.copiedBytes < total));
+  assert.equal(progress.at(-1).copiedBytes, total);
+  assert.equal(progress.at(-1).done, progress.at(-1).total);
+  assert.equal(isAssistantOwnerLive({ pid: 7 }, { alive: () => true, modifiedAt: 1000, startedAt: 5000 }), false);
+  assert.equal(isAssistantOwnerLive({ pid: 7 }, { alive: () => true, modifiedAt: 5000, startedAt: 5000 }), true);
 });

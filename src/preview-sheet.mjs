@@ -6,6 +6,7 @@ import { copyFileSync, lstatSync, mkdirSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertInsideWorkbench, buildEnv, OPENFILM_DIR, runtimes } from './config.mjs';
+import { projectCopyInfo } from './project-copy.mjs';
 
 const WORKER = fileURLToPath(new URL('./preview-sheet-worker.mjs', import.meta.url));
 const MARKER = '__PREVIEW_SHEET__';
@@ -25,12 +26,16 @@ export async function generatePreviewSheet(folder, {
   timeoutMs = 120000,
   openfilmDir = OPENFILM_DIR,
 } = {}) {
+  if (typeof data !== 'string' || !data) throw Error('Project data path is required.');
+  const copyId = data.replace(/[\\/]data[\\/]$/, '').split(/[\\/]/).pop();
+  const copy = projectCopyInfo(copyId);
+  if (copy.paths.data !== data || copy.folder !== folder) throw Error('Preview output must stay inside the active isolated project.');
   if (typeof folder !== 'string' || !folder) throw Error('缺少工程副本路径。');
   if (signal?.aborted) throw Error('已取消导出。');
   const safeFolder = assertInsideWorkbench({ data: folder }, folder, '工程副本');
   const rt = runtimes(openfilmDir);
   const node = rt.node ?? process.execPath;
-  const env = buildEnv({ data: data ?? safeFolder, openfilmDir });
+  const env = buildEnv({ data: copy.paths, openfilmDir });
   const frames = Math.min(24, Math.max(1, Math.round(Number(count) || 12)));
 
   const payload = await new Promise((resolve, reject) => {
