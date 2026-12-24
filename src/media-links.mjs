@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, parse, resolve, sep } from 'node:path';
 import { assertInsideWorkbench, isInside, OPENFILM_DIR, WORKBENCH_ROOT } from './config.mjs';
@@ -37,11 +37,11 @@ function checkedSource(path, directory, refs) {
   } catch { return null; }
 }
 
-function filmSources(folder) {
+function filmSources(folder, importing = false) {
   const film = assertInsideWorkbench({ data: folder }, join(folder, 'film.html'));
   const stat = lstatSync(film, { throwIfNoEntry: false });
   if (!stat) return [];
-  if (!stat.isFile() || stat.nlink !== 1) throw Error('工程内不能使用链接。');
+  if (!stat.isFile() || (!importing && stat.nlink !== 1)) throw Error('工程中的「film.html」必须是普通文件，请恢复工程文件后重试。');
   const text = readFileSync(film, 'utf8');
   const { value } = native('plugins/film/lib/film-doc.mjs').readFilmFile(text);
   if (value) return value.tracks.flatMap(t => [...(t.clips ?? []), t.captions].map(c => c?.src).filter(Boolean));
@@ -50,6 +50,56 @@ function filmSources(folder) {
     const path = m[1].split(/[?#]/)[0];
     try { return decodeURIComponent(path); } catch { return path; }
   });
+}
+
+// Resolve exactly one filesystem link. A junction only delegates the individual
+// files used by the film, never its whole tree or any future children.
+export function sourceMediaLinks(folder) {
+  const refs = native('src/media-links.mjs');
+  const entries = [];
+  let used;
+  function add(name, to) {
+    entries.push({ name, to, directory: false, added: Date.now() });
+  }
+  function hardlink(name, file) {
+    const real = checkedSource(file, false, refs);
+    if (!real) return false;
+    add(name, real);
+    return true;
+  }
+  function symlink(rel) {
+    used ??= new Map(filmSources(folder, true).map(src => {
+      const name = src.replace(/\\/g, '/').replace(/^\.?\//, '');
+      return [key(name), name];
+    }));
+    const prefix = key(rel);
+    let target;
+    for (const [id, src] of used) {
+      if (id !== prefix && !id.startsWith(prefix + '/')) continue;
+      const tail = src.slice(rel.length);
+      const name = rel + tail;
+      const fail = reason => {
+        throw Error('工程中的「' + name + '」经过符号链接或目录联接，' + reason +
+          '。请在 OpenFilm 桌面版中重新关联并授权原素材，或将实际文件复制到工程后重试。');
+      };
+      if (!ASSET_PATTERN.test(name)) fail('不支持该文件扩展名');
+      if (name.split('/').some(part => !part || part.startsWith('.') || part.includes(':'))) fail('引用路径不安全');
+      if (!target) {
+        const file = join(folder, rel);
+        let raw;
+        try { raw = readlinkSync(file); } catch { fail('链接已失效或无法读取'); }
+        if (/^[\\/]{2}/.test(raw) || (!isAbsolute(raw) && /^[a-z]:/i.test(raw))) fail('不允许网络或设备路径');
+        target = resolve(dirname(file), raw);
+      }
+      const path = tail ? join(target, tail.slice(1)) : target;
+      if (!localPath(path) || isInside(sessions, path)) fail('目标路径不安全或位于工作台副本中');
+      if (!refs.linkAllowed(path)) fail('目标尚未获得 OpenFilm 桌面版外链授权');
+      const real = checkedSource(path, false, refs);
+      if (!real) fail('目标已失效、类型不支持或包含嵌套链接');
+      add(name, real);
+    }
+  }
+  return { entries, hardlink, symlink };
 }
 
 // Physical names stay local to readers. Use the installed OpenFilm's alias matching and
@@ -137,17 +187,26 @@ function writeChanged(path, value) {
 }
 
 // Only the isolated copy's home is written, never the user's OpenFilm links.json.
-export function syncProjectMedia(folder, paths, { normalize = false } = {}) {
+export function syncProjectMedia(folder, paths, { normalize = false, imported = [] } = {}) {
   if (dirname(paths.data) !== sessions || dirname(folder) !== paths.library) throw Error('仅能同步独立副本的素材外链。');
   const manifest = assertInsideWorkbench(paths, join(folder, MEDIA_LINKS));
   const permissions = assertInsideWorkbench(paths, join(paths.home, 'links.json'));
-  if (!lstatSync(manifest, { throwIfNoEntry: false }) && !lstatSync(permissions, { throwIfNoEntry: false })) return;
-  const { entries } = projectMedia(folder);
+  if (imported.length) {
+    // Physical source files take precedence over stale native aliases.
+    const existing = native('src/media-links.mjs').mediaReferences(folder);
+    writeChanged(manifest, [...imported, ...existing]);
+  }
+  if (!lstatSync(manifest, { throwIfNoEntry: false }) && !lstatSync(permissions, { throwIfNoEntry: false })) return [];
+  const { entries, has } = projectMedia(folder);
+  for (const { name } of imported) {
+    if (!has(name)) throw Error('工程中的「' + name + '」外链已失效，请在 OpenFilm 中重新关联并授权后重试。');
+  }
   for (const { name } of entries) {
     mkdirSync(assertInsideWorkbench({ data: folder }, dirname(join(folder, name))), { recursive: true });
   }
   if (normalize && lstatSync(manifest, { throwIfNoEntry: false })) writeChanged(manifest, entries);
   writeChanged(permissions, { places: [...new Set(entries.map(e => e.to))].sort() });
+  return entries;
 }
 
 export async function listProjectFiles(project, listFiles) {

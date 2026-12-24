@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { bindDesktopProject, createAutoApplier, prepareAutoApplyProject } from '../src/auto-apply.mjs';
 import { sampleVideos } from '../src/city-draft.mjs';
-import { resolveProjectFolder } from '../src/city-cut.mjs';
+import { resolveProjectFolder, startCityCut } from '../src/city-cut.mjs';
 import { assertInsideWorkbench, OPENFILM_DIR, WORKBENCH_ROOT } from '../src/config.mjs';
 import { saveCopyAsProject } from '../src/desktop-copy.mjs';
 import { generateProjectKeyframes } from '../src/keyframes.mjs';
@@ -15,7 +15,7 @@ import { MEDIA_LINKS, projectMedia } from '../src/media-links.mjs';
 import { generatePreviewSheet } from '../src/preview-sheet.mjs';
 import { cleanupProjectCopies, digest, prepareProjectCopy, prepareProjectCopyAsync, projectCopyInfo, sessionRoot } from '../src/project-copy.mjs';
 import { createCreativeCheck } from '../src/trailer-check.mjs';
-import { makeMedia, runLauncher } from './helpers.mjs';
+import { launchBrowser, makeMedia, runLauncher } from './helpers.mjs';
 
 const temp = join(WORKBENCH_ROOT, 'tests', '.tmp');
 const ref = (name, to, directory = false) => ({ name, to, directory, added: 123456 });
@@ -179,3 +179,183 @@ test('media-only project expands native folder aliases without delegating symlin
   put(join(source, 'film.html'), film('assets/link.mp4'));
   assert.throws(() => prepareProjectCopy(source), /assets\/link\.mp4/);
 });
+
+function hardlink(original, path) {
+  mkdirSync(dirname(path), { recursive: true });
+  linkSync(original, path);
+  assert.ok(lstatSync(path).nlink > 1);
+}
+
+const directoryLink = (target, path) => symlinkSync(target, path, process.platform === 'win32' ? 'junction' : 'dir');
+
+// Windows without Developer Mode only permits directory junctions. In that
+// case reference the same file through a real junction to its parent.
+function linkedAsset(source, name, target) {
+  const path = join(source, name);
+  try {
+    symlinkSync(target, path, 'file');
+    return name;
+  } catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
+    const dir = name.split('.')[0];
+    directoryLink(dirname(target), join(source, dir));
+    return dir + '/' + basename(target);
+  }
+}
+
+function independent(source, folder, rel) {
+  const path = join(folder, rel);
+  const stat = lstatSync(path, { bigint: true });
+  assert.ok(stat.isFile());
+  assert.equal(stat.nlink, 1n);
+  assert.notEqual(stat.ino, statSync(join(source, rel), { bigint: true }).ino);
+  assert.equal(digest(path), digest(join(source, rel)));
+}
+
+test('both copy paths isolate hardlinked code, metadata and unapproved assets, and merge approved aliases', async t => {
+  const { root, source, external, home } = setup(t);
+  const inputs = {
+    'captions.vtt': 'WEBVTT\n', 'scenes/a.html': 'scene', 'shared/a.js': 'shared', 'mg/a.js': 'mg',
+    'titles/a.html': 'title', 'transitions/a.html': 'transition', '.openfilm/settings.json': '{}',
+    'assets/local.mp4': 'local', 'assets/候选.mp4': 'candidate',
+  };
+  const virtual = ref('assets/native.mp4', join(external, 'native.mp4'));
+  for (const [rel, data] of Object.entries({ ...inputs, [MEDIA_LINKS]: JSON.stringify([virtual]), 'assets/empty/.gitkeep': '' })) {
+    const original = join(root, 'originals', rel);
+    put(original, data);
+    hardlink(original, join(source, rel));
+  }
+  put(virtual.to, 'native');
+  put(join(external, 'take.mp4'), 'take');
+  put(join(external, 'sub.vtt'), 'WEBVTT\n');
+  const sub = linkedAsset(source, 'assets/sub.vtt', join(external, 'sub.vtt'));
+  inputs['film.html'] = film('assets/camera/take.mp4').replace('</body>', '<section><track kind="captions" src="' + sub + '"></section></body>');
+  put(join(root, 'originals/film.html'), inputs['film.html']);
+  hardlink(join(root, 'originals/film.html'), join(source, 'film.html'));
+  const approved = join(source, 'assets/approved.mp4');
+  hardlink(virtual.to, approved);
+  put(join(home, 'links.json'), JSON.stringify({ places: [external, approved] }));
+  symlinkSync(external, join(source, 'assets/camera'), process.platform === 'win32' ? 'junction' : 'dir');
+  for (const prepare of [prepareProjectCopy, prepareProjectCopyAsync]) {
+    const copy = await prepare(source);
+    t.after(() => remove(sessionRoot, copy.paths.data));
+    for (const rel of Object.keys(inputs)) independent(source, copy.folder, rel);
+    assert.ok(!existsSync(join(copy.folder, 'assets/empty/.gitkeep')));
+    const manifest = join(copy.folder, MEDIA_LINKS);
+    assert.equal(lstatSync(manifest).nlink, 1);
+    const expected = { 'assets/approved.mp4': approved, 'assets/camera/take.mp4': join(external, 'take.mp4'),
+      [sub]: join(external, 'sub.vtt'), [virtual.name]: virtual.to };
+    assert.deepEqual(Object.fromEntries(json(manifest).map(e => [e.name, e.to])), expected);
+    assert.deepEqual(json(join(copy.paths.home, 'links.json')).places, Object.values(expected).sort());
+    for (const rel of Object.keys(expected)) assert.ok(!existsSync(join(copy.folder, rel)));
+    assert.deepEqual(json(join(source, MEDIA_LINKS)), [virtual]);
+  }
+});
+
+test('invalid links and unsupported entries report only the relative path, reason and remedy', async t => {
+  const { root, source, external } = setup(t);
+  const rel = 'assets/camera';
+  mkdirSync(join(source, 'assets'), { recursive: true });
+  put(join(external, 'real.mp4'), 'media');
+  directoryLink(external, join(external, 'nested'));
+  const cases = [
+    [rel, join(external, 'missing'), /符号链接.*失效/],
+    [rel, join(external, 'nested'), /符号链接.*嵌套/],
+    [rel, root, /符号链接.*授权/],
+    [rel, sessionRoot, /符号链接.*副本/],
+    ['.openfilm/settings.json', root, /符号链接/],
+    ['scenes', external, /符号链接/],
+    ['.openfilm/id', external, /符号链接/],
+    ['assets/.gitkeep', null, /点号.*隐藏文件/],
+    ['assets/movie.xyz', null, /不支持/],
+  ];
+  for (const [name, to, reason] of cases) {
+    const alias = name === rel ? rel + '/real.mp4' : name;
+    put(join(source, 'film.html'), film(alias));
+    const file = join(source, name);
+    mkdirSync(dirname(file), { recursive: true });
+    if (to) directoryLink(to, file);
+    else put(file, 'nonempty');
+    const matches = e => e.message.includes('「' + alias + '」') && reason.test(e.message)
+      && /请.*重试/.test(e.message) && !e.message.includes(root) && !/[a-z]:[\\/]/i.test(e.message);
+    assert.throws(() => prepareProjectCopy(source), matches);
+    await assert.rejects(prepareProjectCopyAsync(source), matches);
+    unlinkSync(file);
+  }
+});
+
+for (const card of [true, false]) {
+  test('picker ' + (card ? 'card with mixed links' : 'manual path with hardlinks') + ' retains all video candidates in Gemini', { timeout: 60000 }, async t => {
+    const { root, source, external, home } = setup(t);
+    const originals = makeMedia(external);
+    const first = join(originals, 'clip-a.mp4'), second = join(originals, 'clip-b.mp4');
+    const candidate = 'assets/镜头/初剪.mp4', extra = 'assets/候选.mp4';
+    const approved = join(source, candidate);
+    hardlink(second, approved);
+    hardlink(first, join(source, extra));
+    put(join(home, 'links.json'), JSON.stringify({ places: [external, approved] }));
+    const used = card ? linkedAsset(source, 'assets/上轨.mp4', first) : 'assets/上轨.mp4';
+    put(join(source, 'film.html'), film(used));
+    if (card) {
+      directoryLink(join(root, 'absent'), join(source, 'assets/未引用'));
+    } else hardlink(first, join(source, used));
+    const fingerprint = () => [first, second, approved, join(source, extra), join(source, used),
+      join(source, 'film.html'), join(home, 'links.json')].map(path => {
+      const st = lstatSync(path, { bigint: true });
+      return [digest(path), st.ino, st.mtimeNs, st.nlink];
+    });
+    const before = fingerprint();
+    const picker = await startCityCut(0, { projectsRoot: root, autoApply: false });
+    let context, copyRoot;
+    try {
+      ({ context } = await launchBrowser(join(root, 'browser')));
+      const page = await context.newPage();
+      page.setDefaultTimeout(15000);
+      await page.goto(picker.url);
+      const key = await page.locator('meta[name="local-key"]').getAttribute('content');
+      const submit = async () => {
+        if (card) await page.getByRole('button', { name: /外链剪辑/ }).click();
+        else {
+          await page.locator('#folderInput').fill('"' + join(source, 'film.html') + '"');
+          await page.locator('#toggle').click();
+        }
+      };
+      const bad = join(source, card ? 'assets/错误' : 'assets/.hidden');
+      if (card) {
+        directoryLink(root, bad);
+        put(join(source, 'film.html'), film('assets/错误/denied.mp4'));
+      } else put(bad, 'hidden');
+      await submit();
+      const alert = page.locator('#error');
+      await alert.waitFor();
+      const message = await alert.innerText();
+      assert.match(message, card ? /assets\/错误\/denied\.mp4.*符号链接.*授权.*请.*重试/ : /assets\/\.hidden.*点号.*请.*重试/);
+      assert.ok(!message.includes(root));
+      unlinkSync(bad);
+      if (card) put(join(source, 'film.html'), film(used));
+      const ready = fingerprint();
+      await submit();
+      await page.locator('#title').filter({ hasText: '外链剪辑' }).waitFor();
+      const { folder } = await (await fetch(picker.url + '/status', {
+        headers: { 'x-local-key': key, origin: picker.url }, signal: AbortSignal.timeout(5000),
+      })).json();
+      copyRoot = dirname(dirname(folder));
+      const { paths } = projectCopyInfo(basename(copyRoot));
+      const reader = await bindDesktopProject(folder, { paths });
+      const summary = await callProjectTool(reader, 'get_project_summary');
+      assert.deepEqual(summary.assets.map(a => a.path).sort(), [used, candidate, extra].sort());
+      assert.equal(summary.assets.find(a => a.path === candidate).dur, 6);
+      assert.doesNotMatch(JSON.stringify(summary), /private-originals|linked-media-|[a-z]:[\\/]/i);
+      assert.ok(!existsSync(join(folder, candidate)));
+      independent(source, folder, extra);
+      if (card) assert.equal(projectMedia(folder).resolve(used), first);
+      else independent(source, folder, used);
+      assert.deepEqual(fingerprint(), ready);
+      assert.deepEqual(ready.slice(0, 5), before.slice(0, 5));
+      assert.ok(!existsSync(join(source, MEDIA_LINKS)));
+    } finally {
+      try { await context?.close(); } finally { await picker.close(); }
+      if (copyRoot) remove(sessionRoot, copyRoot);
+    }
+  });
+}

@@ -376,7 +376,7 @@ test('linked assets root reports only the project-relative directory', async t =
   writeFileSync(join(source, 'film.html'), '<html></html>');
   symlinkSync(external, join(source, 'assets'), process.platform === 'win32' ? 'junction' : 'dir');
   await assert.rejects(prepareProjectCopyAsync(source), {
-    message: '工程中的「assets」是文件系统链接。请在 OpenFilm 中将实际素材复制到工程并保存后重试。',
+    message: '工程中的「assets」是符号链接或目录联接。请将其替换为普通文件或实际目录后重试。',
   });
 });
 
@@ -389,9 +389,9 @@ async function checkImportAlerts(page, source, external, submit) {
     await alert.waitFor();
     assert.equal(await alert.innerText(), message);
   }
-  const link = join(dir, '外景');
+  const link = join(source, 'scenes');
   symlinkSync(external, link, process.platform === 'win32' ? 'junction' : 'dir');
-  await blocked('工程中的「assets/镜头/外景」是文件系统链接。请在 OpenFilm 中将实际素材复制到工程并保存后重试。');
+  await blocked('工程中的「scenes」是符号链接或目录联接。请将其替换为普通文件或实际目录后重试。');
   unlinkSync(link);
   const dotDir = join(dir, '.cache');
   mkdirSync(dotDir);
