@@ -97,6 +97,18 @@ async function setup(t,tunnel) {
   return {root,home,prepare,tunnels,workers,argsList,cached:()=>cached};
 }
 
+async function checkGatewayReadiness(loopback) {
+  const ready = await fetch(loopback + '/');
+  assert.equal(ready.status, 200);
+  assert.equal(ready.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.match(await ready.text(), /OpenFilm MCP 网关已就绪！.*已完成当前浏览器的 ngrok 访问预热，请关闭此标签页并回到 Gemini 连接 @OpenFilmCut。/);
+  const head = await fetch(loopback + endpoint, { method: 'HEAD', headers: { origin } });
+  assert.equal(head.status, 401);
+  assert.match(head.headers.get('www-authenticate'), /^Bearer resource_metadata=/);
+  assert.equal(head.headers.get('access-control-allow-origin'), origin);
+  assert.equal(await head.text(), '');
+}
+
 async function cors(url) {
   for (const path of ['/.well-known/oauth-authorization-server','/.well-known/openid-configuration',
     '/.well-known/oauth-protected-resource','/.well-known/oauth-protected-resource/project/mcp',
@@ -107,6 +119,7 @@ async function cors(url) {
     assert.equal(res.headers.get('vary'),'Origin');
     assert.match(res.headers.get('access-control-allow-headers'),/MCP-Protocol-Version/);
     assert.match(res.headers.get('access-control-expose-headers'),/WWW-Authenticate/);
+    if (path === endpoint) assert.match(res.headers.get('access-control-allow-methods'), /HEAD/);
     for (const method of ['OPTIONS',path.startsWith('/.well-known')?'GET':'POST'])
       assert.equal((await fetch(url+path,{method,headers:{origin:evil}})).status,403);
     if (path.startsWith('/.well-known')) {
@@ -127,13 +140,7 @@ test('workbench OAuth: ngrok collision, empty DCR, local approval, switch, refre
   assert.ok(tunnels[1].at-tunnels[0].at>=1490);
   assertReleased(tunnels[0]);
   const loopback=tunnels[1].url;
-  const ready = await fetch(loopback + '/');
-  assert.equal(ready.status, 200);
-  assert.match(await ready.text(), /OpenFilm MCP 网关已就绪/);
-  const head = await fetch(loopback + endpoint, { method: 'HEAD' });
-  assert.equal(head.status, 401);
-  assert.match(head.headers.get('www-authenticate'), /^Bearer resource_metadata=/);
-  assert.equal(await head.text(), '');
+  await checkGatewayReadiness(loopback);
   const { ngrok } = await a.snapshot();
   assert.equal(typeof ngrok.systemConfigDetected, 'boolean');
   assert.ok(!Object.hasOwn(ngrok, 'binaryPath'));
@@ -174,6 +181,7 @@ test('workbench OAuth: ngrok collision, empty DCR, local approval, switch, refre
     });
   } finally { await context.close(); }
   await a.until(s=>s.token);
+  await checkGatewayReadiness(loopback);
   assert.ok(cached() && canResumeWorkbenchGrant());
   const db=new DatabaseSync(join(workbenchGrantDir(),'grants.db'),{readOnly:true});
   try { assert.equal(db.prepare("SELECT count(*) AS n FROM grants WHERE kind='Client'").get().n,1); }

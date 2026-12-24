@@ -25,11 +25,10 @@ function oidcReady() {
 }
 
 async function onboard() {
-  const ngrok = ngrokSetupStatus();
   if (values['check-only']) {
     console.log(JSON.stringify({
       openfilm: { version, ready: openfilmReady, nodeReady: !!runtime.node, ffmpegReady: !!runtime.ffmpegDir },
-      npmAvailable, oidc: { version: '9.16.2', ready: oidcReady() }, ngrok,
+      npmAvailable, oidc: { version: '9.16.2', ready: oidcReady() }, ngrok: ngrokSetupStatus(),
     }, null, 2));
     return;
   }
@@ -41,6 +40,7 @@ async function onboard() {
     });
     if (result.status !== 0 || !oidcReady()) throw Error('OAuth 运行时安装失败。');
   }
+  const ngrok = ngrokSetupStatus();
   if (!ngrok.binaryReady && !(await downloadNgrok({ signal: AbortSignal.timeout(120_000) })).ok) {
     console.warn('未能安装并校验官方 ngrok，可在本机工作台重试。');
   }

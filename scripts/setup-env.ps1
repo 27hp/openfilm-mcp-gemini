@@ -1,5 +1,5 @@
 ﻿# One-click local environment bootstrapper for OpenFilm AI Workbench (Windows 10/11).
-# Installs gitignored runtime dependencies inside tests/.tmp and configures user-scoped DPAPI ngrok token.
+# Installs gitignored runtime dependencies inside runtime/oidc and configures user-scoped DPAPI ngrok token.
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 

@@ -47,10 +47,6 @@ function renderFirstBindGuide(s) {
   const box = $('firstBindBox');
   const startBar = $('step1StartBar');
   if (!box) return;
-  const root = /^https:\/\/[a-z0-9-]+\.ngrok-free\.(?:dev|app)\/project\/mcp$/.test(s.url || '') ? new URL('/', s.url).href : '';
-  $('ngrokWarmup').hidden = !root;
-  if (root) $('ngrokRoot').href = root;
-  else $('ngrokRoot').removeAttribute('href');
   const phase = s.phase;
   const ready = phase === 'oauth_ready';
   const waiting = phase === 'awaiting_redirect';
@@ -424,7 +420,7 @@ function renderConfirmBox(confirmBox, mode, receipt, disabled) {
       confirmBox.append(message, button);
       if (mode === 'pending') {
         const hint = document.createElement('small');
-        hint.textContent = '若同时有多个请求，请从对应授权等待页点击“到本机工作台确认”。';
+        hint.textContent = '若同时有多个请求，请从对应授权等待页点击「到本机工作台确认工程授权」。';
         confirmBox.append(hint);
       }
     }
@@ -513,6 +509,10 @@ function render(s) {
   $('setup').hidden=!s.url||s.token;
   $('callback').hidden=!waiting;
   $('url').value=s.url||'';
+  const root = /^https:\/\/[a-z0-9-]+\.ngrok-free\.(?:dev|app)\/project\/mcp$/.test(s.url || '') ? new URL('/', s.url).href : '';
+  $('ngrokWarmup').hidden = !root;
+  if (root) $('ngrokRoot').href = root;
+  else $('ngrokRoot').removeAttribute('href');
   $('connect').href='https://gemini.google.com/customize/connectors';
   document.querySelector('#one h2').textContent=s.resumed && s.token?'已连接 OpenFilmCut':s.reused?'重新关联 OpenFilmCut':'连接工程专用的 OpenFilmCut';
   $('guide').textContent=s.problem || (closed||local?'公网已断开。':needsSync?'授权已通过，但尚未收到 Gemini 同步工具列表。若是重新连接已有 OpenFilmCut，请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema。':s.token?'已通过授权。请使用 OpenFilmCut。':ready?

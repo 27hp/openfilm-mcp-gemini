@@ -149,7 +149,6 @@
 <span class="tut-tag">前置入口</span>
 <span>若打开 Gemini 连接器页看不到 <code>+ Custom</code>：点击 <a href="https://gemini.google.com/devmode" target="_blank" rel="noreferrer">打开 Gemini Developer Mode ↗</a> 开启开发者模式开关即可（中文界面同样支持）。</span>
 </div>
-<p class="ngrok-precheck" id="ngrokWarmup" hidden><strong>首次在浏览器绑定免费 ngrok 域名前，请先<a id="ngrokRoot" target="_blank" rel="noreferrer">点此打开一次公网根地址</a>（若见 ngrok 提示页点一次 Visit Site）</strong></p>
 <div class="bind-steps">
 <div class="bind-sub" id="bindSub1"><span class="bind-num">1</span><div><b>开启本机连接</b><span>勾选「记住本机 Gemini 授权」，点击上方 <b>「立即开启本次连接」</b>，下方自动生成你的专属 <code>MCP Server URL</code>。</span></div></div>
 <div class="bind-sub" id="bindSub2"><span class="bind-num">2</span><div><b>接管 Gemini 并添加连接器</b><span>打开 <a href="https://gemini.google.com/customize/connectors" target="_blank" rel="noreferrer">Gemini 连接器 ↗</a>，如有登录提示请亲自登录。选择 <code>+ Custom</code>，粘贴本页的 <code>MCP Server URL</code>，无需展开其他设置，点击 <b>「下一个 / Next」</b>。</span></div></div>
@@ -161,6 +160,7 @@
 <div id="setup" hidden>
 <div class="setup-links"><a id="connect" target="_blank" rel="noreferrer">打开 Gemini 连接器 (+ Custom) ↗</a><a href="https://gemini.google.com/devmode" target="_blank" rel="noreferrer">打开 Developer Mode (开入口 / Sync schema) ↗</a></div>
 <div class="field"><label for="url">MCP Server URL（粘贴到 Gemini「MCP 服务器网址」直接点「下一个」）</label><button type="button" data-copy="url">复制地址</button><input id="url" readonly></div>
+<p class="ngrok-precheck" id="ngrokWarmup" hidden><strong>首次绑定免费 ngrok 地址前，请先在登录 Gemini 的同一浏览器<a id="ngrokRoot" target="_blank" rel="noreferrer">点此打开一次公网根域名</a>（若出现 ngrok 提示页点一次 Visit Site）。</strong></p>
 <div class="field"><label for="connectorName">保存名称（Connector Name）</label><button type="button" data-copy="connectorName">复制名称</button><input id="connectorName" readonly value="OpenFilmCut"></div>
 <details class="manual-oauth" id="manualOAuthBox">
 <summary>兼容选项：手动填写客户端 ID 与回调 URI（自动注册默认无需展开）</summary>

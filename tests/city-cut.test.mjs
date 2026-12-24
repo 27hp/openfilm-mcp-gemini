@@ -395,11 +395,11 @@ async function checkImportAlerts(page, source, external, submit) {
   unlinkSync(link);
   const dotDir = join(dir, '.cache');
   mkdirSync(dotDir);
-  await blocked('工程中的「assets/镜头/.cache」是以点号开头的隐藏目录。请确认工程是否需要它，确认无用后将其移出工程再重试。');
+  await blocked('工程含链接或隐藏素材。工程中的「assets/镜头/.cache」是以点号开头的隐藏目录。请确认工程是否需要它，确认无用后将其移出工程再重试。');
   rmSync(dotDir, { recursive: true });
   const marker = join(dir, '.gitkeep');
   writeFileSync(marker, 'non-empty');
-  await blocked('工程中的「assets/镜头/.gitkeep」是以点号开头的隐藏文件。请确认工程是否需要它，确认无用后将其移出工程再重试。');
+  await blocked('工程含链接或隐藏素材。工程中的「assets/镜头/.gitkeep」是以点号开头的隐藏文件。请确认工程是否需要它，确认无用后将其移出工程再重试。');
   // Leave the ordinary empty marker in place for the successful retry.
   writeFileSync(marker, '');
 }

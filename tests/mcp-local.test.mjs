@@ -36,7 +36,11 @@ test('loopback MCP against a real isolated OpenFilm project', async (t) => {
   const path = join(folder, 'film.html');
   const before = readFileSync(path);
   const read = await bindProject(folder, paths);
-  const { server, url } = await startLocalMcp(read);
+  let readError = '';
+  const { server, url } = await startLocalMcp(options => {
+    if (readError) throw Error(readError);
+    return read(options);
+  });
   t.after(() => server.close());
   await assert.rejects(bindProject(join(data, 'outside'), paths), /Projects/);
   const alias = join(paths.library, 'Junction');
@@ -327,6 +331,21 @@ test('loopback MCP against a real isolated OpenFilm project', async (t) => {
     }
     assert.equal((await latest()).dur, 6);
     assert.deepEqual(readFileSync(path), filmBefore);
+  });
+  await t.test('copy integrity errors give Gemini a fixed resync message without disk paths', async () => {
+    const localPath = 'C:\\Private\\extra.mp4';
+    try {
+      for (const prefix of ['副本包含未选中的额外文件', '副本内容发生变化', '副本文件类型发生变化', '副本素材清单发生变化', '未知错误']) {
+        readError = prefix + localPath;
+        const result = await call('get_project_summary');
+        assert.equal(result.isError, true);
+        assert.equal(result.content[0].text, prefix === '未知错误'
+          ? '无法读取绑定工程。请确认隔离 Studio 与工程身份、项目文件格式及本地素材后重新绑定。'
+          : '当前工程副本检测到未登记的本地文件变动。请在本机工作台点击「切换工程」重新打开一次该工程以同步完整文件清单。');
+      }
+    } finally {
+      readError = '';
+    }
   });
   const identity = join(folder, '.openfilm', 'id');
   writeFileSync(identity, 'different-binding');

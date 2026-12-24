@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-click local environment bootstrapper for OpenFilm AI Workbench (macOS Apple Silicon & Intel).
-# Installs gitignored runtime dependencies inside tests/.tmp and configures macOS Keychain ngrok token.
+# Installs gitignored runtime dependencies inside runtime/oidc and configures macOS Keychain ngrok token.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

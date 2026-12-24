@@ -22,6 +22,12 @@ const submitTool = {
   inputSchema: planInput, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 };
 
+export function replyProjectGatewayReady(res) {
+  return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(
+    '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>OpenFilm MCP 网关已就绪</title>' +
+    '<main><h1>OpenFilm MCP 网关已就绪！</h1><p>已完成当前浏览器的 ngrok 访问预热，请关闭此标签页并回到 Gemini 连接 @OpenFilmCut。</p></main></html>');
+}
+
 export async function startLocalMcp(readProject, { submitPlan, submitReview, onValidated, previewImages = [], oauth, publicCatalog = false, persistent = false, autoApply = false, ttlMs = sessionWindowMs, record = () => {} } = {}) {
   if (publicCatalog && (!oauth || submitPlan)) throw new Error('Only the OAuth fixture can publish tool descriptions.');
   if (oauth && submitPlan) throw new Error('OAuth 联调端点只提供三个只读工具。');
@@ -56,6 +62,7 @@ export async function startLocalMcp(readProject, { submitPlan, submitReview, onV
       if (req.method !== 'GET') { res.setHeader('allow', 'GET'); return end(405); }
       return res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(oauth.metadata));
     }
+    if (endpoint === projectEndpoint && req.method === 'GET' && req.url === '/') return replyProjectGatewayReady(res);
     if (req.url !== endpoint) {
       if (req.url === '/') return res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('Use /project/mcp as the MCP Server URL.');
       return end(404);
@@ -150,10 +157,15 @@ export async function startLocalMcp(readProject, { submitPlan, submitReview, onV
         ...(images.length === 0 ? { structuredContent: data } : {}),
         ...(data.ok === false ? { isError: true } : {}),
       } });
-    } catch {
+    } catch (error) {
       if (res.destroyed) return;
       audit('error', tool.name);
-      return reply(id, { result: { isError: true, content: [{ type: 'text', text: '无法读取绑定工程。请确认隔离 Studio 与工程身份、项目文件格式及本地素材后重新绑定。' }] } });
+      const copyChanged = typeof error?.message === 'string'
+        && /^副本(?:包含未选中的额外文件|内容发生变化|文件类型发生变化|素材清单发生变化)/.test(error.message);
+      const text = copyChanged
+        ? '当前工程副本检测到未登记的本地文件变动。请在本机工作台点击「切换工程」重新打开一次该工程以同步完整文件清单。'
+        : '无法读取绑定工程。请确认隔离 Studio 与工程身份、项目文件格式及本地素材后重新绑定。';
+      return reply(id, { result: { isError: true, content: [{ type: 'text', text }] } });
     }
   });
   await new Promise((ok, fail) => { server.once('error', fail); server.listen(0, '127.0.0.1', ok); });

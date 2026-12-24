@@ -1,5 +1,7 @@
 # OpenFilm AI 剪辑工作台 v0.3.3（网页版 Gemini × OpenFilm 0.5.7 / 0.5.8 · Windows & macOS）
 
+> 👉 **新手 / 内测创作者极简教程**：首次使用请直接阅读 **[3 分钟极简部署与使用指南（docs/QUICKSTART.md）](docs/QUICKSTART.md)**
+
 让 **网页版 Gemini** 通过「**原生附件看画面/听节奏 + `@OpenFilmCut` MCP 自动控时间线与编写 HTML/Canvas 代码动效**」双通道，在安全隔离的独立工程副本上完成剪辑，并**免网页审核自动直推本机 OpenFilm 桌面版**实时预览与多轮迭代。
 
 - **零 API Key 开销**：直接使用网页版 Gemini 会员对话与自定义 MCP 连接器（`@OpenFilmCut`）。
@@ -18,7 +20,7 @@
 2. 拥有一个免费的 **[ngrok](https://dashboard.ngrok.com/) Authtoken**。工作台使用 Windows DPAPI 或 macOS 钥匙串加密保存凭据。
 3. 网页版 Gemini 已开启自定义连接器入口。打开 `https://gemini.google.com/devmode` 开启 Developer Mode。
 
-发布包自带 OAuth 依赖，复用 OpenFilm 自带的 Node，解压后可直接启动。首次部署运行 `npm run onboard`，仅自检运行 `npm run onboard -- --check-only`。
+发布包自带 OAuth 依赖，复用 OpenFilm 自带的 Node，解压后双击根目录唯一的日常启动器（按系统选用对应版本）。源码首次部署运行 `npm run onboard`，仅自检运行 `npm run onboard -- --check-only`。
 
 ### 第一步：启动并选择工程
 
@@ -29,15 +31,16 @@
    - **Windows**：双击 **`用 Gemini 剪辑工程.cmd`**
    - **macOS**：双击 **`用 Gemini 剪辑工程.command`**
    - 点击最近工程卡片，或粘贴工程文件夹及 `film.html` 路径。也可以点「浏览文件夹…」。
-   - 若之前勾选过记住授权，直接点顶部的 **「继续上次剪辑」** 即可秒连。
+   - 若本机记住的 Gemini 授权仍有效，可点击 **「继续上次剪辑」** 自动重连。
+
 本地免隧道 stdio MCP 挂载命令为 `node scripts/ofc.mjs mcp --project <目录>`。
 
 ### 第二步：配置 ngrok 并连接 `@OpenFilmCut`
 
-1. **准备 ngrok。** Agent 可以下载并校验官方 ngrok、打开官方控制台和本机安全输入框。请接管浏览器，亲自在 ngrok 登录并复制 Authtoken，只粘贴到本机安全输入框。凭据由 Windows DPAPI 或 macOS 钥匙串保存，工作台页面只显示配置状态。等待输入期间可以刷新工作台。若取消，可重新打开安全输入框。
-2. **由你确认连接。** 点击「开启本次连接」，可自行决定是否勾选「记住本工程授权（最长 30 天）」。
+1. **准备 ngrok。** 缺少组件时点击「一键下载并校验官方 ngrok」。如果检测到本机已有 `ngrok.yml`，点击「检测到本机已有 ngrok 配置 · 一键导入」。新用户可亲自登录 ngrok，在本机安全输入框粘贴纯 Authtoken 字符串。凭据由 Windows DPAPI 或 macOS 钥匙串保存，工作台只显示配置状态。自定义域名默认留空。
+2. **由你确认连接。** 点击「立即开启本次连接」。勾选「记住本机 Gemini 授权」后，同一公网地址上的授权可在本机跨工程复用，最长 30 天。
    - Agent 可以打开 Gemini 连接器页并指示要使用的 **`MCP Server URL`**。如需登录，请接管并亲自在 Gemini 登录。选择 `+ Custom`，粘贴地址并点击「下一个 / Next」。
-   - 首次在浏览器绑定免费 ngrok 域名前，先打开工作台提供的公网根地址。若见 ngrok 提示页，点一次 Visit Site。
+   - 首次绑定免费 ngrok 地址前，先在登录 Gemini 的同一浏览器打开工作台提供的公网根地址。若见 ngrok 提示页，点一次 Visit Site。
    - 确认等待页域名后，点「到本机工作台确认工程授权」打开本机页面后，点击一次「确认本次 Gemini 工程授权」按钮完成授权，再回 Gemini 保存为 **`OpenFilmCut`**。用户无需复制或核对编号。
    - *提示：若重连旧 `OpenFilmCut` 时右侧「工具同步」显示“待同步”，点击第 2 步自动出现的 `打开 Gemini Developer Mode → Sync schema ↗` 同步一次即可。*
 
@@ -57,9 +60,9 @@
 
 若助手显示「等待回调」，读取工程会返回 401。即使 Gemini 的菜单显示 Use now，也需要先在已有 OpenFilmCut 中重新关联；若设置页未提供 Copy redirect URI，浏览器打开授权页时会返回 409 并仅显示规范 Google 回调供手动复制（不会自动登记或授权），将其粘入本机助手第一步提交后刷新授权页，再在本机确认工程授权。不要把浏览器地址栏中的完整授权链接当成回调。
 
-首次在 Gemini 的 Connectors → + Custom 登记为 **OpenFilmCut**，在 Additional settings 填入助手提供的客户端 ID，密钥留空。点 Copy redirect URI，把回调粘入本机助手并提交，再回 Gemini 点 Next。工程授权在本机工作台完成。若 Gemini 提示同一地址已经登记，先查看同域名下的旧连接器。TrailerCreative 重连仍请求测试权限，无法授权真实工程。
+首次在 Gemini 的 Connectors → + Custom 登记为 **OpenFilmCut**，粘贴 MCP Server URL 后点 Next 自动注册。旧版手动连接器需要回调时，在 Additional settings 填入本机助手提供的客户端 ID，密钥留空。点 Copy redirect URI，把回调粘入本机助手提交，再回 Gemini 点 Next。若 Gemini 提示同一地址已经登记，先查看同域名下的旧连接器。TrailerCreative 重连仍请求测试权限，无法授权真实工程。
 
-成功换取令牌后，本机按域名分别记录工程和测试连接器的回调地址。默认启动及 `--existing` 仅尝试复用工程回调，缺失时进入首次登记。更换工程连接器后可以用 `--fresh` 重新登记。未勾选「记住本工程授权」时，每次工程会话都需要新授权且不保留工程令牌。持续授权只绑定当前副本，不会借用测试连接器的回调或授权。排查 HTTP 400 时查看本机助手的提示，勿分享完整授权链接。
+成功换取令牌后，本机按域名分别记录工程和测试连接器的回调地址。默认启动及 `--existing` 仅尝试复用工程回调，缺失时进入首次登记。更换工程连接器后可以用 `--fresh` 重新登记。勾选「记住本机 Gemini 授权」后，在授权有效且公网地址相同时点「切换工程」即可自动重连至新工程，同一个 OpenFilmCut 连接器可继续使用。单次连接结束后需重新授权。工程与内部测试连接器使用各自的回调和授权。排查 HTTP 400 时查看本机助手的提示，勿分享完整授权链接。
 
 本机集成测试使用 `node --test tests/city-cut.test.mjs`。`npm run test:gemini` 也包含此项。测试使用真实隔离 Studio 和模拟 OAuth 客户端，外部隧道由回环测试进程替代；真实网页版 Gemini 验收仍待完成。
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { importSystemNgrokToken, ngrokSetupStatus, isVerifiedNgrokBinary, ngrokBinaryPath, ngrokOrigin, openNgrokCredentialDialog, redirectCache, saveNgrokDomain, savedNgrokDomain, validateNgrokDomain, verifyMacCodesignNgrok, waitForNgrok } from '../src/ngrok.mjs';
@@ -265,6 +265,11 @@ test('system ngrok config detection and encrypted import expose only readiness',
   const candidate = join(dir, 'ngrok.yml');
   const link = join(dir, 'linked.yml');
   const options = { dir, platform: 'win32', runtimeDir: dir, candidatePaths: [candidate] };
+  const targetDir = join(dir, 'config-dir');
+  const junction = join(dir, 'junction.yml');
+  mkdirSync(targetDir);
+  symlinkSync(targetDir, junction, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(ngrokSetupStatus({ ...options, candidatePaths: [junction] }).systemConfigDetected, false);
   for (const content of [
     'authtoken: too-short',
     'authtoken: ' + token + ' extra',
@@ -302,7 +307,7 @@ test('system ngrok config detection and encrypted import expose only readiness',
   const response = await fetch(app.url + '/status', { headers: { 'x-local-key': key } });
   assert.equal(response.status, 200);
   const body = await response.text();
-  assert.ok(!body.includes(token) && !body.includes('ngrok.yml') && !body.includes('binaryPath'));
+  assert.ok(!body.includes(token) && !body.includes(JSON.stringify(dir).slice(1, -1)) && !body.includes('ngrok.yml') && !body.includes('binaryPath'));
   assert.equal(JSON.parse(body).ngrok.systemConfigDetected, true);
   assert.equal(JSON.parse(body).ngrok.credentialReady, true);
 });

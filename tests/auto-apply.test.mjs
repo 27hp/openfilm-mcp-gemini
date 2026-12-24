@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import {
   existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { assertInsideWorkbench, OPENFILM_DIR, runtimes, WORKBENCH_ROOT } from '../src/config.mjs';
 import { createAutoApplier, prepareAutoApplyProject } from '../src/auto-apply.mjs';
@@ -349,6 +349,24 @@ test('desktop-exclusive direct push: builtin seeding, agentKey auth, cold-start 
   assert.throws(() => fixture.acceptDesktopChanges(), /副本内容发生变化/);
   writeFileSync(titlePng, origPng);
   fixture.acceptDesktopChanges();
+
+  const additions = {
+    'lib/extra.js': 'export const scale = 2;\n',
+    'tools/helper.py': 'scale = 2\n',
+  };
+  for (const [rel, content] of Object.entries(additions)) {
+    const file = join(copy.folder, rel);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  }
+  assert.deepEqual(fixture.acceptDesktopChanges(), { changed: true });
+  fixture.verifyInputs();
+  const manifest = projectCopyInfo(copyId).files;
+  const summary = await callProjectTool(readProject, 'get_project_summary');
+  for (const [rel, content] of Object.entries(additions)) {
+    assert.ok(manifest.some(file => file.rel === rel && file.hash === digest(join(copy.folder, rel))), rel);
+    assert.equal(summary.codeFiles.find(file => file.path === rel)?.content, content);
+  }
 
   const rogueFile = join(copy.folder, 'assets', 'rogue.mp4');
   writeFileSync(rogueFile, 'unlisted');
@@ -1046,7 +1064,7 @@ test('OpenFilm Desktop empty-folder .gitkeep markers in assets/ are allowed and 
   mkdirSync(join(source, 'assets', '新建文件夹'), { recursive: true });
   const srcGitkeep = join(source, 'assets', '新建文件夹', '.gitkeep');
   writeFileSync(srcGitkeep, 'non-empty');
-  assert.throws(() => prepareProjectCopy(source), /assets\/新建文件夹\/\.gitkeep」是以点号开头的隐藏文件/);
+  assert.throws(() => prepareProjectCopy(source), /工程含链接或隐藏素材.*assets\/新建文件夹\/\.gitkeep」是以点号开头的隐藏文件/);
 
   // 0-byte .gitkeep (created by OpenFilm Studio makeFolder) is allowed on import
   writeFileSync(srcGitkeep, '');

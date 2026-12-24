@@ -4,7 +4,7 @@ const methods = new Map([
   ['/.well-known/openid-configuration','GET'],
   [discovery,'GET'], [discovery+'/project/mcp','GET'], [discovery+'/mcp','GET'],
   ['/reg','POST'], ['/token','POST'], ['/token/revocation','POST'],
-  ['/project/mcp','GET, POST'], ['/mcp','GET, POST'],
+  ['/project/mcp','GET, HEAD, POST'], ['/mcp','GET, HEAD, POST'],
 ]);
 
 export function allowedOrigin(origin) {

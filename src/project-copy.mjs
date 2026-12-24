@@ -30,7 +30,7 @@ const patterns = {
   transitions: /\.html$/i,
   saved: /\.(?:html|js|css|json|txt|svg|png|webp|jpe?g|woff2?|ttf|otf)$/i,
 };
-const AUXILIARY_FILE = /\.(?:html?|js|mjs|css|svg|json|glsl|wgsl|txt|vtt|png|webp|jpe?g|gif|woff2?|ttf|otf|mp4|mov|webm|m4v|mkv|avi|m4a|mp3|wav|ogg|flac|aac)$/i;
+const AUXILIARY_FILE = /\.(?:html?|js|mjs|cjs|ts|tsx|jsx|py|sh|ps1|css|svg|json|jsonl|yaml|yml|toml|xml|csv|md|txt|vtt|glsl|wgsl|vert|frag|wasm|glb|gltf|obj|mtl|hdr|png|webp|jpe?g|gif|ico|woff2?|ttf|otf)$/i;
 const DESKTOP_EDITABLE = new Set([MEDIA_LINKS, 'film.html', 'captions.vtt', '.openfilm/settings.json', '.openfilm/subtitles.json']);
 const isMutableCopyFile = (rel) => DESKTOP_EDITABLE.has(rel) || isEditableCodePath(rel);
 // OpenFilm Studio's `makeFolder` writes an empty `.gitkeep` inside user-created folders under `assets/`.
@@ -205,7 +205,7 @@ function projectLinkError(rel) {
 
 function hiddenEntryError(rel, ent) {
   const kind = ent.isDirectory() ? '目录' : '文件';
-  return Error(`工程中的「${rel}」是以点号开头的隐藏${kind}。请确认工程是否需要它，确认无用后将其移出工程再重试。`);
+  return Error(`工程含链接或隐藏素材。工程中的「${rel}」是以点号开头的隐藏${kind}。请确认工程是否需要它，确认无用后将其移出工程再重试。`);
 }
 
 function listProjectCopySource(source) {
@@ -230,6 +230,7 @@ function scanProjectSource(source) {
     for (const ent of readdirSync(from(dir), { withFileTypes: true })) {
       const rel = dir ? dir + '/' + ent.name : ent.name;
       if (ent.isSymbolicLink()) throw projectLinkError(rel);
+      if (!dir && ent.name === '.gitkeep' && ent.isFile()) continue;
       if (ent.name.startsWith('.') && rel !== '.openfilm') throw hiddenEntryError(rel, ent);
     }
   }
@@ -256,7 +257,7 @@ function scanProjectSource(source) {
       if (auxiliary && ent.name === '.gitkeep' && ent.isFile()) continue;
       if (ent.name.startsWith('.')) throw hiddenEntryError(rel, ent);
       if (nested && ent.isDirectory()) collect(rel, allow, true, auxiliary);
-      else if (ent.isFile() && allow.test(ent.name)) {
+      else if (ent.isFile() && (allow.test(ent.name) || isEditableCodePath(rel))) {
         if (!auxiliary || !isExport(rel)) list.push(rel);
       } else if (!auxiliary) throw Error('工程中的「' + rel + '」是不支持的文件类型或目录。请转换为支持的格式或移出工程后重试。');
     }

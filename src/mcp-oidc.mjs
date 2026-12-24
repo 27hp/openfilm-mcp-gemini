@@ -3,7 +3,7 @@ import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { oidcRuntimeEntry } from './config.mjs';
-import { startLocalMcp } from './mcp-local.mjs';
+import { replyProjectGatewayReady, startLocalMcp } from './mcp-local.mjs';
 import { createMcpOAuth, isDynamicClientId, mcpReadScope, mcpReviewScope, projectReviewScope, projectEndpoint, sessionWindowMs } from './mcp-oauth.mjs';
 import { openGrantStore, grantSeconds } from './remember-grant.mjs';
 
@@ -163,12 +163,6 @@ function listen(server, port = 0) {
 function stop(server) {
   server?.close();
   server?.closeAllConnections();
-}
-
-export function replyProjectGatewayReady(res) {
-  return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(
-    '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>OpenFilm MCP 网关已就绪</title>' +
-    '<main><h1>OpenFilm MCP 网关已就绪</h1><p>请关闭此页回到 Gemini 粘贴 <code>/project/mcp</code> 地址连接。</p></main></html>');
 }
 
 export async function startLocalOidcGate(port = 0) {
