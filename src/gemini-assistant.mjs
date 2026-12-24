@@ -96,8 +96,10 @@ export function controller(spawnWorker = launch, save = () => {}, storage = {for
     } else if (msg.type === 'cacheFailed') {
       state.cacheFailed = true;
     } else if (msg.type === 'tunnelError') {
-      state.problem = '固定地址连接失败，请检查 ngrok 登录凭据和网络。' +
-        (/^ERR_NGROK_\d{1,8}$/.test(msg.code) ? ' ' + msg.code : '');
+      state.problem = msg.code === 'ERR_NGROK_334'
+        ? '当前 ngrok 地址已被占用。请在本机或其他设备上断开使用该地址的工作台连接，或停止对应的 ngrok 隧道，再点击“立即重新连接”。无需重置 Authtoken。' + ' ERR_NGROK_334'
+        : '固定地址连接失败，请检查 ngrok 登录凭据和网络。' +
+          (/^ERR_NGROK_\d{1,8}$/.test(msg.code) ? ' ' + msg.code : '');
     } else if (msg.type === 'event') {
       trackEvent(state, msg.event);
     } else if (msg.type === 'correction' && state.trailerMode) {

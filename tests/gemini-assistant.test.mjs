@@ -14,6 +14,23 @@ import { trailerOps } from '../src/trailer-check.mjs';
 import { WORKBENCH_ROOT } from '../src/config.mjs';
 import { controller, serve, trackEvent } from '../src/gemini-assistant.mjs';
 
+test('ngrok address conflict survives worker shutdown without exposing raw errors', () => {
+  for (const code of ['ERR_NGROK_334','ERR_NGROK_4018','ERR_NGROK_334 private detail']) {
+    const worker = new EventEmitter();
+    const ctl = controller(() => worker, () => {}, {hasGrants:()=>false});
+    ctl.command({action:'start',provider:'ngrok'});
+    worker.emit('message',{type:'tunnelError',code});
+    worker.emit('message',{type:'status',phase:'closed',reason:'error'});
+    worker.emit('close');
+    const {problem} = ctl.snapshot();
+    if (code === 'ERR_NGROK_334') {
+      assert.match(problem,/地址已被占用.*重新连接.*ERR_NGROK_334/);
+      assert.doesNotMatch(problem,/检查 ngrok 登录凭据/);
+    } else if (code === 'ERR_NGROK_4018') assert.match(problem,/登录凭据.*ERR_NGROK_4018/);
+    else assert.doesNotMatch(problem,/ERR_NGROK|private detail/);
+  }
+});
+
 test('fixed launcher UI and real worker disconnect when their isolated owner Studio stops', {
   timeout:60000, skip:process.platform!=='win32' || !existsSync(join(WORKBENCH_ROOT,'data/Projects/TrailerVerify/film.html')),
 },async t=>{
@@ -22,7 +39,7 @@ test('fixed launcher UI and real worker disconnect when their isolated owner Stu
   const data=mkdtempSync(join(root,'lifetime-'));
   runLauncher(['start','--no-open'],{data});
   t.after(()=>runLauncher(['stop'],{data}));
-  let loopback;
+  let loopback, tunnelPid;
   const ctl=controller((...args)=>{
     assert.deepEqual(args,[true,true,true,'ngrok',false,true]);
     const child=fork(join(WORKBENCH_ROOT,'tests/remember-local-worker.mjs'),
@@ -30,7 +47,7 @@ test('fixed launcher UI and real worker disconnect when their isolated owner Stu
       {env:{...process.env,LOCALAPPDATA:data},silent:true,execArgv:[],windowsHide:true});
     child.stdout.resume();
     child.stderr.resume();
-    child.on('message',msg=>{if(msg.type==='loopback') loopback=msg.url;});
+    child.on('message',msg=>{if(msg.type==='loopback') ({url:loopback,tunnelPid}=msg);});
     return child;
   },()=>{},{hasGrants:()=>false});
   const app=await serve({...ctl,snapshot:()=>({...ctl.snapshot(),ngrokReady:true})},0);
@@ -48,11 +65,13 @@ test('fixed launcher UI and real worker disconnect when their isolated owner Stu
   assert.equal((await fetch(loopback+'/mcp')).status,401);
   await page.close();
   assert.equal(ctl.snapshot().active,true);
+  assert.equal(process.kill(tunnelPid,0),true);
   runLauncher(['stop'],{data});
   for(let i=0;i<120 && ctl.snapshot().active;i++) await delay(100);
   assert.equal(ctl.snapshot().reason,'workbench_closed');
   assert.equal(ctl.snapshot().phase,'closed');
   assert.equal(ctl.snapshot().active,false);
+  assert.throws(()=>process.kill(tunnelPid,0),{code:'ESRCH'});
   await assert.rejects(fetch(loopback+'/mcp'));
 });
 

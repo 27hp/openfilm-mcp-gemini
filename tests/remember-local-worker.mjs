@@ -27,8 +27,8 @@ const replace = new Map([
     import { writeFileSync } from 'node:fs';
     export function startNgrok(url,configPath) {
       writeFileSync(configPath,'test',{flag:'wx'});
-      process.send({type:'loopback',url});
       const child = spawn(process.execPath,['-e','process.stdin.resume()'],{windowsHide:true});
+      process.send({type:'loopback',url,tunnelPid:child.pid});
       process.on('message',msg=>{ if(msg?.type==='dropTestTunnel') child.kill(); });
       return child;
     }
