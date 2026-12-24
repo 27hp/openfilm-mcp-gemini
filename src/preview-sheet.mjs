@@ -6,6 +6,7 @@ import { copyFileSync, lstatSync, mkdirSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertInsideWorkbench, buildEnv, OPENFILM_DIR, runtimes } from './config.mjs';
+import { syncProjectMedia } from './media-links.mjs';
 import { projectCopyInfo } from './project-copy.mjs';
 
 const WORKER = fileURLToPath(new URL('./preview-sheet-worker.mjs', import.meta.url));
@@ -33,20 +34,21 @@ export async function generatePreviewSheet(folder, {
   if (typeof folder !== 'string' || !folder) throw Error('缺少工程副本路径。');
   if (signal?.aborted) throw Error('已取消导出。');
   const safeFolder = assertInsideWorkbench({ data: folder }, folder, '工程副本');
+  // `look` resolves virtual assets through the native manifest and scoped Studio permissions.
+  syncProjectMedia(safeFolder, copy.paths);
   const rt = runtimes(openfilmDir);
   const node = rt.node ?? process.execPath;
   const env = buildEnv({ data: copy.paths, openfilmDir });
   const frames = Math.min(24, Math.max(1, Math.round(Number(count) || 12)));
 
-  const payload = await new Promise((resolve, reject) => {
+  const stdout = await new Promise((resolve, reject) => {
     const child = spawn(node, [WORKER, safeFolder, String(frames)], {
       cwd: safeFolder,
-    env: { ...env, OPENFILM_DIR: openfilmDir },
+      env: { ...env, OPENFILM_DIR: openfilmDir },
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'ignore'],
     });
-    let stdout = '';
-    let stderr = '';
+    let output = '';
     let settled = false;
     const finish = (fn, value) => {
       if (settled) return;
@@ -65,15 +67,13 @@ export async function generatePreviewSheet(folder, {
     }, timeoutMs);
     signal?.addEventListener('abort', onAbort, { once: true });
     child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (chunk) => { stdout += chunk; });
-    child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-4000); });
+    child.stdout.on('data', (chunk) => { output += chunk; });
     child.once('error', () => finish(reject, Error('无法启动成片画面拼图渲染。')));
-    child.once('close', () => finish(resolve, { stdout, stderr }));
+    child.once('close', () => finish(resolve, output));
   });
 
   if (signal?.aborted) throw Error('已取消导出。');
-  const result = parseResult(payload.stdout);
+  const result = parseResult(stdout);
   if (!result) throw Error('导出当前成片画面拼图失败，请检查时间线是否包含可播放画面。');
   if (!result.ok || !Array.isArray(result.files) || !result.files.length) {
     throw Error('导出当前成片画面拼图失败，请检查时间线是否包含可播放画面。');

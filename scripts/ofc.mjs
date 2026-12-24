@@ -75,8 +75,9 @@ for await (const line of input) {
       if (tool.name === 'validate_plan') validatedPlan = result.ok ? args.plan : undefined;
     }
     reply(message.id, { content: [{ type: 'text', text: JSON.stringify(result) }], ...(result?.ok === false ? { isError: true } : {}) });
-  } catch (err) {
-    reply(message.id, { isError: true, content: [{ type: 'text', text: err instanceof Error ? err.message : 'Tool call failed.' }] });
+  } catch {
+    // Native filesystem and probe exceptions may include private source paths.
+    reply(message.id, { isError: true, content: [{ type: 'text', text: '无法读取或更新绑定工程，请在本机核对素材和工程状态。' }] });
   }
 }
 await close();

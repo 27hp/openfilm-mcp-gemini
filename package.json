@@ -9,7 +9,7 @@
     "stop": "node src/launcher.mjs stop",
     "status": "node src/launcher.mjs status",
     "gemini": "node src/gemini-assistant.mjs",
-    "test:gemini": "node --test --test-concurrency=1 tests/ngrok.test.mjs tests/keyframes.test.mjs tests/auto-apply.test.mjs tests/city-cut.test.mjs tests/gemini-assistant.test.mjs tests/mcp-oidc.test.mjs tests/mcp-local.test.mjs tests/editor-review.test.mjs tests/gemini-review-e2e.mjs tests/trailer-review-e2e.mjs tests/ofc-stdio.test.mjs",
+    "test:gemini": "node --test --test-concurrency=1 tests/ngrok.test.mjs tests/keyframes.test.mjs tests/media-links.test.mjs tests/auto-apply.test.mjs tests/city-cut.test.mjs tests/gemini-assistant.test.mjs tests/mcp-oidc.test.mjs tests/mcp-local.test.mjs tests/editor-review.test.mjs tests/gemini-review-e2e.mjs tests/trailer-review-e2e.mjs tests/ofc-stdio.test.mjs",
     "doctor": "node src/launcher.mjs doctor",
     "test": "node --test tests/workbench.test.mjs tests/core.test.mjs tests/bridge.test.mjs tests/v2-protocol.test.mjs tests/examples.test.mjs tests/desktop-copy.test.mjs tests/desktop-target.test.mjs tests/desktop-handoff.test.mjs",
     "test:desktop": "node --test tests/desktop-e2e.mjs",

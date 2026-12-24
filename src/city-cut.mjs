@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { isInside, OPENFILM_DIR, WORKBENCH_ROOT, runtimes } from './config.mjs';
+import { MEDIA_LINKS } from './media-links.mjs';
 import { cleanupProjectCopies, prepareProjectCopyAsync, processStartedAt, projectCopyInfo, sessionRoot } from './project-copy.mjs';
 import { lastProject } from './project-grant.mjs';
 import { serve } from './gemini-assistant.mjs';
@@ -24,6 +25,8 @@ async function defaultProjectsDir() {
   }
 }
 
+const hasProjectMarker = folder => ['film.html', '.openfilm/id', MEDIA_LINKS].some(rel => existsSync(join(folder, rel)));
+
 function scanProjects(root) {
   if (!root || !existsSync(root)) return [];
   let entries;
@@ -32,7 +35,7 @@ function scanProjects(root) {
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const folder = join(root, entry.name);
-    if (!existsSync(join(folder, 'film.html')) && !existsSync(join(folder, '.openfilm', 'id'))) continue;
+    if (!hasProjectMarker(folder)) continue;
     let modifiedAt = 0;
     try {
       const filmStat = statSync(join(folder, 'film.html'), { throwIfNoEntry: false });
@@ -121,7 +124,7 @@ export function resolveProjectTarget(rawInput) {
   const st = statSync(target, { throwIfNoEntry: false });
   if (!st) throw Error('未找到该路径，请检查文件夹地址是否正确。');
   if (st.isFile()) {
-    if (basename(target).toLowerCase() === 'id' && basename(dirname(target)).toLowerCase() === '.openfilm') {
+    if (['id', basename(MEDIA_LINKS)].includes(basename(target).toLowerCase()) && basename(dirname(target)).toLowerCase() === '.openfilm') {
       target = dirname(dirname(target));
     } else {
       target = dirname(target);
@@ -142,8 +145,8 @@ export function resolveProjectTarget(rawInput) {
   if (isInside(target, sessionRoot)) {
     throw Error('请选择具体的一个 OpenFilm 工程文件夹，不能选择工作台外层父目录。');
   }
-  if (!existsSync(join(target, 'film.html')) && !existsSync(join(target, '.openfilm', 'id'))) {
-    throw Error('该文件夹不是已保存的 OpenFilm 工程（未找到 film.html 或 .openfilm/id）。');
+  if (!hasProjectMarker(target)) {
+    throw Error('该文件夹不是已保存的 OpenFilm 工程（未找到 film.html、.openfilm/id 或素材外链清单）。');
   }
   return { kind: 'source', folder: target, name: basename(target) };
 }

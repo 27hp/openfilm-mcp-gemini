@@ -3,8 +3,13 @@ import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { assertInsideWorkbench, OPENFILM_DIR, runtimes } from './config.mjs';
+import { projectMedia } from './media-links.mjs';
 
 const run = promisify(execFile);
+const mediaInputOptions = [
+  '-protocol_whitelist', 'file',
+  '-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mp3,wav,flac,ogg,aac,mpeg,mpegts,asf,flv,aiff',
+];
 
 export const AUDIO_MODES = Object.freeze([
   'waveform',
@@ -117,7 +122,7 @@ function parseRate(v) {
 
 async function probeMedia(ffprobeBin, fullPath, signal) {
   const { stdout } = await run(ffprobeBin, [
-    '-v', 'error',
+    '-v', 'error', ...mediaInputOptions,
     '-show_entries', 'format=duration:stream=codec_type,width,height,avg_frame_rate,r_frame_rate,duration:stream_disposition=attached_pic',
     '-of', 'json',
     fullPath,
@@ -273,9 +278,9 @@ function buildStandaloneAudioWaveFilter({ dur, fontFile }) {
 async function renderVideoContactSheet({ ffmpegBin, srcPath, outPath, times, dur, w, h, fontFile, withWaveform, signal }) {
   const layout = gridLayoutFor(times.length, w, h);
   const runOnce = async (effectiveTimes, useFont, includeWave) => {
-    const inputs = effectiveTimes.flatMap((sec) => ['-ss', String(sec), '-i', srcPath]);
+    const inputs = effectiveTimes.flatMap((sec) => [...mediaInputOptions, '-ss', String(sec), '-i', srcPath]);
     const audioInputIndex = effectiveTimes.length;
-    if (includeWave) inputs.push('-i', srcPath);
+    if (includeWave) inputs.push(...mediaInputOptions, '-i', srcPath);
     const filter = buildVideoSheetFilter({
       times: effectiveTimes,
       dur,
@@ -317,7 +322,7 @@ async function renderStandaloneAudioWaveform({ ffmpegBin, srcPath, outPath, dur,
     const filter = buildStandaloneAudioWaveFilter({ dur, fontFile: useFont });
     await run(ffmpegBin, [
       '-nostdin', '-v', 'error', '-y',
-      '-i', srcPath,
+      ...mediaInputOptions, '-i', srcPath,
       '-filter_complex', filter,
       '-map', '[out]',
       '-frames:v', '1',
@@ -337,7 +342,7 @@ async function renderStandaloneAudioWaveform({ ffmpegBin, srcPath, outPath, dur,
 async function extractCompactMp3({ ffmpegBin, srcPath, outPath, bitrate = '64k', signal }) {
   await run(ffmpegBin, [
     '-nostdin', '-v', 'error', '-y',
-    '-i', srcPath,
+    ...mediaInputOptions, '-i', srcPath,
     '-vn',
     '-ac', '1',
     '-ar', '24000',
@@ -562,6 +567,7 @@ export async function generateProjectKeyframes(copy, assets, rawOptions = {}, { 
   }
 
   const scoped = { data: copy.folder };
+  const media = projectMedia(copy.folder);
   const outDir = assertInsideWorkbench(scoped, join(copy.folder, '.openfilm', 'keyframes'));
   mkdirSync(outDir, { recursive: true });
 
@@ -601,8 +607,8 @@ export async function generateProjectKeyframes(copy, assets, rawOptions = {}, { 
 
   for (const item of workItems) {
     signal?.throwIfAborted?.();
-    const srcPath = assertInsideWorkbench(scoped, join(copy.folder, item.asset.path));
-    if (!existsSync(srcPath)) {
+    const srcPath = media.resolve(item.asset.path);
+    if (!srcPath) {
       skippedCount += 1;
       done += 1;
       onProgress?.({ done, total });

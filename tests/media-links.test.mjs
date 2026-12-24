@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { bindDesktopProject, createAutoApplier, prepareAutoApplyProject } from '../src/auto-apply.mjs';
+import { sampleVideos } from '../src/city-draft.mjs';
+import { resolveProjectFolder } from '../src/city-cut.mjs';
+import { assertInsideWorkbench, OPENFILM_DIR, WORKBENCH_ROOT } from '../src/config.mjs';
+import { saveCopyAsProject } from '../src/desktop-copy.mjs';
+import { generateProjectKeyframes } from '../src/keyframes.mjs';
+import { startLocalMcp } from '../src/mcp-local.mjs';
+import { callProjectTool } from '../src/mcp-project.mjs';
+import { MEDIA_LINKS, projectMedia } from '../src/media-links.mjs';
+import { generatePreviewSheet } from '../src/preview-sheet.mjs';
+import { cleanupProjectCopies, digest, prepareProjectCopy, prepareProjectCopyAsync, projectCopyInfo, sessionRoot } from '../src/project-copy.mjs';
+import { createCreativeCheck } from '../src/trailer-check.mjs';
+import { makeMedia, runLauncher } from './helpers.mjs';
+
+const temp = join(WORKBENCH_ROOT, 'tests', '.tmp');
+const ref = (name, to, directory = false) => ({ name, to, directory, added: 123456 });
+const film = path => '<!doctype html><html><head><meta name="viewport" content="width=640, height=360"></head><body><section><video id="shot" src="' + path + '#t=0,2"></video></section></body></html>';
+const put = (file, text) => {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, text);
+};
+const json = file => JSON.parse(readFileSync(file, 'utf8'));
+const remove = (root, path) => rmSync(assertInsideWorkbench({ data: root }, path), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+
+function setup(t) {
+  mkdirSync(temp, { recursive: true });
+  const root = mkdtempSync(join(temp, 'linked-media-'));
+  const source = join(root, '外链剪辑');
+  const external = join(root, 'private-originals');
+  const home = join(root, 'native-home');
+  const previous = { OPENFILM_HOME: process.env.OPENFILM_HOME, OPENFILM_DESKTOP_HOME: process.env.OPENFILM_DESKTOP_HOME };
+  process.env.OPENFILM_HOME = home;
+  process.env.OPENFILM_DESKTOP_HOME = 'none';
+  t.after(() => {
+    for (const [k, v] of Object.entries(previous)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    remove(temp, root);
+  });
+  put(join(home, 'links.json'), JSON.stringify({ places: [external] }));
+  return { root, source, external, home };
+}
+
+test('native linked media survives copy, MCP validation, edits, previews, save, undo and cleanup', { timeout: 120000 }, async t => {
+  const { root, source, external, home } = setup(t);
+  const originals = makeMedia(external);
+  const video = join(originals, 'clip-a.mp4');
+  const other = join(originals, 'clip-b.mp4');
+  const name = 'assets/镜头/海边 #1.mp4';
+  const entries = [ref(name, video), ref('assets/配乐.mp3', join(originals, 'music.mp3'))];
+  put(join(source, MEDIA_LINKS), JSON.stringify(entries));
+  put(join(source, 'film.html'), film('assets/镜头/海边%20%231.mp4'));
+  put(join(source, 'shared', 'labels.js'), '/* ' + video + ' */');
+  const sourceFiles = [video, other, entries[1].to, join(source, MEDIA_LINKS), join(source, 'film.html'), join(home, 'links.json')];
+  const fingerprint = () => sourceFiles.map(path => [digest(path), statSync(path).mtimeMs]);
+  const before = fingerprint();
+  const copy = await prepareProjectCopyAsync(source);
+  const id = basename(copy.paths.data);
+  let started = false, applier, server;
+  t.after(async () => {
+    server?.close();
+    await applier?.close();
+    if (started) runLauncher(['stop'], { data: copy.paths.data });
+    remove(sessionRoot, copy.paths.data);
+  });
+  const manifest = join(copy.folder, MEDIA_LINKS);
+  assert.deepEqual(json(manifest), entries);
+  assert.equal(existsSync(join(copy.folder, name)), false);
+  assert.deepEqual(json(join(copy.paths.home, 'links.json')).places, entries.map(e => e.to).sort());
+  assert.ok(!projectCopyInfo(id).files.some(file => file.rel.startsWith('assets/')));
+  const nativeFiles = await import(pathToFileURL(join(OPENFILM_DIR, 'studio/server/files.mjs')).href);
+  const listing = await nativeFiles.listFiles(copy.folder);
+  assert.equal(listing.links[name].to, video);
+  assert.equal(listing.files.find(f => f.path === name).size, statSync(video).size);
+  runLauncher(['start', '--no-open'], { data: copy.paths.data });
+  started = true;
+  const findDesktop = async () => null;
+  const { fixture, readProject } = await prepareAutoApplyProject(id, { findDesktop });
+  applier = createAutoApplier({ fixture, readProject, findDesktop });
+  const gate = createCreativeCheck(applier.submit);
+  const mcp = await startLocalMcp(readProject, { submitPlan: gate.submit, onValidated: gate.onValidated, autoApply: true });
+  server = mcp.server;
+  const call = async (name, args = {}) => {
+    const response = await fetch(mcp.url, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
+    const text = await response.text();
+    assert.doesNotMatch(text, /private-originals|linked-media-|[a-z]:[\\/]|\/Users\//i);
+    const reply = JSON.parse(text);
+    assert.ok(reply.result?.structuredContent, text.slice(0, 200));
+    return reply.result.structuredContent;
+  };
+  const summary = await call('get_project_summary');
+  const clip = summary.assets.find(a => a.path === name);
+  assert.deepEqual([clip.w, clip.h, clip.dur], [640, 360, 5]);
+  assert.ok(clip.audioSeconds > 4 && summary.assets.some(a => a.kind === 'audio' && a.dur > 19));
+  assert.equal((await call('get_timeline')).tracks[0].clips[0].id, 'shot');
+  assert.equal((await sampleVideos(fixture, (await readProject()).input, AbortSignal.timeout(20000))).length, 1);
+  const plan = end => JSON.stringify({ openfilm_plan: 1, project: summary.project, rev: summary.rev, summary: '补一个镜头',
+    ops: [{ op: 'insert', at: 2, track: 0, clip: { id: 'second', src: clip.id, time: [0, end] } }] });
+  assert.equal((await call('validate_plan', { plan: plan(50) })).ok, false);
+  assert.equal((await call('validate_plan', { plan: plan(1) })).ok, true);
+  assert.equal((await call('submit_plan', { plan: plan(1) })).status, 'applied_to_copy');
+  await applier.flush();
+  assert.equal((await call('get_timeline')).tracks[0].clips.length, 2);
+  const sheets = await generateProjectKeyframes(fixture, summary.assets, { minFrames: 2, maxFrames: 2, audioMode: 'waveform_all' });
+  assert.ok(sheets.imageCount > 0 && sheets.audioCount > 0 && !sheets.skippedCount);
+  assert.doesNotMatch(sheets.note, /private-originals/);
+  const preview = await generatePreviewSheet(copy.folder, { data: copy.paths.data, count: 2 });
+  assert.ok(statSync(preview.file).size > 0);
+  const updated = [...entries, ref('assets/new.mp4', other)];
+  put(manifest, JSON.stringify(updated));
+  assert.throws(() => fixture.verifyInputs(), /变化/);
+  assert.equal(fixture.acceptDesktopChanges().changed, true);
+  fixture.verifyInputs();
+  const desktop = await bindDesktopProject(copy.folder, { paths: copy.paths, projectId: fixture.projectId });
+  const after = await callProjectTool(desktop, 'get_project_summary');
+  assert.ok(after.assets.some(a => a.path === 'assets/new.mp4' && a.dur === 6));
+  assert.doesNotMatch(JSON.stringify(after), /private-originals/);
+  const saved = await saveCopyAsProject({ copyId: id, library: join(root, 'library') });
+  assert.deepEqual(json(join(saved.folder, MEDIA_LINKS)), updated);
+  assert.equal(existsSync(join(saved.folder, name)), false);
+  assert.match(readFileSync(join(saved.folder, 'film.html'), 'utf8'), /second/);
+  assert.equal((await applier.undoLast()).ok, true);
+  assert.equal((await call('get_timeline')).tracks[0].clips.length, 1);
+  await applier.close();
+  runLauncher(['stop'], { data: copy.paths.data });
+  started = false;
+  const cleanup = await cleanupProjectCopies({ onlyIds: [id], minAgeMs: 0, rememberedId: null });
+  assert.deepEqual(cleanup.deletedIds, [id]);
+  assert.deepEqual(fingerprint(), before);
+});
+
+test('empty and shadowed aliases are harmless, unused dead links are pruned, missing clips name only the alias', async t => {
+  const { source, external } = setup(t);
+  const manifest = join(source, MEDIA_LINKS);
+  const alias = 'assets/live.mp4';
+  put(join(source, 'film.html'), film(alias));
+  put(join(source, alias), 'local');
+  for (const text of ['', '[]', JSON.stringify([ref(alias, join(external, 'missing.mp4')), ref('assets/old.mp4', join(external, 'old.mp4'))])]) {
+    put(manifest, text);
+    const copy = prepareProjectCopy(source);
+    t.after(() => remove(sessionRoot, copy.paths.data));
+    assert.deepEqual(json(join(copy.folder, MEDIA_LINKS)), []);
+    assert.equal(readFileSync(projectMedia(copy.folder).resolve(alias), 'utf8'), 'local');
+  }
+  put(join(source, 'film.html'), film('assets/old.mp4'));
+  const missing = e => e.message.includes('assets/old.mp4') && !e.message.includes(external);
+  assert.throws(() => prepareProjectCopy(source), missing);
+  await assert.rejects(prepareProjectCopyAsync(source), missing);
+});
+
+test('media-only project expands native folder aliases without delegating symlinks, device paths or non-media', async t => {
+  const { source, external, root } = setup(t);
+  const original = join(external, 'media', 'camera', 'take.mp4');
+  put(original, 'example');
+  put(join(external, 'media', 'ignore.exe'), 'not media');
+  put(join(external, '.env'), 'not media');
+  put(join(root, 'unapproved.mp4'), 'outside the list');
+  symlinkSync(dirname(original), join(external, 'alias'), process.platform === 'win32' ? 'junction' : 'dir');
+  const entries = [ref('assets/reel', join(external, 'media'), true),
+    ref('assets/link.mp4', join(external, 'alias', 'take.mp4')), ref('assets/fake.mp4', join(external, '.env')),
+    ref('assets/fake2.mp4', join(external, 'media', 'ignore.exe')), ref('assets/unsafe.mp4', join(root, 'unapproved.mp4')),
+    ref('assets/network.mp4', '\\\\server\\share\\video.mp4'), ref('assets/device.mp4', '\\\\?\\C:\\video.mp4')];
+  put(join(source, MEDIA_LINKS), JSON.stringify(entries));
+  assert.equal(resolveProjectFolder(source), source);
+  assert.equal(resolveProjectFolder(join(source, MEDIA_LINKS)), source);
+  const copy = await prepareProjectCopyAsync(source);
+  t.after(() => remove(sessionRoot, copy.paths.data));
+  assert.ok(existsSync(join(copy.folder, 'film.html')));
+  assert.deepEqual(json(join(copy.folder, MEDIA_LINKS)), [ref('assets/reel/camera/take.mp4', original)]);
+  assert.deepEqual(json(join(copy.paths.home, 'links.json')), { places: [original] });
+  assert.equal(existsSync(join(copy.folder, 'assets/reel/camera/take.mp4')), false);
+  put(join(source, 'film.html'), film('assets/link.mp4'));
+  assert.throws(() => prepareProjectCopy(source), /assets\/link\.mp4/);
+});

@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { dataPaths, assertInsideWorkbench, isInside, runtimes, WORKBENCH_ROOT, OPENFILM_DIR, SUPPORTED_OPENFILM_VERSIONS, readOpenfilmVersion } from './config.mjs';
+import { listProjectFiles } from './media-links.mjs';
 import { inspectStudio } from './studio.mjs';
 import { assetsOf, snapshotOf } from '../plugin/web-ai-bridge/core/context.mjs';
 import { readPlan, PlanError } from '../plugin/web-ai-bridge/core/plan.mjs';
@@ -100,7 +101,7 @@ export function probeImageSize(filePath) {
 
 // Studio listFiles does not probe media. Read durations without populating
 // the project's disk cache. Limit probing to self-contained local formats.
-function durationReader(project) {
+function durationReader() {
   const { ffmpegDir } = runtimes();
   const cache = new Map();
   const binary = ffmpegDir && join(ffmpegDir, process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
@@ -109,7 +110,7 @@ function durationReader(project) {
       const { stdout } = await runFile(binary, [
         '-v', 'error', '-protocol_whitelist', 'file',
         '-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mp3,wav,flac,ogg,aac,mpeg,mpegts,asf,flv,aiff',
-        '-show_entries', 'format=duration:stream=codec_type,width,height,duration:stream_disposition=attached_pic:stream_side_data=rotation', '-of', 'json', join(project, path),
+        '-show_entries', 'format=duration:stream=codec_type,width,height,duration:stream_disposition=attached_pic:stream_side_data=rotation', '-of', 'json', path,
       ], { timeout: 2500, windowsHide: true, maxBuffer: 8192, encoding: 'utf8' });
       const {streams = [], format} = JSON.parse(stdout);
       const video = streams.find(s => s.codec_type === 'video' && !s.disposition?.attached_pic);
@@ -129,11 +130,10 @@ function durationReader(project) {
       return metadata;
     } catch { /* Missing or unreadable metadata stays unknown. Never expose stderr or local paths. */ }
   }
-  return async (files, preflight) => {
+  return async (files, resolveFile, preflight) => {
     for (const file of files) {
       if (file.kind === 'image' && !(file.w > 0 && file.h > 0)) {
-        const path = assertInsideWorkbench({ data: project }, join(project, file.path), '素材');
-        const dims = probeImageSize(path);
+        const dims = probeImageSize(resolveFile(file.path));
         if (dims && dims.w > 0 && dims.h > 0) Object.assign(file, dims);
       }
     }
@@ -146,14 +146,16 @@ function durationReader(project) {
     const worker = async () => {
       while (next < pending.length) {
         const file = pending[next++];
-        const path = assertInsideWorkbench({ data: project }, join(project, file.path), '素材');
-        const stat = lstatSync(path);
-        if (!stat.isFile()) continue;
-        const key = JSON.stringify([file.path, stat.size, stat.mtimeMs, stat.ctimeMs]);
+        const path = resolveFile(file.path);
+        if (!path) continue;
+        let stat;
+        try { stat = lstatSync(path, { throwIfNoEntry: false }); } catch { continue; }
+        if (!stat?.isFile()) continue;
+        const key = JSON.stringify([path, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs]);
         if (!cache.has(key)) {
           if (Date.now() >= startUntil) continue;
           if (cache.size >= 512) cache.delete(cache.keys().next().value);
-          cache.set(key, probe(file.path));
+          cache.set(key, probe(path));
         }
         Object.assign(file, await cache.get(key));
       }
@@ -183,6 +185,69 @@ function refuseLinkedFiles(folder) {
   }
 }
 
+function mediaPathRedactor(entries) {
+  const replacements = new Map();
+  const foldCase = process.platform === 'win32';
+  const key = (text) => foldCase ? text.toLowerCase() : text;
+  for (const { name, to } of entries) {
+    const url = pathToFileURL(to);
+    const forms = [to, to.replace(/\\/g, '/'), JSON.stringify(to).slice(1, -1), url.href];
+    for (const form of forms) if (!replacements.has(key(form))) replacements.set(key(form), name);
+  }
+  if (!replacements.size) return (text) => text;
+  const paths = [...replacements.keys()].sort((a, b) => b.length - a.length)
+    .map((path) => path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  // A large directory of linked media can exceed the engine's single-regexp limit.
+  const patterns = [];
+  for (let i = 0; i < paths.length; i += 64) {
+    patterns.push(new RegExp(paths.slice(i, i + 64).join('|'), foldCase ? 'gi' : 'g'));
+  }
+  return (text) => {
+    for (const pattern of patterns) text = text.replace(pattern, match => replacements.get(key(match)) ?? '[本机素材]');
+    return text;
+  };
+}
+
+export async function createBoundProjectReader(project, id) {
+  const [filmModule, operations, fileModule, settingsModule] = await Promise.all([
+    native('plugins/film/server/film.mjs'), native('plugins/film/server/ops.mjs'),
+    native('studio/server/files.mjs'), native('plugins/film/server/project-settings.mjs'),
+  ]);
+  const addDurations = durationReader();
+  return async function readProject({ preflight = false } = {}) {
+    refuseLinkedFiles(project);
+    const [film, { listing, media }, settings] = await Promise.all([
+      filmModule.readProjectFilm(project), listProjectFiles(project, fileModule.listFiles), settingsModule.readProjectSettings(project),
+    ]);
+    if (!film.value && film.text.trim()) throw new Error('当前工程的 film.html 无法解析。');
+    const files = [];
+    const pages = listing.pages.filter((page) => !page.part).map((page) => ({ ...page, kind: 'mg' }));
+    for (const { path, kind, durationMs, audioMs, endless, w, h, fps } of [...listing.files, ...pages]) {
+      // Validated aliases may contain literal characters which the native film parser URL-decodes.
+      if (!media.has(path) && !(safeRelative(path, true) && media.resolve(path))) continue;
+      files.push({ path, kind, durationMs, audioMs, endless, w, h, fps });
+    }
+    await addDurations(files, media.resolve, preflight);
+    if (preflight) await warmOpenfilmAudioLibrary();
+    const audioAdapter = await getOpenfilmAudioAdapter();
+    const hasTextAsset = existsSync(join(project, BUILTIN_TEXT_SRC));
+    const hasWhiteTransition = existsSync(join(project, BUILTIN_WHITE_SRC));
+    const publicText = mediaPathRedactor(media.entries);
+    const codeFiles = collectProjectCodeFiles(project, listing);
+    for (const file of codeFiles) {
+      if (file.content !== undefined) file.content = publicText(file.content);
+    }
+    const input = {
+      projectId: id, name: basename(project), rev: film.rev, film: film.value,
+      files, codeFiles, fps: settings.fps, hasTextAsset, hasWhiteTransition,
+      hasAudioLibrary: Boolean(audioAdapter?.supported),
+      audioCatalogCounts: audioAdapter?.counts ?? null,
+      audioAdapter,
+    };
+    return { input, applyOps: operations.applyOps, publicText };
+  };
+}
+
 export async function bindProject(folder, paths = dataPaths()) {
   const project = assertInsideWorkbench(paths, resolve(folder), 'MCP 工程');
   if (dirname(project).toLowerCase() !== paths.library.toLowerCase() || !isInside(paths.library, project)) {
@@ -197,40 +262,12 @@ export async function bindProject(folder, paths = dataPaths()) {
   if (!/^[\w-]{6,80}$/.test(id)) throw new Error('工程尚未登记或工程 ID 无效。');
   const bound = await inspectStudio(paths);
   if (!bound.running || !SUPPORTED_OPENFILM_VERSIONS.includes(bound.said.version) || bound.said.version !== readOpenfilmVersion()) throw new Error('请重启隔离工作台，确保它和本机 OpenFilm 使用相同的受支持版本。');
-  const [filmModule, operations, fileModule, settingsModule, refs] = await Promise.all([
-    native('plugins/film/server/film.mjs'), native('plugins/film/server/ops.mjs'),
-    native('studio/server/files.mjs'), native('plugins/film/server/project-settings.mjs'),
-    native('src/media-links.mjs'),
-  ]);
-
-  const addDurations = durationReader(project);
-  return async function readBoundProject({preflight = false} = {}) {
+  const readProject = await createBoundProjectReader(project, id);
+  return async function readBoundProject(options) {
     const current = await inspectStudio(paths);
     if (!current.running || current.run.origin !== bound.run.origin || current.run.pid !== bound.run.pid || current.run.key !== bound.run.key
         || identify() !== id) throw new Error('隔离 Studio 或工程身份已变化，请重新绑定。');
-    refuseLinkedFiles(project);
-    if (refs.mediaReferences(project).length) throw new Error('原型仅支持所有素材保存在工程内的工程。');
-    const [film, listing, settings] = await Promise.all([
-      filmModule.readProjectFilm(project), fileModule.listFiles(project), settingsModule.readProjectSettings(project),
-    ]);
-    if (!film.value && film.text.trim()) throw new Error('当前工程的 film.html 无法解析。');
-    const files = [...listing.files, ...listing.pages.filter((page) => !page.part).map((page) => ({ ...page, kind: 'mg' }))]
-      .filter((file) => safeRelative(file.path, true) && existsSync(join(project, file.path)) && lstatSync(join(project, file.path)).isFile())
-      .map(({ path, kind, durationMs, endless, w, h, fps }) => ({ path, kind, durationMs, endless, w, h, fps }));
-    await addDurations(files, preflight);
-    if (preflight) await warmOpenfilmAudioLibrary();
-    const audioAdapter = await getOpenfilmAudioAdapter();
-    const hasTextAsset = existsSync(join(project, BUILTIN_TEXT_SRC));
-    const hasWhiteTransition = existsSync(join(project, BUILTIN_WHITE_SRC));
-    const codeFiles = collectProjectCodeFiles(project, listing);
-    const input = {
-      projectId: id, name: basename(project), rev: film.rev, film: film.value,
-      files, codeFiles, fps: settings.fps, hasTextAsset, hasWhiteTransition,
-      hasAudioLibrary: Boolean(audioAdapter?.supported),
-      audioCatalogCounts: audioAdapter?.counts ?? null,
-      audioAdapter,
-    };
-    return { input, applyOps: operations.applyOps };
+    return readProject(options);
   };
 }
 
@@ -353,9 +390,9 @@ export function publicPlanError(message, detail = null) {
 }
 
 /** Shared, read-only compiler path for validation and the local review queue. */
-export function previewPlan({ input, applyOps }, text) {
+export function previewPlan({ input, applyOps, publicText = (text) => text }, text) {
   const binding = { project: input.projectId, rev: input.rev };
-  const reject = (errors, extra = {}) => ({ result: { ...binding, ok: false, ...extra, errors } });
+  const reject = (errors, extra = {}) => ({ result: { ...binding, ok: false, ...extra, errors: errors.map(publicText) } });
   let parsed;
   try {
     parsed = readPlan(text).plan;
@@ -371,7 +408,11 @@ export function previewPlan({ input, applyOps }, text) {
   if (!libPrep.ok) {
     return reject(libPrep.errors);
   }
-  const matchExtra = libPrep.libraryMatches.length ? { libraryMatches: libPrep.libraryMatches } : {};
+  const matchExtra = libPrep.libraryMatches.length ? {
+    libraryMatches: libPrep.libraryMatches.map((match) => ({ ...match,
+      ref: typeof match.ref === 'string' ? publicText(match.ref) : undefined,
+    })),
+  } : {};
   // Keep only protocol data used by the compiler. The reviewer displays the compiled impact.
   const plan = { openfilm_plan: 1, ...binding,
     ...(typeof parsed.summary === 'string' ? { summary: parsed.summary.slice(0, 200) } : {}), ops: parsed.ops };
@@ -492,7 +533,10 @@ export async function callProjectTool(readProject, tool, args = {}) {
       if (track.captions && !safeRelative(track.captions)) delete track.captions;
       for (const clip of track.clips ?? []) {
         if (!safeFilmSrc(clip.src)) delete clip.src;
-        else clip.src = clip.src.replace(/\\/g, '/');
+        else {
+          clip.src = project.publicText?.(clip.src) ?? clip.src;
+          clip.src = clip.src.replace(/\\/g, '/');
+        }
         if (!isClipId(clip.id)) delete clip.id;
         delete clip.name;
       }

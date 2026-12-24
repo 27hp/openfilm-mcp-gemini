@@ -5,8 +5,10 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { assertInsideWorkbench, WORKBENCH_ROOT } from '../src/config.mjs';
+import { pathToFileURL } from 'node:url';
+import { assertInsideWorkbench, OPENFILM_DIR, WORKBENCH_ROOT } from '../src/config.mjs';
 import { saveCopyAsProject, saveReviewCopy } from '../src/desktop-copy.mjs';
+import { MEDIA_LINKS } from '../src/media-links.mjs';
 import { isAssistantOwnerLive, prepareProjectCopyAsync, sessionRoot } from '../src/project-copy.mjs';
 
 const root = join(WORKBENCH_ROOT, 'tests', '.tmp');
@@ -90,21 +92,53 @@ test('refuses stale revisions and same-name collisions before overwriting a proj
   assert.equal(load(saved, 'film.html'), 'unrelated file');
 });
 
-test('rejects hard links and external media declarations without leaving a partial project', (t) => {
+test('rejects hard links without leaving a partial project', (t) => {
   const args = fixture(t);
   const duplicate = join(args.folder, 'hard-link.webm');
   put(args.workspace, 'linked.webm', 'external media');
   linkSync(join(args.workspace, 'linked.webm'), duplicate);
   assert.throws(() => saveReviewCopy(args), /不能使用链接/);
   assert.deepEqual(readdirSync(args.library), []);
-  rmSync(duplicate);
-  for (const prefix of ['', 'timelines/SubClip']) {
-    const declaration = join(prefix, '.openfilm', 'media-links.json');
-    put(args.folder, declaration, '[]');
-    assert.throws(() => saveReviewCopy(args), /外部素材引用/);
-    assert.deepEqual(readdirSync(args.library), []);
-    rmSync(join(args.folder, declaration));
+});
+
+test('both save paths keep native media references without copying external media', async (t) => {
+  const args = fixture(t);
+  const media = join(args.workspace, 'external', 'clip.webm');
+  const nativeHome = join(args.workspace, 'openfilm-home');
+  const savedHome = process.env.OPENFILM_HOME;
+  process.env.OPENFILM_HOME = nativeHome;
+  t.after(() => {
+    if (savedHome === undefined) delete process.env.OPENFILM_HOME;
+    else process.env.OPENFILM_HOME = savedHome;
+  });
+  put(dirname(media), 'clip.webm', 'external media');
+  const { referenceSource } = await import(pathToFileURL(join(OPENFILM_DIR, 'src/media-links.mjs')).href);
+  put(nativeHome, 'links.json', JSON.stringify({ places: [media] }));
+  const linked = { name: 'assets/reel/clip.webm', to: media, directory: false, added: 123 };
+  const shadowed = { ...linked, name: 'assets/clip.webm' };
+  const stale = { ...linked, name: 'assets/old.webm', to: join(dirname(media), 'missing.webm') };
+  const film = initial.replace('assets/clip.webm', linked.name);
+  put(args.folder, 'film.html', film);
+  put(args.folder, shadowed.name, 'local media');
+  put(args.folder, MEDIA_LINKS, JSON.stringify([linked, shadowed, stale]));
+  put(args.folder, join('timelines/SubClip', MEDIA_LINKS), '[]');
+
+  const savedReview = saveReviewCopy({ ...args, rev: revision(film) });
+  assert.deepEqual(JSON.parse(load(savedReview, join('timelines/SubClip', MEDIA_LINKS))), []);
+  const copy = await prepareProjectCopyAsync(args.folder);
+  t.after(() => rmSync(assertInsideWorkbench({ data: sessionRoot }, copy.paths.data), { recursive: true, force: true }));
+  const savedProject = await saveCopyAsProject({ copy, library: args.library });
+  assert.ok(savedProject.files.includes(MEDIA_LINKS));
+  assert.ok(!savedProject.files.includes(linked.name));
+  for (const saved of [savedReview, savedProject.folder]) {
+    assert.deepEqual(JSON.parse(load(saved, MEDIA_LINKS)), [linked]);
+    assert.equal(existsSync(join(saved, linked.name)), false);
+    assert.equal(referenceSource(saved, join(saved, linked.name)), media);
+    assert.equal(load(saved, shadowed.name), 'local media');
+    assert.deepEqual(readdirSync(join(saved, 'assets', 'reel')), []);
   }
+  assert.equal(load(dirname(media), 'clip.webm'), 'external media');
+  assert.deepEqual(JSON.parse(load(args.folder, MEDIA_LINKS)), [linked, shadowed, stale]);
 });
 
 test('refuses source and destination junctions', (t) => {

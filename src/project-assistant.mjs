@@ -166,6 +166,7 @@ export async function projectController(id, worker, existing=false, {
         copy.reloadInputs();
         let latest;
         if (info.autoApply) {
+          copy.acceptDesktopChanges();
           const readDesktop = await bindDesktopProject(copy.folder, {
             paths: copy.paths,
             projectId: copy.projectId,
@@ -254,6 +255,9 @@ export async function projectController(id, worker, existing=false, {
       }
       if (action === 'exportPreviewSheet') {
         if (preview.running) throw Error('正在导出当前成片画面拼图，请稍候。');
+        copy.reloadInputs();
+        if (info.autoApply) copy.acceptDesktopChanges();
+        else copy.verifyInputs();
         const count = Math.min(24, Math.max(1, Math.round(Number(value?.count) || 12)));
         const shouldOpen = value?.openFolder !== false;
         const ctrl = new AbortController();

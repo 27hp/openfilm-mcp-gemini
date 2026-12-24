@@ -3,9 +3,10 @@ import {
   constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
   renameSync, rmSync, writeFileSync,
 } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { assertInsideWorkbench, isInside, OPENFILM_DIR, WORKBENCH_ROOT } from './config.mjs';
+import { MEDIA_LINKS, projectMedia } from './media-links.mjs';
 import { digest, projectCopyInfo, sessionRoot } from './project-copy.mjs';
 
 const fixtureRoot = join(WORKBENCH_ROOT, 'tests', '.tmp');
@@ -21,6 +22,18 @@ function independentFile(path) {
 const filmHash = (folder) => createHash('sha256')
   .update(readFileSync(independentFile(join(folder, 'film.html')))).digest('hex');
 
+function mediaLinksInput(project) {
+  const path = join(project, MEDIA_LINKS);
+  if (!lstatSync(path, { throwIfNoEntry: false })) return null;
+  independentFile(path);
+  const { entries } = projectMedia(project);
+  return {
+    data: Buffer.from(`${JSON.stringify(entries, null, 2)}\n`),
+    // Studio enumerates virtual references while walking their physical parent directories.
+    aliasParents: entries.map(({ name }) => posix.dirname(name)),
+  };
+}
+
 function copyInputs(source, target) {
   for (const name of readdirSync(source)) {
     const from = join(source, name);
@@ -28,19 +41,23 @@ function copyInputs(source, target) {
     const stat = lstatSync(from);
     if (stat.isSymbolicLink()) throw new Error('副本不能包含符号链接或目录联接。');
     if (name.toLowerCase() === metadata) {
-      if (!stat.isDirectory() || lstatSync(join(from, 'media-links.json'), { throwIfNoEntry: false })) {
-        throw new Error('副本不能包含外部素材引用。');
+      if (!stat.isDirectory()) throw new Error('副本工程元数据目录无效。');
+      const mediaLinks = mediaLinksInput(source);
+      if (mediaLinks && target) {
+        mkdirSync(dirname(join(target, MEDIA_LINKS)), { recursive: true });
+        writeFileSync(join(target, MEDIA_LINKS), mediaLinks.data, { flag: 'wx', mode: 0o600 });
+        for (const parent of mediaLinks.aliasParents) mkdirSync(join(target, parent), { recursive: true });
       }
       const settings = join(from, 'settings.json');
       if (lstatSync(settings, { throwIfNoEntry: false })) {
         independentFile(settings);
         if (to) {
-          mkdirSync(to);
+          mkdirSync(to, { recursive: true });
           copyFileSync(settings, join(to, 'settings.json'), constants.COPYFILE_EXCL);
         }
       }
     } else if (stat.isDirectory()) {
-      if (to) mkdirSync(to);
+      if (to) mkdirSync(to, { recursive: true });
       copyInputs(from, to);
     } else {
       independentFile(from);
@@ -188,7 +205,7 @@ function resolveReviewCopy({ copyId, copy }) {
 
 function listCopyInputs(source) {
   const files = [];
-  const dirs = [];
+  const dirs = new Set();
   const walk = (dir, relPrefix) => {
     for (const name of readdirSync(dir)) {
       const from = join(dir, name);
@@ -196,8 +213,15 @@ function listCopyInputs(source) {
       const stat = lstatSync(from);
       if (stat.isSymbolicLink()) throw new Error('副本不能包含符号链接或目录联接。');
       if (name.toLowerCase() === metadata) {
-        if (!stat.isDirectory() || lstatSync(join(from, 'media-links.json'), { throwIfNoEntry: false })) {
-          throw new Error('副本不能包含外部素材引用。');
+        if (!stat.isDirectory()) throw new Error('副本工程元数据目录无效。');
+        const mediaLinks = mediaLinksInput(dir);
+        if (mediaLinks) {
+          const { data, aliasParents } = mediaLinks;
+          files.push({
+            rel: posix.join(relPrefix, MEDIA_LINKS), data, size: data.length,
+            hash: createHash('sha256').update(data).digest('hex'),
+          });
+          for (const parent of aliasParents) dirs.add(posix.join(relPrefix, parent));
         }
         for (const file of savedMetadataFiles) {
           const path = join(from, file);
@@ -207,7 +231,7 @@ function listCopyInputs(source) {
           files.push({ rel: `${rel}/${file}`, from: path, size: Number(fileStat.size), hash: digest(path) });
         }
       } else if (stat.isDirectory()) {
-        dirs.push(rel);
+        dirs.add(rel);
         walk(from, rel);
       } else {
         independentFile(from);
@@ -217,8 +241,7 @@ function listCopyInputs(source) {
   };
   walk(source, '');
   files.sort((a, b) => a.rel.localeCompare(b.rel));
-  dirs.sort();
-  return { files, dirs };
+  return { files, dirs: [...dirs].sort() };
 }
 
 function fingerprintInputs({ files, dirs }) {
@@ -287,7 +310,8 @@ export async function saveCopyAsProject({ copyId, copy, library, name } = {}) {
     for (const file of initial.files) {
       const target = assertInsideWorkbench(scope, join(staging, file.rel), '临时副本');
       mkdirSync(dirname(target), { recursive: true });
-      copyFileSync(file.from, target, constants.COPYFILE_EXCL);
+      if (file.data) writeFileSync(target, file.data, { flag: 'wx', mode: 0o600 });
+      else copyFileSync(file.from, target, constants.COPYFILE_EXCL);
       if (digest(target) !== file.hash) throw new Error('复制时副本内容发生变化，请刷新后重试。');
     }
     const after = listCopyInputs(source);

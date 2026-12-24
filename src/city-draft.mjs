@@ -2,7 +2,8 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { join } from 'node:path';
-import { assertInsideWorkbench, OPENFILM_DIR, runtimes } from './config.mjs';
+import { OPENFILM_DIR, runtimes } from './config.mjs';
+import { projectMedia } from './media-links.mjs';
 import { assetsOf } from '../plugin/web-ai-bridge/core/context.mjs';
 
 const run = promisify(execFile);
@@ -43,11 +44,15 @@ function buildContactSheetFilter(seconds, size, fontFile) {
 // Prepare a bounded set of silent 3x2 contact-sheet strips before opening the gateway.
 // Only the bound project's verified, listed videos can become FFmpeg inputs.
 export async function sampleVideos(fixture, input, signal) {
-  const binary = join(runtimes().ffmpegDir, 'ffmpeg.exe');
+  const { ffmpegDir } = runtimes();
+  if (!ffmpegDir) return [];
+  const binary = join(ffmpegDir, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
   const videos = assetsOf(input.files).slice(0, 400).filter((asset) => asset.kind === 'video');
   const images = [];
   const started = Date.now();
   let overlayFont = findOverlayFont();
+  fixture.verifyInputs();
+  const media = projectMedia(fixture.folder);
 
   const encodeSheet = (sources, filterComplex, quality = 6) => run(binary, [
     '-nostdin', '-v', 'error', ...sources, '-filter_complex', filterComplex,
@@ -59,7 +64,8 @@ export async function sampleVideos(fixture, input, signal) {
     if (signal.aborted || Date.now() - started >= 20000) break;
     if (!asset.dur) continue;
     fixture.verifyInputs();
-    const path = assertInsideWorkbench({ data: fixture.folder }, join(fixture.folder, asset.path));
+    const path = media.resolve(asset.path);
+    if (!path) continue;
     const seconds = fractions.map((fraction) => Math.floor(asset.dur * fraction * 1000) / 1000);
     const sources = seconds.flatMap((at) => [
       '-protocol_whitelist', 'file', '-format_whitelist', formats, '-ss', String(at), '-i', path,

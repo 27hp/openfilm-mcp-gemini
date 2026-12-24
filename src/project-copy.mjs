@@ -5,6 +5,7 @@ import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
 import { copyFile, open } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve, relative, sep } from 'node:path';
 import { assertInsideWorkbench, dataPaths, isInside, OPENFILM_DIR, WORKBENCH_ROOT } from './config.mjs';
+import { ASSET_PATTERN, MEDIA_LINKS, projectMedia, syncProjectMedia } from './media-links.mjs';
 import { desktopStudio } from './desktop-target.mjs';
 import { inspectStudio, openInStudio, pidAlive, studioApi } from './studio.mjs';
 import { isEditableCodePath } from '../plugin/web-ai-bridge/core/capabilities.mjs';
@@ -21,7 +22,7 @@ export function digest(path) {
   } finally { closeSync(fd); }
 }
 const patterns = {
-  assets: /\.(?:mp4|mov|webm|m4v|mkv|avi|m4a|mp3|wav|ogg|flac|aac|webp|png|jpe?g|vtt)$/i,
+  assets: ASSET_PATTERN,
   scenes: /\.(?:html?|js|mjs|css|svg|json)$/i,
   mg: /\.(?:html?|js|mjs|css|svg|json)$/i,
   titles: /\.(?:html?|js|mjs|css|svg|json)$/i,
@@ -29,7 +30,7 @@ const patterns = {
   transitions: /\.html$/i,
   saved: /\.(?:html|js|css|json|txt|svg|png|webp|jpe?g|woff2?|ttf|otf)$/i,
 };
-const DESKTOP_EDITABLE = new Set(['film.html', 'captions.vtt', '.openfilm/settings.json', '.openfilm/subtitles.json']);
+const DESKTOP_EDITABLE = new Set([MEDIA_LINKS, 'film.html', 'captions.vtt', '.openfilm/settings.json', '.openfilm/subtitles.json']);
 const isMutableCopyFile = (rel) => DESKTOP_EDITABLE.has(rel) || isEditableCodePath(rel);
 // OpenFilm Studio's `makeFolder` writes an empty `.gitkeep` inside user-created folders under `assets/`.
 function isEmptyAssetsGitkeep(folder, rel) {
@@ -97,43 +98,14 @@ window.film = { frame() {} };
 </html>
 `;
 
-// Explicit local import of a self-contained scene project. No original Studio
-// identity, history, chat, credentials, caches or reference folders are copied.
+// Copy only the project inventory. External media is represented by a validated manifest.
 export function prepareProjectCopy(source) {
-  if (!isAbsolute(source)) throw Error('请选择工程文件夹。');
-  source = resolve(source);
-  if (isInside(source,sessionRoot) || isInside(sessionRoot,source)) throw Error('请选择独立原工程。');
-  const from = rel => assertInsideWorkbench({data:source},join(source,rel));
-  if (existsSync(from('.openfilm/media-links.json'))) throw Error('请先将外链素材收集到工程中。');
-  const hasFilm = existsSync(from('film.html'));
-  if (!hasFilm && !existsSync(from('.openfilm/id'))) throw Error('请选择已保存的 OpenFilm 工程文件夹。');
-  const list = hasFilm ? ['film.html'] : [];
-  for (const rel of ['captions.vtt','.openfilm/subtitles.json','.openfilm/settings.json'])
-    if (existsSync(from(rel))) list.push(rel);
-  function collect(dir, allow, nested) {
-    for (const ent of readdirSync(from(dir), {withFileTypes:true})) {
-      const rel = dir + '/' + ent.name;
-      if (ent.isSymbolicLink()) throw Error('工程含链接或隐藏素材，请先整理。');
-      if (ent.name === '.gitkeep' && dir.startsWith('assets') && ent.isFile() && isEmptyAssetsGitkeep(source, rel)) continue;
-      if (ent.name.startsWith('.')) throw Error('工程含链接或隐藏素材，请先整理。');
-      if (nested && ent.isDirectory()) collect(rel, allow, true);
-      else if (ent.isFile() && allow.test(ent.name)) list.push(rel);
-      else throw Error('素材或场景目录包含不支持的文件。');
-    }
-  }
-  for (const [dir, allow] of Object.entries(patterns)) {
-    if (existsSync(from(dir))) collect(dir, allow, dir !== 'transitions');
-  }
-  if (!hasFilm && !list.some(rel => rel.startsWith('assets/'))) throw Error('请先在工程中导入本地素材。');
-  const files = list.map(rel=>{
-    const path = from(rel), stat = lstatSync(path);
-    if (!stat.isFile() || stat.nlink !== 1) throw Error('工程内不能使用链接。');
-    return {rel,hash:digest(path)};
-  });
+  const { source: resolvedSource, hasFilm, files: sourceFiles, from } = listProjectCopySource(source);
+  const files = sourceFiles.map(({rel}) => ({rel, hash: digest(from(rel))}));
   assertInsideWorkbench({data:WORKBENCH_ROOT},sessionRoot);
   mkdirSync(sessionRoot,{recursive:true});
   const paths = dataPaths(mkdtempSync(join(sessionRoot,'review-')));
-  const name = basename(source);
+  const name = basename(resolvedSource);
   const folder = join(paths.library,name);
   try {
     for (const {rel,hash} of files) {
@@ -177,7 +149,7 @@ export function prepareProjectCopy(source) {
       files.push({ rel: 'transitions/white.html', hash: digest(whitePath) });
       known.add('transitions/white.html');
     }
-    writeFileSync(join(paths.data,'inputs.json'),JSON.stringify({name,files,baseline:files}),{flag:'wx'});
+    finishCopy(paths, folder, name, files);
     return {paths,folder};
   } catch (error) {
     rmSync(assertInsideWorkbench({data:sessionRoot},paths.data),{recursive:true,force:true});
@@ -190,10 +162,11 @@ function listProjectCopySource(source) {
   source = resolve(source);
   if (isInside(source,sessionRoot) || isInside(sessionRoot,source)) throw Error('请选择独立原工程。');
   const from = rel => assertInsideWorkbench({data:source},join(source,rel));
-  if (existsSync(from('.openfilm/media-links.json'))) throw Error('请先将外链素材收集到工程中。');
+  const linked = existsSync(from(MEDIA_LINKS)) ? projectMedia(source) : null;
   const hasFilm = existsSync(from('film.html'));
-  if (!hasFilm && !existsSync(from('.openfilm/id'))) throw Error('请选择已保存的 OpenFilm 工程文件夹。');
+  if (!hasFilm && !linked?.entries.length && !existsSync(from('.openfilm/id'))) throw Error('请选择已保存的 OpenFilm 工程文件夹。');
   const list = hasFilm ? ['film.html'] : [];
+  if (linked) list.push(MEDIA_LINKS);
   for (const rel of ['captions.vtt','.openfilm/subtitles.json','.openfilm/settings.json'])
     if (existsSync(from(rel))) list.push(rel);
   function collect(dir, allow, nested) {
@@ -210,13 +183,22 @@ function listProjectCopySource(source) {
   for (const [dir, allow] of Object.entries(patterns)) {
     if (existsSync(from(dir))) collect(dir, allow, dir !== 'transitions');
   }
-  if (!hasFilm && !list.some(rel => rel.startsWith('assets/'))) throw Error('请先在工程中导入本地素材。');
+  if (!hasFilm && !linked?.entries.length && !list.some(rel => rel.startsWith('assets/'))) throw Error('请先在工程中导入本地素材。');
   const files = list.map(rel=>{
     const path = from(rel), stat = lstatSync(path);
     if (!stat.isFile() || stat.nlink !== 1) throw Error('工程内不能使用链接。');
     return {rel,size:stat.size};
   });
   return {source, hasFilm, files, from};
+}
+
+function finishCopy(paths, folder, name, files) {
+  const links = files.find(file => file.rel === MEDIA_LINKS);
+  if (links) {
+    syncProjectMedia(folder, paths, { normalize: true });
+    links.hash = digest(join(folder, MEDIA_LINKS));
+  }
+  writeFileSync(join(paths.data,'inputs.json'),JSON.stringify({name,files,baseline:files}),{flag:'wx'});
 }
 
 function planBuiltinCopy(files) {
@@ -363,7 +345,7 @@ export async function prepareProjectCopyAsync(source, { onProgress, signal } = {
       report('transitions/white.html');
     }
     throwIfAborted(signal);
-    writeFileSync(join(paths.data,'inputs.json'),JSON.stringify({name,files,baseline:files}),{flag:'wx'});
+    finishCopy(paths, folder, name, files);
     return {paths,folder};
   } catch (error) {
     rmSync(assertInsideWorkbench({data:sessionRoot},paths.data),{recursive:true,force:true});
@@ -551,6 +533,7 @@ export async function bindProjectSession(id, options = {}) {
   }
 
   function verifyInputs() {
+    if (existsSync(join(folder, MEDIA_LINKS)) !== inputs.has(MEDIA_LINKS)) throw Error('副本素材清单发生变化，请重新核对。');
     for (const {rel,hash} of files) {
       const file=assertInsideWorkbench(scoped,join(folder,rel));
       const stat = lstatSync(file,{bigint:true});
@@ -561,6 +544,7 @@ export async function bindProjectSession(id, options = {}) {
         verified.set(rel,stamp);
       }
     }
+    syncProjectMedia(folder, paths);
     const notedExports = readNotedOpenfilmExports(folder);
     for (const item of readdirSync(folder,{recursive:true,withFileTypes:true})) {
       const rel=relative(folder,join(item.parentPath,item.name)).split(sep).join('/');
@@ -624,6 +608,7 @@ export async function bindProjectSession(id, options = {}) {
         verified.set(rel, stamp);
       }
     }
+    syncProjectMedia(folder, paths, { normalize: true });
     let dirty = false;
     const editableHashes = new Map();
     const invalidated = [];

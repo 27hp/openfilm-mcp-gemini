@@ -1,104 +1,21 @@
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { lstatSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
 import {
-  assertInsideWorkbench, dataPaths, isInside, OPENFILM_DIR,
-  readOpenfilmVersion, runtimes, SUPPORTED_OPENFILM_VERSIONS,
+  assertInsideWorkbench, dataPaths, isInside, readOpenfilmVersion, SUPPORTED_OPENFILM_VERSIONS,
 } from './config.mjs';
 import { desktopStudio } from './desktop-target.mjs';
-import { getOpenfilmAudioAdapter, warmOpenfilmAudioLibrary } from './library-audio.mjs';
-import { bindProject, collectProjectCodeFiles, previewPlan, probeImageSize } from './mcp-project.mjs';
+import { bindProject, createBoundProjectReader, previewPlan } from './mcp-project.mjs';
 import { bindProjectSession, projectCopyInfo } from './project-copy.mjs';
 import { inspectStudio, openInStudio, stopStudio, studioApi } from './studio.mjs';
 import { stable } from '../plugin/web-ai-bridge/core/media.mjs';
 import { PlanError, readPlan } from '../plugin/web-ai-bridge/core/plan.mjs';
 import { restoreOps } from '../plugin/web-ai-bridge/core/restore.mjs';
 
-const native = (path) => import(pathToFileURL(join(OPENFILM_DIR, path)).href);
-const runFile = promisify(execFile);
-
-const BUILTIN_TEXT_REL = 'saved/openfilm/text-text/text.html';
-const BUILTIN_WHITE_REL = 'transitions/white.html';
-
 const fingerprint = (value) => createHash('sha256').update(stable(value)).digest('hex');
 export const planFingerprint = ({ project, rev, ops }) => fingerprint({ project, rev, ops });
 const keyOf = (run) => run?.agentKey ?? run?.key;
-
-const safeRelative = (path, listedFile = false) => typeof path === 'string' && (listedFile || !path.includes('#'))
-  && /^[^\\/:?%\x00-\x1f]+(?:\/[^\\/:?%\x00-\x1f]+)*$/.test(path)
-  && path.split('/').every((part) => part === part.trim() && !part.endsWith('.'));
-
-function refuseLinkedFiles(folder) {
-  for (const entry of readdirSync(folder, { withFileTypes: true })) {
-    if (entry.isSymbolicLink()) throw new Error('原型仅支持没有链接文件的工程。');
-    if (entry.isDirectory()) refuseLinkedFiles(join(folder, entry.name));
-  }
-}
-
-function durationReader(project) {
-  const { ffmpegDir } = runtimes();
-  const cache = new Map();
-  const binary = ffmpegDir && join(ffmpegDir, process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
-  async function probe(path) {
-    try {
-      const { stdout } = await runFile(binary, [
-        '-v', 'error', '-protocol_whitelist', 'file',
-        '-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mp3,wav,flac,ogg,aac,mpeg,mpegts,asf,flv,aiff',
-        '-show_entries', 'format=duration:stream=codec_type,width,height,duration:stream_disposition=attached_pic:stream_side_data=rotation',
-        '-of', 'json', join(project, path),
-      ], { timeout: 2500, windowsHide: true, maxBuffer: 8192, encoding: 'utf8' });
-      const { streams = [], format } = JSON.parse(stdout);
-      const video = streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
-      const audio = streams.find((s) => s.codec_type === 'audio');
-      const duration = (stream) => {
-        const seconds = Number(stream?.duration) || Number(format?.duration);
-        return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : undefined;
-      };
-      const metadata = { durationMs: duration(video ?? audio) };
-      if (video) {
-        const rotation = video.side_data_list?.find((item) => item.rotation != null)?.rotation ?? 0;
-        const swap = Math.abs(rotation) % 180 === 90;
-        metadata.w = swap ? video.height : video.width;
-        metadata.h = swap ? video.width : video.height;
-        metadata.audioMs = audio ? duration(audio) : 0;
-      }
-      return metadata;
-    } catch { /* Missing or unreadable metadata stays unknown. */ }
-  }
-  return async (files, preflight) => {
-    for (const file of files) {
-      if (file.kind === 'image' && !(file.w > 0 && file.h > 0)) {
-        const path = assertInsideWorkbench({ data: project }, join(project, file.path), '素材');
-        const dims = probeImageSize(path);
-        if (dims && dims.w > 0 && dims.h > 0) Object.assign(file, dims);
-      }
-    }
-    if (!binary) return;
-    const pending = files.filter((f) => ['video', 'audio'].includes(f.kind) && !f.endless && (f.kind === 'video' || !(f.durationMs > 0)));
-    const startUntil = Date.now() + (preflight ? 20000 : 4000);
-    let next = 0;
-    const worker = async () => {
-      while (next < pending.length) {
-        const file = pending[next++];
-        const path = assertInsideWorkbench({ data: project }, join(project, file.path), '素材');
-        const stat = lstatSync(path);
-        if (!stat.isFile()) continue;
-        const key = JSON.stringify([file.path, stat.size, stat.mtimeMs, stat.ctimeMs]);
-        if (!cache.has(key)) {
-          if (Date.now() >= startUntil) continue;
-          if (cache.size >= 512) cache.delete(cache.keys().next().value);
-          cache.set(key, probe(file.path));
-        }
-        Object.assign(file, await cache.get(key));
-      }
-    };
-    await Promise.all([worker(), worker()]);
-  };
-}
 
 /**
  * Bind an isolated project copy directly for Desktop-exclusive mode without
@@ -121,41 +38,10 @@ export async function bindDesktopProject(folder, { paths = dataPaths(), projectI
   if (!/^[\w-]{6,80}$/.test(id) || (expectedId && id !== expectedId)) {
     throw new Error('工程尚未登记或工程 ID 无效。');
   }
-  const [filmModule, operations, fileModule, settingsModule, refs] = await Promise.all([
-    native('plugins/film/server/film.mjs'),
-    native('plugins/film/server/ops.mjs'),
-    native('studio/server/files.mjs'),
-    native('plugins/film/server/project-settings.mjs'),
-    native('src/media-links.mjs'),
-  ]);
-  const addDurations = durationReader(project);
-  return async function readDesktopBoundProject({ preflight = false } = {}) {
+  const readProject = await createBoundProjectReader(project, id);
+  return async function readDesktopBoundProject(options) {
     if (identify() !== id) throw new Error('工程身份已变化，请重新绑定。');
-    refuseLinkedFiles(project);
-    if (refs.mediaReferences(project).length) throw new Error('原型仅支持所有素材保存在工程内的工程。');
-    const [film, listing, settings] = await Promise.all([
-      filmModule.readProjectFilm(project),
-      fileModule.listFiles(project),
-      settingsModule.readProjectSettings(project),
-    ]);
-    if (!film.value && film.text.trim()) throw new Error('当前工程的 film.html 无法解析。');
-    const files = [...listing.files, ...listing.pages.filter((page) => !page.part).map((page) => ({ ...page, kind: 'mg' }))]
-      .filter((file) => safeRelative(file.path, true) && existsSync(join(project, file.path)) && lstatSync(join(project, file.path)).isFile())
-      .map(({ path, kind, durationMs, endless, w, h, fps }) => ({ path, kind, durationMs, endless, w, h, fps }));
-    await addDurations(files, preflight);
-    if (preflight) await warmOpenfilmAudioLibrary();
-    const audioAdapter = await getOpenfilmAudioAdapter();
-    const hasTextAsset = existsSync(join(project, BUILTIN_TEXT_REL));
-    const hasWhiteTransition = existsSync(join(project, BUILTIN_WHITE_REL));
-    const codeFiles = collectProjectCodeFiles(project, listing);
-    const input = {
-      projectId: id, name: basename(project), rev: film.rev, film: film.value,
-      files, codeFiles, fps: settings.fps, hasTextAsset, hasWhiteTransition,
-      hasAudioLibrary: Boolean(audioAdapter?.supported),
-      audioCatalogCounts: audioAdapter?.counts ?? null,
-      audioAdapter,
-    };
-    return { input, applyOps: operations.applyOps };
+    return readProject(options);
   };
 }
 
