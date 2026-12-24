@@ -7,7 +7,7 @@ $Root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $Root
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "  OpenFilm AI 剪辑工作台 v0.3.3 · 首次运行环境检测与配置" -ForegroundColor Cyan
+Write-Host "  OpenFilm AI 剪辑工作台 v0.3.4 · 首次运行环境检测与配置" -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -48,7 +48,7 @@ if (-not (Test-Path -LiteralPath $OpenFilmBase)) {
 # 2. Install oidc-provider@9.16.2 into runtime/oidc
 $OidcDir = Join-Path $Root 'runtime\oidc'
 $OidcEntry = Join-Path $OidcDir 'node_modules\oidc-provider\lib\index.js'
-if ((Test-Path -LiteralPath $BundledOidcEntry) -or (Test-Path -LiteralPath $OidcEntry)) {
+if (Test-Path -LiteralPath $OidcEntry) {
   Write-Host "[2/4] OAuth 运行时依赖 (oidc-provider@9.16.2) 已就绪。" -ForegroundColor Green
 } else {
   $NpmCmd = Get-Command npm.cmd -ErrorAction SilentlyContinue
