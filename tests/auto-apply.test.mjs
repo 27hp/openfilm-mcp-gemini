@@ -1046,7 +1046,7 @@ test('OpenFilm Desktop empty-folder .gitkeep markers in assets/ are allowed and 
   mkdirSync(join(source, 'assets', '新建文件夹'), { recursive: true });
   const srcGitkeep = join(source, 'assets', '新建文件夹', '.gitkeep');
   writeFileSync(srcGitkeep, 'non-empty');
-  assert.throws(() => prepareProjectCopy(source), /工程含链接或隐藏素材/);
+  assert.throws(() => prepareProjectCopy(source), /assets\/新建文件夹\/\.gitkeep」是以点号开头的隐藏文件/);
 
   // 0-byte .gitkeep (created by OpenFilm Studio makeFolder) is allowed on import
   writeFileSync(srcGitkeep, '');

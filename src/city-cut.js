@@ -137,10 +137,12 @@ async function sync(action, valueOverride) {
     if (['prepare','resume'].includes(action) && result.url) location.assign(result.url);
   } catch (error) {
     if (quitting) return;
-    if (state) render(state);
+    // A submitted path changes the selection token even when the copy fails.
+    if (preparing && value?.path && !(error instanceof TypeError)) await sync();
+    else if (state) render(state);
     $('error').hidden = false;
     const raw = String(error?.message || '');
-    $('error').textContent = (error instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(raw))
+    $('error').textContent = error instanceof TypeError
       ? '无法连接本机工作台。请重新打开「用 Gemini 剪辑工程」。'
       : raw;
   } finally {

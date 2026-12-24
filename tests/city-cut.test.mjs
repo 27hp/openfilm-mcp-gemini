@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync, fork} from 'node:child_process';
 import {basename, dirname, join} from 'node:path';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync, utimesSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, utimesSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {assertInsideWorkbench, WORKBENCH_ROOT, runtimes, dataPaths} from '../src/config.mjs';
 import {startCityCut} from '../src/city-cut.mjs';
@@ -364,6 +364,46 @@ test('project assistant accepts revised briefs, protects local confirmation and 
   assert.ok(existsSync(join(folder,'film.html')));
 });
 
+test('linked assets root reports only the project-relative directory', async t => {
+  const tmp = join(WORKBENCH_ROOT, 'tests', '.tmp');
+  mkdirSync(tmp, { recursive: true });
+  const root = mkdtempSync(join(tmp, 'linked-root-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, 'project');
+  const external = join(root, 'private-originals');
+  mkdirSync(source);
+  mkdirSync(external);
+  writeFileSync(join(source, 'film.html'), '<html></html>');
+  symlinkSync(external, join(source, 'assets'), process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(prepareProjectCopyAsync(source), {
+    message: '工程中的「assets」是文件系统链接。请在 OpenFilm 中将实际素材复制到工程并保存后重试。',
+  });
+});
+
+async function checkImportAlerts(page, source, external, submit) {
+  const dir = join(source, 'assets', '镜头');
+  mkdirSync(dir);
+  const alert = page.locator('#error');
+  async function blocked(message) {
+    await submit();
+    await alert.waitFor();
+    assert.equal(await alert.innerText(), message);
+  }
+  const link = join(dir, '外景');
+  symlinkSync(external, link, process.platform === 'win32' ? 'junction' : 'dir');
+  await blocked('工程中的「assets/镜头/外景」是文件系统链接。请在 OpenFilm 中将实际素材复制到工程并保存后重试。');
+  unlinkSync(link);
+  const dotDir = join(dir, '.cache');
+  mkdirSync(dotDir);
+  await blocked('工程中的「assets/镜头/.cache」是以点号开头的隐藏目录。请确认工程是否需要它，确认无用后将其移出工程再重试。');
+  rmSync(dotDir, { recursive: true });
+  const marker = join(dir, '.gitkeep');
+  writeFileSync(marker, 'non-empty');
+  await blocked('工程中的「assets/镜头/.gitkeep」是以点号开头的隐藏文件。请确认工程是否需要它，确认无用后将其移出工程再重试。');
+  // Leave the ordinary empty marker in place for the successful retry.
+  writeFileSync(marker, '');
+}
+
 test('picker page supports pasting folder or film.html path directly without opening system dialog', { timeout: 60000 }, async (t) => {
   const root = mkdtempSync(join(WORKBENCH_ROOT, 'tests', '.tmp', 'direct-path-'));
   const projA = join(root, '粘贴路径工程A');
@@ -414,6 +454,11 @@ test('picker page supports pasting folder or film.html path directly without ope
   await page.locator('#error').filter({ hasText: '不是已保存的 OpenFilm 工程' }).waitFor();
   const errBox = await page.locator('#error').boundingBox();
   assert.ok(errBox && errBox.width > 350, 'alert banner must remain full-width even under conflicting extension #error CSS');
+
+  await checkImportAlerts(page, projB, notAProject, async () => {
+    await page.locator('#folderInput').fill(projB);
+    await page.locator('#toggle').click();
+  });
 
   // Pasting quoted path to film.html resolves parent folder on Enter / 确认路径
   await page.locator('#folderInput').fill(`"${join(projA, 'film.html')}"`);
@@ -500,7 +545,11 @@ test('project card opens an assistant that exports the current cut, saves a sepa
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.goto(picker.url);
-  await page.getByRole('button', { name: /风景/ }).click();
+  const external = join(root, 'private-originals');
+  mkdirSync(external);
+  const clickCard = () => page.getByRole('button', { name: /风景/ }).click();
+  await checkImportAlerts(page, source, external, clickCard);
+  await clickCard();
   await page.locator('#title').filter({ hasText: '风景' }).waitFor();
   const pickerClient = await localPage(picker.url);
   const { folder: copyFolder } = await pickerClient.snapshot();

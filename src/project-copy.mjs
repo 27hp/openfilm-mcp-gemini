@@ -157,10 +157,25 @@ export function prepareProjectCopy(source) {
   }
 }
 
+function projectLinkError(rel) {
+  return Error(`工程中的「${rel}」是文件系统链接。请在 OpenFilm 中将实际素材复制到工程并保存后重试。`);
+}
+
 function listProjectCopySource(source) {
   if (!isAbsolute(source)) throw Error('请选择工程文件夹。');
   source = resolve(source);
   if (isInside(source,sessionRoot) || isInside(sessionRoot,source)) throw Error('请选择独立原工程。');
+  try {
+    return scanProjectSource(source);
+  } catch (error) {
+    // Path checks can reject a linked parent before directory traversal starts.
+    if (!error.linkPath) throw error;
+    const rel = isInside(source, error.linkPath) ? relative(source, error.linkPath) : '';
+    throw projectLinkError(rel.split(sep).join('/') || '.');
+  }
+}
+
+function scanProjectSource(source) {
   const from = rel => assertInsideWorkbench({data:source},join(source,rel));
   const linked = existsSync(from(MEDIA_LINKS)) ? projectMedia(source) : null;
   const hasFilm = existsSync(from('film.html'));
@@ -172,9 +187,12 @@ function listProjectCopySource(source) {
   function collect(dir, allow, nested) {
     for (const ent of readdirSync(from(dir), {withFileTypes:true})) {
       const rel = dir + '/' + ent.name;
-      if (ent.isSymbolicLink()) throw Error('工程含链接或隐藏素材，请先整理。');
+      if (ent.isSymbolicLink()) throw projectLinkError(rel);
       if (ent.name === '.gitkeep' && dir.startsWith('assets') && ent.isFile() && isEmptyAssetsGitkeep(source, rel)) continue;
-      if (ent.name.startsWith('.')) throw Error('工程含链接或隐藏素材，请先整理。');
+      if (ent.name.startsWith('.')) {
+        const kind = ent.isDirectory() ? '目录' : '文件';
+        throw Error(`工程中的「${rel}」是以点号开头的隐藏${kind}。请确认工程是否需要它，确认无用后将其移出工程再重试。`);
+      }
       if (nested && ent.isDirectory()) collect(rel, allow, true);
       else if (ent.isFile() && allow.test(ent.name)) list.push(rel);
       else throw Error('素材或场景目录包含不支持的文件。');
@@ -186,7 +204,7 @@ function listProjectCopySource(source) {
   if (!hasFilm && !linked?.entries.length && !list.some(rel => rel.startsWith('assets/'))) throw Error('请先在工程中导入本地素材。');
   const files = list.map(rel=>{
     const path = from(rel), stat = lstatSync(path);
-    if (!stat.isFile() || stat.nlink !== 1) throw Error('工程内不能使用链接。');
+    if (!stat.isFile() || stat.nlink !== 1) throw projectLinkError(rel);
     return {rel,size:stat.size};
   });
   return {source, hasFilm, files, from};

@@ -175,7 +175,9 @@ export function assertInsideWorkbench(paths, target, what = '路径') {
   const absolute = resolve(target);
   for (let path = absolute; ; path = dirname(path)) {
     if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      throw new Error(`${what}经过符号链接或目录联接，已拒绝操作：${target}`);
+      const error = new Error(`${what}经过符号链接或目录联接，已拒绝操作：${target}`);
+      error.linkPath = path;
+      throw error;
     }
     if (dirname(path) === path) break;
   }
