@@ -127,6 +127,17 @@ test('workbench OAuth: ngrok collision, empty DCR, local approval, switch, refre
   assert.ok(tunnels[1].at-tunnels[0].at>=1490);
   assertReleased(tunnels[0]);
   const loopback=tunnels[1].url;
+  const ready = await fetch(loopback + '/');
+  assert.equal(ready.status, 200);
+  assert.match(await ready.text(), /OpenFilm MCP 网关已就绪/);
+  const head = await fetch(loopback + endpoint, { method: 'HEAD' });
+  assert.equal(head.status, 401);
+  assert.match(head.headers.get('www-authenticate'), /^Bearer resource_metadata=/);
+  assert.equal(await head.text(), '');
+  const { ngrok } = await a.snapshot();
+  assert.equal(typeof ngrok.systemConfigDetected, 'boolean');
+  assert.ok(!Object.hasOwn(ngrok, 'binaryPath'));
+  await a.command('importSystemNgrokToken', { extra: true }, 409);
   await cors(loopback);
   for (const bad of ['https://evilgoogle.com','https://google.com.evil.example','http://gemini.google.com','https://gemini.google.com:444','null'])
     assert.equal((await fetch(loopback+'/auth',{headers:{origin:bad}})).status,403);

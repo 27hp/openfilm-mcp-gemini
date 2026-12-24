@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-ROOT="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
@@ -20,10 +20,8 @@ if [[ -z "$NODE_BIN" ]]; then
   NODE_BIN="node"
 fi
 
-"$NODE_BIN" "$ROOT/src/launcher.mjs" start "$@"
-STATUS=$?
-if [[ "$STATUS" -ne 0 && -t 0 ]]; then
+"$NODE_BIN" "$ROOT/src/launcher.mjs" desktop "$@"
+if [[ -t 0 ]]; then
   echo ""
-  read -r -p "启动失败（退出码 $STATUS）。请查看上方提示，按回车键关闭窗口..." _ || true
+  read -r -p "按回车键关闭此窗口..." _ || true
 fi
-exit "$STATUS"

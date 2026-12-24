@@ -1,6 +1,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { inflateRawSync } from 'node:zlib';
@@ -10,6 +11,7 @@ import {
   forgetNgrokCredential,
   hasNgrokCredential,
   readNgrokCredential,
+  saveNgrokCredential,
 } from './platform-secrets.mjs';
 
 const runtime = join(WORKBENCH_ROOT, 'tests', '.tmp', 'ngrok-runtime');
@@ -147,7 +149,7 @@ function credentialMarkerPath(dir = settings(), platform = process.platform) {
 }
 
 function setupScriptHint(platform = process.platform) {
-  return platform === 'darwin' ? '首次配置运行环境.command' : '首次配置运行环境.cmd';
+  return platform === 'darwin' ? 'scripts/dev/首次配置运行环境.command' : 'scripts/dev/首次配置运行环境.cmd';
 }
 
 export function hasNgrok() {
@@ -159,7 +161,7 @@ export function checkAgent() {
   assertInsideWorkbench({data:runtime},exe);
   const hint = setupScriptHint();
   if (!isVerifiedNgrokBinary(exe))
-    throw Error(`本机缺少已校验的 ngrok，请先双击运行根目录「${hint}」。`);
+    throw Error(`本机缺少已校验的 ngrok，请先双击运行「${hint}」。`);
   if (!existsSync(credentialMarkerPath()))
     throw Error(`请先在本机配置 ngrok Authtoken（可双击「${hint}」）。`);
 }
@@ -258,10 +260,87 @@ export function ngrokDownloadUrls({ platform = process.platform, arch = process.
   return [];
 }
 
-/** Status for the web controller/UI. Never reads or returns the Authtoken itself. */
+const MAX_SYSTEM_CONFIG_BYTES = 64 * 1024;
+
+function settingsFor(platform, env, home) {
+  try { return workbenchSettingsDir({ platform, env, home }); } catch { return undefined; }
+}
+
+function systemConfigPaths(platform, env, home) {
+  if (platform === 'win32') {
+    return [[env.LOCALAPPDATA, 'ngrok'], [env.USERPROFILE, '.ngrok2'], [env.APPDATA, 'ngrok']]
+      .filter(([base]) => base).map(([base, dir]) => join(base, dir, 'ngrok.yml'));
+  }
+  if (platform === 'darwin') {
+    return ['Library/Application Support/ngrok', '.config/ngrok', '.ngrok2']
+      .map(dir => join(home, dir, 'ngrok.yml'));
+  }
+  return [];
+}
+
+function systemNgrokToken(candidates) {
+  for (const path of candidates) {
+    let fd, buffer;
+    try {
+      const stat = lstatSync(path);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_SYSTEM_CONFIG_BYTES) continue;
+      fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
+      const opened = fstatSync(fd);
+      if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino || opened.size > MAX_SYSTEM_CONFIG_BYTES) continue;
+      buffer = Buffer.alloc(MAX_SYSTEM_CONFIG_BYTES + 1);
+      let count = 0;
+      while (count < buffer.length) {
+        const n = readSync(fd, buffer, count, buffer.length - count, null);
+        if (!n) break;
+        count += n;
+      }
+      if (count > MAX_SYSTEM_CONFIG_BYTES) continue;
+      const yaml = buffer.toString('utf8', 0, count).replace(/^\uFEFF/, '');
+      buffer.fill(0);
+      let agentIndent = 0;
+      let inAgent = false;
+      const matches = [];
+      for (const line of yaml.split(/\r?\n/)) {
+        if (/^ *(?:#|$)/.test(line)) continue;
+        const indent = /^ */.exec(line)[0].length;
+        if (!indent) {
+          inAgent = /^agent: *(?:#.*)?$/.test(line);
+          agentIndent = 0;
+        } else if (inAgent && !agentIndent) agentIndent = indent;
+        const field = /^( *)authtoken: +(?:([A-Za-z0-9_-]{24,200})|'([A-Za-z0-9_-]{24,200})'|"([A-Za-z0-9_-]{24,200})")(?: +#.*| *)$/.exec(line);
+        if (field && (!indent || (inAgent && indent === agentIndent))) matches.push(field[2] ?? field[3] ?? field[4]);
+      }
+      if (matches.length === 1) return matches[0];
+    } catch { /* Candidate details stay local. */ }
+    finally {
+      buffer?.fill(0);
+      if (fd !== undefined) closeSync(fd);
+    }
+  }
+  return null;
+}
+
+export function importSystemNgrokToken({
+  platform = process.platform, env = process.env, home = homedir(),
+  candidatePaths = systemConfigPaths(platform, env, home), dir = settingsFor(platform, env, home), execFn,
+} = {}) {
+  try {
+    const token = dir && systemNgrokToken(candidatePaths);
+    if (token) {
+      saveNgrokCredential(dir, token, { platform, env, execFn });
+      return { ok: true };
+    }
+  } catch { /* Storage errors may include private details. */ }
+  return { ok: false, error: '无法导入本机 ngrok 配置，请使用本机安全输入框。' };
+}
+
+/** Status for the web controller/UI. Exposes only the presence of a usable system config. */
 export function ngrokSetupStatus({
-  dir = settings(),
   platform = process.platform,
+  env = process.env,
+  home = homedir(),
+  candidatePaths = systemConfigPaths(platform, env, home),
+  dir = settingsFor(platform, env, home),
   runtimeDir = runtime,
   checkSignature,
   digests,
@@ -276,14 +355,14 @@ export function ngrokSetupStatus({
       binaryReady = false;
     }
   }
-  const credentialReady = supported && hasNgrokCredential(dir, { platform });
+  const credentialReady = supported && !!dir && hasNgrokCredential(dir, { platform });
   return {
     supported,
     platform,
     binaryReady,
     credentialReady,
     ready: supported && binaryReady && credentialReady,
-    binaryPath,
+    systemConfigDetected: supported && Boolean(systemNgrokToken(candidatePaths)),
   };
 }
 

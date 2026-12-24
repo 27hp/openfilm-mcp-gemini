@@ -14,6 +14,7 @@ import {
   checkAgent,
   downloadNgrok,
   forgetNgrokAuthtoken,
+  importSystemNgrokToken,
   ngrokSetupStatus,
   openNgrokCredentialDialog,
   saveNgrokDomain,
@@ -359,6 +360,14 @@ export async function projectController(id, worker, existing=false, {
             };
           }
         })();
+        return;
+      }
+      if (action === 'importSystemNgrokToken') {
+        if (value !== undefined || run !== undefined || Object.keys(extra).length) throw Error('导入操作无需参数。');
+        if (ngrokCredential.phase === 'awaiting_user') throw Error('请先完成或关闭本机安全输入框。');
+        if (ngrokSetupStatus().credentialReady) return;
+        const result = importSystemNgrokToken();
+        ngrokCredential = result.ok ? { phase: 'saved' } : { phase: 'error', error: result.error };
         return;
       }
       if (action === 'configureNgrokToken') {

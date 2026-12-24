@@ -20,6 +20,10 @@ if [[ -z "$NODE_BIN" ]]; then
   NODE_BIN="node"
 fi
 
+if [[ ! -d runtime/oidc/node_modules ]] && command -v npm >/dev/null 2>&1; then
+  npm ci --prefix runtime/oidc --ignore-scripts --no-audit --no-fund || exit $?
+fi
+
 "$NODE_BIN" "$ROOT/src/city-cut.mjs" "$@"
 STATUS=$?
 if [[ "$STATUS" -ne 0 && -t 0 ]]; then

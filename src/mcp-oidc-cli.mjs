@@ -11,7 +11,7 @@ import { assertInsideWorkbench, WORKBENCH_ROOT, dataPaths } from './config.mjs';
 import { inspectStudio } from './studio.mjs';
 import { forgetGrants } from './remember-grant.mjs';
 import { projectBinding, workbenchBinding, workbenchGrantDir, canResumeWorkbenchGrant, saveLastProject } from './project-grant.mjs';
-import { activateLocalOidc, geminiRedirect, projectRedirectHint, loadOidcProvider, readRegistrationRequest, replyDynamicRegistration, startLocalOidcGate } from './mcp-oidc.mjs';
+import { replyProjectGatewayReady, activateLocalOidc, geminiRedirect, projectRedirectHint, loadOidcProvider, readRegistrationRequest, replyDynamicRegistration, startLocalOidcGate } from './mcp-oidc.mjs';
 import { mcpReadScope, mcpReviewScope, projectReviewScope, projectEndpoint, sessionWindowMs } from './mcp-oauth.mjs';
 import { sampleVideos } from './city-draft.mjs';
 import { bindProjectSession } from './project-copy.mjs';
@@ -402,6 +402,7 @@ try {
       if (kind) res.once('finish', () => diagnostic({ at: new Date().toISOString(), stage: kind, status: res.statusCode }));
       if (handleCors(req,res)) return;
       if (Date.now() >= stopAt) return res.writeHead(403).end();
+      if (projectCopy && req.method === 'GET' && req.url === '/') return replyProjectGatewayReady(res);
       if (urlPath === '/reg') {
         if (req.method !== 'POST' || req.url !== '/reg') return res.writeHead(405, { allow: 'POST' }).end();
         const parsed = await readRegistrationRequest(req, baseClientId);
@@ -477,7 +478,7 @@ try {
           resource: origin + endpoint, authorization_servers: [origin], scopes_supported: [requestedScope],
         }));
       }
-      if (req.url === endpoint && ['GET', 'POST'].includes(req.method)) {
+      if (req.url === endpoint && ['GET', 'HEAD', 'POST'].includes(req.method)) {
         return res.writeHead(401, { 'www-authenticate': `Bearer resource_metadata="${origin + path}", scope="${requestedScope}"` }).end();
       }
       return res.writeHead(404).end();

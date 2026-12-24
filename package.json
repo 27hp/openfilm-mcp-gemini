@@ -8,6 +8,7 @@
     "start": "node src/launcher.mjs start",
     "stop": "node src/launcher.mjs stop",
     "status": "node src/launcher.mjs status",
+    "onboard": "node scripts/onboard.mjs",
     "gemini": "node src/gemini-assistant.mjs",
     "test:gemini": "node --test --test-concurrency=1 tests/ngrok.test.mjs tests/keyframes.test.mjs tests/media-links.test.mjs tests/auto-apply.test.mjs tests/city-cut.test.mjs tests/workbench-oauth.test.mjs tests/gemini-assistant.test.mjs tests/mcp-oidc.test.mjs tests/mcp-local.test.mjs tests/editor-review.test.mjs tests/gemini-review-e2e.mjs tests/trailer-review-e2e.mjs tests/ofc-stdio.test.mjs",
     "doctor": "node src/launcher.mjs doctor",

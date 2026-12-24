@@ -7,7 +7,7 @@ $Root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $Root
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "  OpenFilm AI 剪辑工作台 v0.3.2 · 首次运行环境检测与配置" -ForegroundColor Cyan
+Write-Host "  OpenFilm AI 剪辑工作台 v0.3.3 · 首次运行环境检测与配置" -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -45,10 +45,9 @@ if (-not (Test-Path -LiteralPath $OpenFilmBase)) {
   Write-Host "[1/4] 已检测到 OpenFilm 安装目录: $OpenFilmBase" -ForegroundColor Green
 }
 
-# 2. Install oidc-provider@9.16.2 into tests/.tmp/oidc-runtime
-$OidcDir = Join-Path $Root 'tests\.tmp\oidc-runtime'
+# 2. Install oidc-provider@9.16.2 into runtime/oidc
+$OidcDir = Join-Path $Root 'runtime\oidc'
 $OidcEntry = Join-Path $OidcDir 'node_modules\oidc-provider\lib\index.js'
-$BundledOidcEntry = Join-Path $Root 'runtime\oidc\node_modules\oidc-provider\lib\index.js'
 if ((Test-Path -LiteralPath $BundledOidcEntry) -or (Test-Path -LiteralPath $OidcEntry)) {
   Write-Host "[2/4] OAuth 运行时依赖 (oidc-provider@9.16.2) 已就绪。" -ForegroundColor Green
 } else {
@@ -58,7 +57,7 @@ if ((Test-Path -LiteralPath $BundledOidcEntry) -or (Test-Path -LiteralPath $Oidc
   }
   Write-Host "[2/4] 正在安装本机 OAuth 依赖 oidc-provider@9.16.2 ..." -ForegroundColor Cyan
   $null = New-Item -ItemType Directory -Force -Path $OidcDir
-  & $NpmCmd.Source install --prefix $OidcDir --no-save --no-audit --no-fund oidc-provider@9.16.2
+  & $NpmCmd.Source ci --prefix $OidcDir --ignore-scripts --no-audit --no-fund
   if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $OidcEntry)) {
     throw "oidc-provider@9.16.2 安装失败，请检查网络连接后重试。"
   }

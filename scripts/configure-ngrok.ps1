@@ -1,10 +1,10 @@
-# Local, interactive credential setup. No command line or browser receives the token.
+﻿# Local, interactive credential setup. No command line or browser receives the token.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 $form = New-Object System.Windows.Forms.Form
-$form.Text = 'OpenFilm - ngrok'
+$form.Text = 'OpenFilm · ngrok 凭据'
 $form.StartPosition = 'CenterScreen'
 $form.ClientSize = New-Object System.Drawing.Size(512,186)
 $form.FormBorderStyle = 'FixedDialog'
@@ -14,7 +14,7 @@ $form.TopMost = $true
 $form.Font = New-Object System.Drawing.Font('Segoe UI',10)
 $label = New-Object System.Windows.Forms.Label
 $label.SetBounds(20,14,472,50)
-$label.Text = "Your turn: paste your ngrok Authtoken here. Save it locally for this Windows account."
+$label.Text = "请仅粘贴纯 Authtoken 字符串，凭据将加密保存到当前 Windows 账户。"
 $box = New-Object System.Windows.Forms.TextBox
 $box.UseSystemPasswordChar = $true
 $box.SetBounds(20,68,472,28)
@@ -23,17 +23,17 @@ $hint.SetBounds(20,100,472,23)
 $hint.ForeColor = [System.Drawing.Color]::Firebrick
 $save = New-Object System.Windows.Forms.Button
 $save.SetBounds(357,134,135,34)
-$save.Text = 'Save locally'
+$save.Text = '加密保存'
 $cancel = New-Object System.Windows.Forms.Button
 $cancel.SetBounds(246,134,100,34)
-$cancel.Text = 'Cancel'
+$cancel.Text = '取消'
 $cancel.DialogResult = 'Cancel'
 $form.AcceptButton = $save
 $form.CancelButton = $cancel
 $form.Controls.AddRange(@($label,$box,$hint,$save,$cancel))
 $save.Add_Click({
   if ($box.Text.Trim() -notmatch '^[a-zA-Z0-9_-]{24,200}$') {
-    $hint.Text = 'Paste only the token, without the command or quotes.'
+    $hint.Text = '请仅粘贴纯 Authtoken 字符串，去掉命令和引号。'
     return
   }
   try {
@@ -51,7 +51,7 @@ $save.Add_Click({
     }
     $form.DialogResult = 'OK'
   } catch {
-    $hint.Text = 'Could not save this credential. Check Windows permissions.'
+    $hint.Text = '保存失败，请检查 Windows 权限后重试。'
   } finally {
     $box.Clear()
     if ($secret) { $secret.Dispose() }

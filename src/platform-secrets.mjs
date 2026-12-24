@@ -314,7 +314,7 @@ export function readNgrokCredential(dir, { platform = process.platform, execFn =
       if (!NGROK_AUTHTOKEN_RE.test(token)) throw Error();
       return token;
     } catch {
-      throw Error('本机 macOS 钥匙串中的 ngrok 凭据不可用，请重新运行「首次配置运行环境.command」。');
+      throw Error('本机 macOS 钥匙串中的 ngrok 凭据不可用，请重新运行「scripts/dev/首次配置运行环境.command」。');
     } finally {
       bytes?.fill(0);
     }

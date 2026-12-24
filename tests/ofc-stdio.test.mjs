@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, statSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { WORKBENCH_ROOT } from '../src/config.mjs';
@@ -13,6 +13,13 @@ test('stdio bridge exposes workbench tools and keeps source project untouched', 
   mkdirSync(root, { recursive: true });
   const project = mkdtempSync(join(root, 'ofc-stdio-source-'));
   makeMedia(project);
+  const code = 'export const optics = 42;\n';
+  mkdirSync(join(project, 'scenes'));
+  mkdirSync(join(project, 'lib'));
+  writeFileSync(join(project, 'scenes/cross-examination.html'), '<script type="module" src="../lib/ink-optics.js"></script>');
+  writeFileSync(join(project, 'optics-source.js'), code);
+  linkSync(join(project, 'optics-source.js'), join(project, 'lib/ink-optics.js'));
+  writeFileSync(join(project, project.split(/[\\/]/).at(-1) + '.mp4'), 'ignored export');
   const filmPath = join(project, 'film.html');
   writeFileSync(filmPath, '<!doctype html><html><head><meta name="viewport" content="width=1920, height=1080"></head><body><section><video id="base-shot" src="assets/clip-a.mp4#t=0,2"></video></section></body></html>\n');
   const before = createHash('sha256').update(readFileSync(filmPath)).digest('hex');
@@ -56,6 +63,7 @@ test('stdio bridge exposes workbench tools and keeps source project untouched', 
   });
   const summaryReply = await call(3, 'get_project_summary');
   const summary = JSON.parse(summaryReply.result.content[0].text);
+  assert.equal(summary.codeFiles.find(file => file.path === 'lib/ink-optics.js')?.content, code);
   const clip = summary.assets.find(asset => asset.path === 'assets/clip-b.mp4');
   assert.ok(clip, 'project summary includes clip-b');
   const plan = JSON.stringify({
@@ -88,6 +96,12 @@ test('stdio bridge exposes workbench tools and keeps source project untouched', 
   });
   assert.ok(copyId, 'stdio bridge created an isolated project copy');
   const copy = projectCopyInfo(copyId);
+  assert.equal(readFileSync(join(copy.folder, 'lib/ink-optics.js'), 'utf8'), code);
+  assert.equal(statSync(join(copy.folder, 'lib/ink-optics.js')).nlink, 1);
+  const inputs = JSON.parse(readFileSync(join(copy.paths.data, 'inputs.json'), 'utf8')).files;
+  assert.ok(inputs.some(file => file.rel === 'lib/ink-optics.js'));
+  assert.ok(inputs.some(file => file.rel === 'optics-source.js'));
+  assert.ok(!inputs.some(file => file.rel === copy.name + '.mp4'));
   assert.notEqual(readFileSync(join(copy.folder, 'film.html'), 'utf8'), readFileSync(filmPath, 'utf8'), 'submitted plan updates the isolated copy');
   assert.ok(lines.every(line => JSON.parse(line).jsonrpc === '2.0'), 'stdout contains only JSON-RPC lines');
   assert.equal(createHash('sha256').update(readFileSync(filmPath)).digest('hex'), before);

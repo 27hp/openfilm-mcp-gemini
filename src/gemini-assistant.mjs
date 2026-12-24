@@ -91,7 +91,7 @@ export function controller(spawnWorker = launch, save = () => {}, storage = {for
       }
       if (state.phase === 'local_review' && Number.isSafeInteger(msg.reviewExpires)) state.expires = msg.reviewExpires;
     } else if (msg.type === 'workbenchMissing') {
-      state.problem = '请先双击「启动 Gemini 工作台.cmd」，再连接。';
+      state.problem = '请先双击「scripts/dev/启动 Gemini 工作台.cmd」，再连接。';
     } else if (msg.type === 'cacheFailed') {
       state.cacheFailed = true;
     } else if (msg.type === 'tunnelError') {

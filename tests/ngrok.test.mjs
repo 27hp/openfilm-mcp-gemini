@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { isVerifiedNgrokBinary, ngrokBinaryPath, ngrokOrigin, openNgrokCredentialDialog, redirectCache, saveNgrokDomain, savedNgrokDomain, validateNgrokDomain, verifyMacCodesignNgrok, waitForNgrok } from '../src/ngrok.mjs';
+import { importSystemNgrokToken, ngrokSetupStatus, isVerifiedNgrokBinary, ngrokBinaryPath, ngrokOrigin, openNgrokCredentialDialog, redirectCache, saveNgrokDomain, savedNgrokDomain, validateNgrokDomain, verifyMacCodesignNgrok, waitForNgrok } from '../src/ngrok.mjs';
 import {
   ensureGrantMasterKey,
   forgetStoredGrantKey,
@@ -256,4 +256,53 @@ test('macOS ngrok codesign verification and Keychain grant-key lifecycle never e
   forgetStoredGrantKey(dir, { platform: 'darwin', execFn: mockSecurityExec });
   assert.equal(hasStoredGrantKey(dir, { platform: 'darwin' }), false);
   assert.equal(keychainStore.size, 0);
+});
+
+test('system ngrok config detection and encrypted import expose only readiness', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ngrok-system-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const token = 'synthetic_fixture_value_for_ngrok_import';
+  const candidate = join(dir, 'ngrok.yml');
+  const link = join(dir, 'linked.yml');
+  const options = { dir, platform: 'win32', runtimeDir: dir, candidatePaths: [candidate] };
+  for (const content of [
+    'authtoken: too-short',
+    'authtoken: ' + token + ' extra',
+    'agent:\n  nested:\n    authtoken: ' + token,
+    'authtoken: ' + token + '\n#' + 'x'.repeat(65536),
+  ]) {
+    writeFileSync(candidate, content);
+    assert.equal(ngrokSetupStatus(options).systemConfigDetected, false);
+  }
+  writeFileSync(candidate, 'version: "2"\nauthtoken: ' + token + '\n');
+  assert.equal(ngrokSetupStatus(options).systemConfigDetected, true);
+  try {
+    symlinkSync(candidate, link, 'file');
+    assert.equal(ngrokSetupStatus({ ...options, candidatePaths: [link] }).systemConfigDetected, false);
+  } catch (error) {
+    if (error.code !== 'EPERM') throw error;
+    t.diagnostic('File symlink creation requires Windows Developer Mode or elevation.');
+  }
+  writeFileSync(candidate, 'version: 3\nagent:\n  authtoken: "' + token + '" # test\n');
+  assert.equal(ngrokSetupStatus(options).systemConfigDetected, true);
+  let called = false;
+  const sealed = 'ab'.repeat(32);
+  const result = importSystemNgrokToken({ ...options, execFn: (_command, args, opts) => {
+    called = true;
+    assert.ok(opts.input === token && !args.some(arg => arg.includes(token)));
+    return sealed;
+  } });
+  assert.ok(called);
+  assert.deepEqual(result, { ok: true });
+  assert.equal(readFileSync(join(dir, 'ngrok.dpapi'), 'utf8'), sealed);
+  const app = await serve({ snapshot: () => ({ ngrok: ngrokSetupStatus(options) }), close() {} }, 0);
+  t.after(() => app.close());
+  const page = await (await fetch(app.url)).text();
+  const key = page.match(/name="local-key" content="(\w+)"/)[1];
+  const response = await fetch(app.url + '/status', { headers: { 'x-local-key': key } });
+  assert.equal(response.status, 200);
+  const body = await response.text();
+  assert.ok(!body.includes(token) && !body.includes('ngrok.yml') && !body.includes('binaryPath'));
+  assert.equal(JSON.parse(body).ngrok.systemConfigDetected, true);
+  assert.equal(JSON.parse(body).ngrok.credentialReady, true);
 });

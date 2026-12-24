@@ -2,7 +2,7 @@ const $=id=>document.getElementById(id);
 const key=document.querySelector('meta[name="local-key"]').content;
 const defaultThreeHtml=document.querySelector('#three p').innerHTML;
 const syncHint='授权已通过，但尚未收到 Gemini 同步工具列表。若是重新连接已有 OpenFilmCut，请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema，确认工具同步变为「已同步」后再到新对话用 @OpenFilmCut 发起剪辑。';
-let state, busy=false, quitting=false, seq=0, userToggledBindBox=false, keyframeUiError='', approvalMode='', approvalScrollPending=false, priorPendingNow=false, ngrokDomainDirty=false;
+let state, busy=false, quitting=false, seq=0, userToggledBindBox=false, keyframeUiError='', approvalMode='', approvalScrollPending=false, priorPendingNow=false, ngrokDomainDirty=false, lastSavedNgrokDomain;
 const approvalStorageKey = 'openfilm.pendingApproval';
 function consumeApprovalHash() {
   const linkedApproval = /^#approve=([a-f0-9]{16})$/.exec(location.hash)?.[1];
@@ -47,6 +47,10 @@ function renderFirstBindGuide(s) {
   const box = $('firstBindBox');
   const startBar = $('step1StartBar');
   if (!box) return;
+  const root = /^https:\/\/[a-z0-9-]+\.ngrok-free\.(?:dev|app)\/project\/mcp$/.test(s.url || '') ? new URL('/', s.url).href : '';
+  $('ngrokWarmup').hidden = !root;
+  if (root) $('ngrokRoot').href = root;
+  else $('ngrokRoot').removeAttribute('href');
   const phase = s.phase;
   const ready = phase === 'oauth_ready';
   const waiting = phase === 'awaiting_redirect';
@@ -104,8 +108,8 @@ function renderFirstBindGuide(s) {
     badge.className = 'bind-badge active';
     badge.textContent = s.reused ? '重新关联步骤' : '自动注册已完成';
     summary.textContent = s.reused
-      ? '重新关联 OpenFilmCut 后，在等待页点「到本机工作台确认」'
-      : '从等待页回到本机工作台，点击确认授权，再回 Gemini 保存为 OpenFilmCut';
+      ? '重新关联 OpenFilmCut 后，在等待页点「到本机工作台确认工程授权」打开本机页面后，点击一次「确认本次 Gemini 工程授权」按钮完成授权'
+      : '在等待页点「到本机工作台确认工程授权」打开本机页面后，点击一次「确认本次 Gemini 工程授权」按钮完成授权，再回 Gemini 保存为 OpenFilmCut';
   } else if (waiting) {
     badge.className = 'bind-badge active';
     badge.textContent = '绑定第 2 步';
@@ -220,6 +224,10 @@ function renderNgrok(s) {
   const info = s.ngrok || {};
   const domainInput = $('ngrokDomain');
   const savedDomain = s.ngrokDomain || '';
+  if (savedDomain !== lastSavedNgrokDomain) {
+    $('ngrokDomainOptions').open = Boolean(savedDomain);
+    lastSavedNgrokDomain = savedDomain;
+  }
   if (domainInput) {
     if (document.activeElement !== domainInput && (!ngrokDomainDirty || domainInput.value === savedDomain)) {
       domainInput.value = savedDomain;
@@ -253,7 +261,10 @@ function renderNgrok(s) {
       ? `已下载 ${percent}%` + (task.total ? `（${formatSize(task.received)} / ${formatSize(task.total)}）` : '')
       : '正在下载…';
   }
-  $('ngrokTokenRow').hidden = !binOk && !hasCredentialStatus;
+  const canImport = info.systemConfigDetected && !credOk;
+  $('ngrokTokenRow').hidden = !binOk && !hasCredentialStatus && !canImport;
+  $('importSystemNgrokToken').hidden = !canImport;
+  $('importSystemNgrokToken').disabled = busy || awaitingUser;
   const tokenStatus = ({
     awaiting_user: '等待你在本机安全输入框保存或取消。',
     saved: '本次 Authtoken 已加密保存到系统安全存储。',
@@ -530,7 +541,7 @@ function render(s) {
     approvalScrollPending = false;
   }
   $('auth').textContent=needsSync?'授权已通过，等待工具列表同步。请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema，确认右侧「工具同步」变为「已同步」。':s.token?'授权成功。首次添加请保存连接器，已有 OpenFilmCut 可直接回到原对话。':s.pending&&s.pending<=Date.now()?'编号已过期，回 Gemini 重新连接。':
-    ({checking:'正在确认工程授权，等待授权页自动回跳…',approved:'工程授权已确认。等待页会自动回跳。',duplicate:'工程授权已确认，等待页会自动回跳。',unknown:'没有唯一的待确认请求，请从对应授权等待页点击本机确认链接。',ambiguous:'同时有多个待确认请求。请从你要授权的等待页点击本机确认链接。',expired:'授权请求已过期，请重新连接。'})[s.approval]||'在等待页点「到本机工作台确认」即可完成工程授权。';
+    ({checking:'正在确认工程授权，等待授权页自动回跳…',approved:'工程授权已确认。等待页会自动回跳。',duplicate:'工程授权已确认，等待页会自动回跳。',unknown:'没有唯一的待确认请求，请从对应授权等待页点击本机确认链接。',ambiguous:'同时有多个待确认请求。请从你要授权的等待页点击本机确认链接。',expired:'授权请求已过期，请重新连接。'})[s.approval]||'在等待页点「到本机工作台确认工程授权」打开本机页面后，点击一次「确认本次 Gemini 工程授权」按钮完成授权。';
   if(s.reused){
     $('setup').hidden=true;
     if(s.token) $('auth').textContent=needsSync
@@ -610,7 +621,7 @@ async function sync(action,value) {
     if (action === 'exportKeyframes' || action === 'openKeyframesDir') keyframeUiError = '';
   }
   try {
-    const command = action === 'configureNgrokToken' ? {action} : {action,run:state?.run,value};
+    const command = ['configureNgrokToken','importSystemNgrokToken'].includes(action) ? {action} : {action,run:state?.run,value};
     const r=await fetch(action?'/control':'/status',{method:action?'POST':'GET',headers:{'x-local-key':key,'content-type':'application/json'},
       body:action?JSON.stringify(command):undefined,signal:AbortSignal.timeout(action==='pastePlan'?30000:6500)});
     const s=await r.json();
@@ -671,6 +682,7 @@ if ($('quitWorkbench')) $('quitWorkbench').onclick=async()=>{
 };
 if ($('downloadNgrok')) $('downloadNgrok').onclick=()=>sync('downloadNgrok');
 if ($('ngrokDomain')) $('ngrokDomain').addEventListener('input',()=>{ngrokDomainDirty=true;});
+$('importSystemNgrokToken').onclick=()=>sync('importSystemNgrokToken');
 if ($('saveNgrokDomain')) $('saveNgrokDomain').onclick=()=>sync('saveNgrokDomain',$('ngrokDomain').value.trim());
 if ($('openNgrokDashboard')) $('openNgrokDashboard').onclick=()=>sync('openNgrokDashboard');
 if ($('configureNgrokToken')) $('configureNgrokToken').onclick=()=>sync('configureNgrokToken');

@@ -18,7 +18,7 @@
 2. 拥有一个免费的 **[ngrok](https://dashboard.ngrok.com/) Authtoken**。工作台使用 Windows DPAPI 或 macOS 钥匙串加密保存凭据。
 3. 网页版 Gemini 已开启自定义连接器入口。打开 `https://gemini.google.com/devmode` 开启 Developer Mode。
 
-发布包自带 OAuth 依赖，复用 OpenFilm 自带的 Node，解压后可直接启动。若从源码运行，可用 `npm ci --prefix runtime/oidc --ignore-scripts` 安装依赖。
+发布包自带 OAuth 依赖，复用 OpenFilm 自带的 Node，解压后可直接启动。首次部署运行 `npm run onboard`，仅自检运行 `npm run onboard -- --check-only`。
 
 ### 第一步：启动并选择工程
 
@@ -30,12 +30,15 @@
    - **macOS**：双击 **`用 Gemini 剪辑工程.command`**
    - 点击最近工程卡片，或粘贴工程文件夹及 `film.html` 路径。也可以点「浏览文件夹…」。
    - 若之前勾选过记住授权，直接点顶部的 **「继续上次剪辑」** 即可秒连。
+本地免隧道 stdio MCP 挂载命令为 `node scripts/ofc.mjs mcp --project <目录>`。
+
 ### 第二步：配置 ngrok 并连接 `@OpenFilmCut`
 
 1. **准备 ngrok。** Agent 可以下载并校验官方 ngrok、打开官方控制台和本机安全输入框。请接管浏览器，亲自在 ngrok 登录并复制 Authtoken，只粘贴到本机安全输入框。凭据由 Windows DPAPI 或 macOS 钥匙串保存，工作台页面只显示配置状态。等待输入期间可以刷新工作台。若取消，可重新打开安全输入框。
 2. **由你确认连接。** 点击「开启本次连接」，可自行决定是否勾选「记住本工程授权（最长 30 天）」。
    - Agent 可以打开 Gemini 连接器页并指示要使用的 **`MCP Server URL`**。如需登录，请接管并亲自在 Gemini 登录。选择 `+ Custom`，粘贴地址并点击「下一个 / Next」。
-   - 确认等待页域名后，点「到本机工作台确认」自动完成工程授权，再回 Gemini 保存为 **`OpenFilmCut`**。用户无需复制或核对编号。
+   - 首次在浏览器绑定免费 ngrok 域名前，先打开工作台提供的公网根地址。若见 ngrok 提示页，点一次 Visit Site。
+   - 确认等待页域名后，点「到本机工作台确认工程授权」打开本机页面后，点击一次「确认本次 Gemini 工程授权」按钮完成授权，再回 Gemini 保存为 **`OpenFilmCut`**。用户无需复制或核对编号。
    - *提示：若重连旧 `OpenFilmCut` 时右侧「工具同步」显示“待同步”，点击第 2 步自动出现的 `打开 Gemini Developer Mode → Sync schema ↗` 同步一次即可。*
 
 ### 第三步：一键抽关键帧/音频 → Gemini 剪辑 → 直推桌面版
@@ -62,20 +65,20 @@
 
 ## TrailerVerify 合成样本联调（Windows）
 
-日常剪贴板模式仍用 **启动工作台.cmd**，不会连接公网。要让 Gemini 为 TrailerVerify 设计剪辑，双击 **启动 Gemini 工作台.cmd**。这个入口启动本机工作台并打开助手，首次需要点击「连接 Gemini」。如已有可续用的本机授权，再次双击这个专用入口会尝试自动连接。
+日常剪贴板模式仍用 **scripts/dev/启动工作台.cmd**，不会连接公网。要让 Gemini 为 TrailerVerify 设计剪辑，双击 **scripts/dev/启动 Gemini 工作台.cmd**。这个入口启动本机工作台并打开助手，首次需要点击「连接 Gemini」。如已有可续用的本机授权，再次双击这个专用入口会尝试自动连接。
 
 1. 首次在助手核对「TrailerVerify 自由剪辑」「ngrok 固定地址」「记住授权」，点击「连接 Gemini」。点击「打开 Gemini 连接器」，在会员账号里添加自定义应用。URL 和 Client ID 从助手复制，Client secret 留空。点 **Copy redirect URI**，把回调粘贴到助手第一步，提交后再回 Gemini 点 **Next**。
 2. 如出现 ngrok 提示，确认域名后继续。点击「到本机工作台确认」完成工程授权，再将应用保存为 **TrailerCreative**。
 3. 在 Gemini 新对话输入 @ 并选中 TrailerCreative，将助手里的测试指令粘入。要让模型看画面和听声音，可手动附上本机 `data/exports/TrailerVerify-Original-8s.mp4`。MCP 只发送结构和元数据。模型选择剪法，预检通过后才可将相同工程、版本与操作提交待审。
 4. 在助手点击「打开 TrailerVerify 测试副本」，核对实际改动再确认。要保留成片，断开前先点「交给桌面版」。每次启动都会从 15 项已核验的输入建立独立副本，未交接的上次剪辑不会自动带入下次。
 
-点「断开连接」或运行 **停止工作台.cmd** 关闭入口。仅关标签页仍保持连接。勾选记住时，合成样本的固定入口随工作台运行，授权最长 30 天，访问令牌与该授权周期一致并支持刷新。助手断开后可点「忘记授权」，旧令牌随即作废，ngrok 凭据与回调保留。Google 也可能要求重新关联。工作台停止、被替换或健康检查失败时，助手会关闭固定入口。普通临时模式最长 2 小时。
+点「断开连接」或运行 **scripts/dev/停止工作台.cmd** 关闭入口。仅关标签页仍保持连接。勾选记住时，合成样本的固定入口随工作台运行，授权最长 30 天，访问令牌与该授权周期一致并支持刷新。助手断开后可点「忘记授权」，旧令牌随即作废，ngrok 凭据与回调保留。Google 也可能要求重新关联。工作台停止、被替换或健康检查失败时，助手会关闭固定入口。普通临时模式最长 2 小时。
 
-固定模式需要已安装的 OpenFilm、基准样本、Node 24、`npm install --prefix tests/.tmp/oidc-runtime --no-save oidc-provider@9.16.2` 和已签名的 Windows x64 ngrok 3.39.16（放在 `tests/.tmp/ngrok-runtime/ngrok.exe`，启动时核对 SHA-256）。通过 `pwsh -STA -File scripts/configure-ngrok.ps1` 在本机窗口保存凭据。授权与凭据由当前 Windows 用户保护，存放于 `%LOCALAPPDATA%\OpenFilmAIWorkbench`，不随代码包分发。
+固定模式需要已安装的 OpenFilm、基准样本、Node 24、`npm ci --prefix runtime/oidc --ignore-scripts --no-audit --no-fund` 和已签名的 Windows x64 ngrok 3.39.16（放在 `tests/.tmp/ngrok-runtime/ngrok.exe`，启动时核对 SHA-256）。通过 `pwsh -STA -File scripts/configure-ngrok.ps1` 在本机窗口保存凭据。授权与凭据由当前 Windows 用户保护，存放于 `%LOCALAPPDATA%\OpenFilmAIWorkbench`，不随代码包分发。
 
 ## Gemini 联调助手（本机测试版）
 
-双击根目录的 **Gemini 联调助手.cmd**，或运行 `npm run gemini`，在会员账号所在 Chrome 中打开 [本机助手](http://127.0.0.1:47839/)。只打开助手不会启动隧道。普通剪辑仍使用下方「启动工作台」。
+双击 **scripts/dev/Gemini 联调助手.cmd**，或运行 `npm run gemini`，在会员账号所在 Chrome 中打开 [本机助手](http://127.0.0.1:47839/)。只打开助手不会启动隧道。普通剪辑仍使用下方「启动工作台」。
 
 1. 点「开始联调」，在 Gemini 添加自定义连接器，填写新地址与客户端 ID，密钥留空。把 Copy redirect URI 复制的内容粘回助手并提交。看到「回调已接受」再点 Next。
 2. 确认本轮域名和风险提示，点击「到本机工作台确认」完成工程授权。保存时给应用起一个可辨认的新名称。
@@ -103,7 +106,7 @@
 - 不需要额外安装 Node / ffmpeg：直接复用已安装的 OpenFilm 0.5.7 或 0.5.8 自带的运行时。
 
 ```
-双击 启动工作台.cmd
+双击 scripts/dev/启动工作台.cmd
   └─ 启动器：定位 OpenFilm 0.5.7 或 0.5.8 → 在 data\ 里准备隔离环境 → 后台启动 OpenFilm Studio → 浏览器打开原生界面
         ├─ 浏览器：OpenFilm 原生「项目」页 / 剪辑界面（新建工程、拖入素材、预览、导出、版本历史）
         └─ 剪辑界面顶栏：复制工程给 AI / 应用 AI 剪辑方案 / 交给桌面版（工作台专用插件 data\Skills\web-ai-bridge）
@@ -115,7 +118,7 @@
 
 前提：本机已安装 **OpenFilm 0.5.7 或 0.5.8**（默认 `C:\Program Files\OpenFilm`），Windows 10/11，默认浏览器为 Chrome 或 Edge。
 
-1. 双击 **`启动工作台.cmd`**。
+1. 双击 **`scripts/dev/启动工作台.cmd`**。
    - 第一次约 2–5 秒；控制台窗口一闪而过是正常的，启动器优先在 Chrome 中打开 OpenFilm Studio 的「项目」页，找不到 Chrome 时使用 Windows 注册的默认浏览器。
    - 若浏览器没有自动弹出，再双击一次即可（会复用已在运行的工作台并再次打开浏览器）；也可以执行 `node src\launcher.mjs open`，或把控制台里打印的地址手动粘贴到浏览器。
    - 不需要在「社区」里手动启用插件：启动器已把工作台专用插件放到 `data\Skills` 并在 `data\home\prefs.json` 中授权。
@@ -135,8 +138,8 @@
 
 ## 2. 关闭、重启与备份
 
-- **完全关闭**：双击 **`停止工作台.cmd`**（请求本工作台的 Studio 在空闲时正常退出。有导出等任务进行时需等任务完成后再停止）。
-- 直接关闭浏览器标签页**不会**停止后台 Studio；下次双击 `启动工作台.cmd` 会复用它并打开浏览器。
+- **完全关闭**：双击 **`scripts/dev/停止工作台.cmd`**（请求本工作台的 Studio 在空闲时正常退出。有导出等任务进行时需等任务完成后再停止）。
+- 直接关闭浏览器标签页**不会**停止后台 Studio；下次双击 `scripts/dev/启动工作台.cmd` 会复用它并打开浏览器。
 - 工作台的全部数据都在 **`data\`** 一个文件夹里：
   - `data\Projects\` 工程库（每个工程一个文件夹，含 `film.html`、`assets\`、`.openfilm\`）
   - `data\home\` Studio 设置、授权（`prefs.json`）、`run.json`、日志（`logs\`）
@@ -151,7 +154,7 @@
 
 - **常规工程**直接打开同一个工程文件夹。关闭交接提示后，工作台返回工程列表。两个编辑器没有实时同步，请先在桌面版关闭该工程，再回工作台打开它。其他已打开的标签页请停止编辑。
 - **临时联调工程**会先将当前已保存的版本复制到 `data\Projects\<工程名>-Review-…`，再交给桌面版。想保留 AI 改动，应在应用之后、撤销之前点按钮。联调页仍能撤销，独立副本保持不变。同一轮同一版本再次交接会打开已有副本，保留桌面版后续编辑。
-- 也可双击 **`在桌面版打开工程.cmd`** 选择工作台工程，或在桌面版用 **文件 → 打开工程** 选择对应文件夹。交接不会给 Gemini 新增工具或权限。
+- 也可双击 **`scripts/dev/在桌面版打开工程.cmd`** 选择工作台工程，或在桌面版用 **文件 → 打开工程** 选择对应文件夹。交接不会给 Gemini 新增工具或权限。
 
 ## 4. 隔离边界（为什么不会影响日常 OpenFilm）
 
@@ -206,7 +209,7 @@ npm run test:gemini                   # MCP、OAuth、待审、应用和撤销�
 
 ### 7.1 Gemini 提交待审联调
 
-需要真实 Gemini 网页调用时，使用 **`Gemini 联调助手.cmd`**，不要把日常 OpenFilm 工程暴露到公网。未勾选记住授权时，助手为合成工程启动临时 HTTPS 入口，默认 2 小时后关闭。Gemini 可以调用四项工具：读取工程摘要、读取时间线、预检方案和提交待审方案。提交只进入本机待审队列，服务端不会直接写工程。
+需要真实 Gemini 网页调用时，使用 **`scripts/dev/Gemini 联调助手.cmd`**，不要把日常 OpenFilm 工程暴露到公网。未勾选记住授权时，助手为合成工程启动临时 HTTPS 入口，默认 2 小时后关闭。Gemini 可以调用四项工具：读取工程摘要、读取时间线、预检方案和提交待审方案。提交只进入本机待审队列，服务端不会直接写工程。
 
 在工作台的合成工程编辑器里检查操作明细后，点击 **确认并应用** 才会写入隔离工程。应用结果可点击 **撤销本次修改** 恢复。测试结束后点助手中的 **结束联调**，本轮临时授权会失效。该流程不上传本地素材，也不接管日常工程。
 
@@ -220,9 +223,9 @@ node --test --test-concurrency=1 tests/editor-review.test.mjs tests/gemini-revie
 
 | 路径 | 内容 |
 |---|---|
-| `首次配置运行环境.cmd` / `首次配置运行环境.command` | Windows / macOS 一键安装 `oidc-provider`、校验官方 `ngrok` 并加密保存凭据 |
+| `scripts/dev/首次配置运行环境.cmd` / `scripts/dev/首次配置运行环境.command` | Windows / macOS 一键安装 `oidc-provider`、校验官方 `ngrok` 并加密保存凭据 |
 | `用 Gemini 剪辑工程.cmd` / `用 Gemini 剪辑工程.command` | 主入口（Windows & macOS）：工程选择、独立副本、关键帧/音频抽取、MCP 连接与自动直推桌面版 |
-| `启动工作台.cmd`（`.command`）/ `停止工作台.cmd`（`.command`） | 常规离线剪贴板模式双击入口（Windows & macOS） |
+| `scripts/dev/启动工作台.cmd`（`.command`）/ `scripts/dev/停止工作台.cmd`（`.command`） | 常规离线剪贴板模式双击入口（Windows & macOS） |
 | `src\platform-secrets.mjs` | 跨平台系统级凭据保护（Windows DPAPI & macOS 登录钥匙串 Keychain） |
 | `src\city-cut.mjs` / `src\project-assistant.mjs` | 工程路径解析、孤儿副本接管、工作台流程与连接控制器 |
 | `src\auto-apply.mjs` / `src\project-copy.mjs` | 副本完整性校验、原子落盘与直推 OpenFilm 桌面版独占管理 |

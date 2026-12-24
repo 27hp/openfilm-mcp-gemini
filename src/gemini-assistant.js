@@ -157,7 +157,7 @@ async function sync(command) {
     if (current === seq) {
       label('local','本机已断开','pill warn');
       $('toggle').disabled = true;
-      error('无法连接本机助手，请重新运行「Gemini 联调助手.cmd」并刷新。');
+      error('无法连接本机助手，请重新运行「scripts/dev/Gemini 联调助手.cmd」并刷新。');
     }
   } finally { if (command) busy = false; }
 }

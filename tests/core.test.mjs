@@ -1,3 +1,7 @@
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { safeFilmSrc } from '../src/mcp-project.mjs';
+import { execFileSync } from 'node:child_process';
 // Unit tests of the bridge's core, run against OpenFilm 0.5.7's OWN edit code (plugins/film/server/ops.mjs and
 // lib/film-doc.mjs read straight from the installed app), so every simulated edit is the one Studio would make.
 //   node --test tests/
@@ -284,4 +288,27 @@ test('a plan has one fingerprint', () => {
   const p = plan([{ op: 'remove', clip: 'a' }]);
   assert.equal(planHash(p), planHash(JSON.parse(JSON.stringify(p))));
   assert.notEqual(planHash(p), planHash(plan([{ op: 'remove', clip: 'b' }])));
+});
+
+test('onboard check-only exits with environment readiness and dev launchers are relocated', () => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const result = JSON.parse(execFileSync(process.execPath, ['scripts/onboard.mjs', '--check-only'], {
+    cwd: root, encoding: 'utf8', timeout: 10000, windowsHide: true,
+  }));
+  assert.equal(typeof result.openfilm.ready, 'boolean');
+  assert.equal(result.oidc.version, '9.16.2');
+  assert.equal(typeof result.ngrok.systemConfigDetected, 'boolean');
+  for (const name of ['Gemini 联调助手.cmd', '启动 Gemini 工作台.cmd', ...[
+    '启动工作台', '停止工作台', '在桌面版打开工程', '首次配置运行环境',
+  ].flatMap(base => [base + '.cmd', base + '.command'])]) {
+    assert.ok(existsSync(new URL('../scripts/dev/' + name, import.meta.url)));
+    assert.ok(!existsSync(new URL('../' + name, import.meta.url)));
+  }
+});
+
+test('scene HTML sources may contain a literal hash', () => {
+  assert.equal(safeFilmSrc('scenes/hud#1.html'), true);
+  assert.equal(safeFilmSrc('scenes/hud#1.html?mode=dark'), true);
+  assert.equal(safeFilmSrc('assets/video.mp4#t=2,3'), true);
+  assert.equal(safeFilmSrc('/scenes/hud#1.html'), false);
 });

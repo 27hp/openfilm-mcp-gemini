@@ -13,7 +13,7 @@ const tester = 'local-workbench-operator';
 const interactionLifetime = 120;
 const rememberedTokenSeconds = 86400;
 const routesFor = endpoint => new Map([
-  [endpoint, ['GET', 'POST']],
+  [endpoint, ['GET', 'HEAD', 'POST']],
   ['/.well-known/oauth-protected-resource', ['GET']],
   ['/.well-known/oauth-protected-resource'+endpoint, ['GET']],
 ]);
@@ -163,6 +163,12 @@ function listen(server, port = 0) {
 function stop(server) {
   server?.close();
   server?.closeAllConnections();
+}
+
+export function replyProjectGatewayReady(res) {
+  return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(
+    '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>OpenFilm MCP 网关已就绪</title>' +
+    '<main><h1>OpenFilm MCP 网关已就绪</h1><p>请关闭此页回到 Gemini 粘贴 <code>/project/mcp</code> 地址连接。</p></main></html>');
 }
 
 export async function startLocalOidcGate(port = 0) {
@@ -488,6 +494,7 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
       if (!req.url?.startsWith('/') || req.url.startsWith('//')) return res.writeHead(400).end();
       const target = new URL(req.url, origin);
       const path = req.url.split('?')[0];
+      if (projectCopy && req.method === 'GET' && req.url === '/') return replyProjectGatewayReady(res);
       let authFailure;
       // Log only known stages, fixed labels and status codes. Never record user input,
       // redirect URLs, request bodies, headers, cookies, codes or token responses.

@@ -23,13 +23,14 @@ export function digest(path) {
 }
 const patterns = {
   assets: ASSET_PATTERN,
-  scenes: /\.(?:html?|js|mjs|css|svg|json)$/i,
-  mg: /\.(?:html?|js|mjs|css|svg|json)$/i,
-  titles: /\.(?:html?|js|mjs|css|svg|json)$/i,
-  shared: /\.(?:js|mjs|css|svg|json|png|webp|jpe?g|woff2?|ttf|otf)$/i,
+  scenes: /\.(?:html?|js|mjs|css|svg|json|glsl|wgsl)$/i,
+  mg: /\.(?:html?|js|mjs|css|svg|json|glsl|wgsl)$/i,
+  titles: /\.(?:html?|js|mjs|css|svg|json|glsl|wgsl)$/i,
+  shared: /\.(?:js|mjs|css|svg|json|glsl|wgsl|png|webp|jpe?g|woff2?|ttf|otf)$/i,
   transitions: /\.html$/i,
   saved: /\.(?:html|js|css|json|txt|svg|png|webp|jpe?g|woff2?|ttf|otf)$/i,
 };
+const AUXILIARY_FILE = /\.(?:html?|js|mjs|css|svg|json|glsl|wgsl|txt|vtt|png|webp|jpe?g|gif|woff2?|ttf|otf|mp4|mov|webm|m4v|mkv|avi|m4a|mp3|wav|ogg|flac|aac)$/i;
 const DESKTOP_EDITABLE = new Set([MEDIA_LINKS, 'film.html', 'captions.vtt', '.openfilm/settings.json', '.openfilm/subtitles.json']);
 const isMutableCopyFile = (rel) => DESKTOP_EDITABLE.has(rel) || isEditableCodePath(rel);
 // OpenFilm Studio's `makeFolder` writes an empty `.gitkeep` inside user-created folders under `assets/`.
@@ -240,7 +241,9 @@ function scanProjectSource(source) {
   if (linked) list.push(MEDIA_LINKS);
   for (const rel of ['captions.vtt','.openfilm/subtitles.json','.openfilm/settings.json'])
     if (existsSync(from(rel))) list.push(rel);
-  function collect(dir, allow, nested) {
+  const notedExports = readNotedOpenfilmExports(source);
+  const isExport = rel => isOpenfilmExportFile(source, basename(source), rel, notedExports);
+  function collect(dir, allow, nested, auxiliary = false) {
     for (const ent of readdirSync(from(dir), {withFileTypes:true})) {
       const rel = dir + '/' + ent.name;
       if (ent.isSymbolicLink()) {
@@ -249,14 +252,22 @@ function scanProjectSource(source) {
         continue;
       }
       if (ent.name === '.gitkeep' && isEmptyAssetsGitkeep(source, rel, true)) continue;
+      if (auxiliary && dir.startsWith('timelines/') && ent.name === '.openfilm' && ent.isDirectory()) continue;
+      if (auxiliary && ent.name === '.gitkeep' && ent.isFile()) continue;
       if (ent.name.startsWith('.')) throw hiddenEntryError(rel, ent);
-      if (nested && ent.isDirectory()) collect(rel, allow, true);
-      else if (ent.isFile() && allow.test(ent.name)) list.push(rel);
-      else throw Error('工程中的「' + rel + '」是不支持的文件类型或目录。请转换为支持的格式或移出工程后重试。');
+      if (nested && ent.isDirectory()) collect(rel, allow, true, auxiliary);
+      else if (ent.isFile() && allow.test(ent.name)) {
+        if (!auxiliary || !isExport(rel)) list.push(rel);
+      } else if (!auxiliary) throw Error('工程中的「' + rel + '」是不支持的文件类型或目录。请转换为支持的格式或移出工程后重试。');
     }
   }
   for (const [dir, allow] of Object.entries(patterns)) {
     if (existsSync(from(dir))) collect(dir, allow, dir !== 'transitions');
+  }
+  for (const ent of readdirSync(source, { withFileTypes: true })) {
+    if (ent.name.startsWith('.') || Object.hasOwn(patterns, ent.name)) continue;
+    if (ent.isDirectory()) collect(ent.name, AUXILIARY_FILE, true, true);
+    else if (ent.isFile() && AUXILIARY_FILE.test(ent.name) && !list.includes(ent.name) && !isExport(ent.name)) list.push(ent.name);
   }
   const files = [];
   for (const rel of list) {

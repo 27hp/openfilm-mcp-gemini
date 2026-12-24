@@ -8,12 +8,12 @@ ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$ROOT"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
-  echo "[x] 此脚本仅用于 macOS；Windows 请双击运行「首次配置运行环境.cmd」。" >&2
+  echo "[x] 此脚本仅用于 macOS；Windows 请双击运行「scripts/dev/首次配置运行环境.cmd」。" >&2
   exit 1
 fi
 
 echo "=========================================================="
-echo "  OpenFilm AI 剪辑工作台 v0.3.2 · macOS 首次环境检测与配置"
+echo "  OpenFilm AI 剪辑工作台 v0.3.3 · macOS 首次环境检测与配置"
 echo "=========================================================="
 echo ""
 
@@ -60,10 +60,10 @@ if [[ -z "$NODE_BIN" ]] && command -v node >/dev/null 2>&1; then
   NODE_BIN="$(command -v node)"
 fi
 
-# 2. Install oidc-provider@9.16.2 into tests/.tmp/oidc-runtime
-OIDC_DIR="$ROOT/tests/.tmp/oidc-runtime"
+# 2. Install oidc-provider@9.16.2 into runtime/oidc
+OIDC_DIR="$ROOT/runtime/oidc"
 OIDC_ENTRY="$OIDC_DIR/node_modules/oidc-provider/lib/index.js"
-if [[ -f "$ROOT/runtime/oidc/node_modules/oidc-provider/lib/index.js" || -f "$OIDC_ENTRY" ]]; then
+if [[ -f "$OIDC_ENTRY" ]]; then
   echo "[2/4] OAuth 运行时依赖 (oidc-provider@9.16.2) 已就绪。"
 else
   if ! command -v npm >/dev/null 2>&1; then
@@ -72,7 +72,7 @@ else
   fi
   echo "[2/4] 正在安装本机 OAuth 依赖 oidc-provider@9.16.2 ..."
   mkdir -p "$OIDC_DIR"
-  npm install --prefix "$OIDC_DIR" --no-save --no-audit --no-fund oidc-provider@9.16.2
+  npm ci --prefix "$OIDC_DIR" --ignore-scripts --no-audit --no-fund
   if [[ ! -f "$OIDC_ENTRY" ]]; then
     echo "[x] oidc-provider@9.16.2 安装失败，请检查网络连接后重试。" >&2
     exit 1

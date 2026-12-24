@@ -173,9 +173,13 @@ const safeRelative = (path, listedFile = false) => typeof path === 'string' && (
 export function safeFilmSrc(path) {
   if (typeof path !== 'string') return false;
   const normalized = path.replace(/\\/g, '/');
-  const file = normalized.split(/[?#]/, 1)[0];
-  if (!/\.html?$/i.test(file)) return safeRelative(normalized);
-  return safeRelative(file, true) && !file.startsWith('/') && !file.includes(':');
+  const beforeQuery = normalized.split('?', 1)[0];
+  if (beforeQuery.startsWith('/')) return false;
+  if (/\.html?$/i.test(beforeQuery)) return safeRelative(beforeQuery, true);
+  const hash = beforeQuery.lastIndexOf('#');
+  const file = hash < 0 ? beforeQuery : beforeQuery.slice(0, hash);
+  if (/\.html?$/i.test(file)) return safeRelative(file, true);
+  return beforeQuery === normalized && safeRelative(file);
 }
 
 function refuseLinkedFiles(folder) {

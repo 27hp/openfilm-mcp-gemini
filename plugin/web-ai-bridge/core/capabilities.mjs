@@ -40,7 +40,7 @@ window.film = { frame() {} };
 
 export const BUILTIN_ASSET_SRCS = Object.freeze([BUILTIN_TEXT_SRC, BUILTIN_WHITE_SRC]);
 
-export const CODE_DIRS = Object.freeze(['scenes', 'mg', 'titles', 'shared']);
+export const CODE_DIRS = Object.freeze(['scenes', 'mg', 'titles', 'shared', 'lib', 'components', 'utils', 'scripts', 'styles', 'shaders']);
 export const CODE_FILE_MAX_BYTES = 128 * 1024;
 export const PAGE_FIELDS = Object.freeze([
   'op', 'id', 'path', 'html', 'content', 'duration', 'w', 'h', 'delete',
@@ -83,7 +83,7 @@ export const BUILTIN_MUSIC_PRESETS = Object.freeze([
 ]);
 
 const CODE_SEG_RE = /^[A-Za-z0-9_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff ._-]{0,80}$/;
-const CODE_EXT_RE = /\.(?:html?|js|mjs|css|svg|json)$/i;
+const CODE_EXT_RE = /\.(?:html?|js|mjs|css|svg|json|glsl|wgsl)$/i;
 const HTML_EXT_RE = /\.html?$/i;
 
 /** Normalize a candidate project-relative code file path (without validating). */
@@ -96,7 +96,7 @@ export function normalizeCodePath(raw) {
  * Check whether `rel` is a safe, OpenFilm-discoverable project-relative path for AI-authored
  * HTML / Web / DOM / SVG / Canvas / WebGL motion graphics pages or companion modules.
  * - `.html`/`.htm` pages live under `scenes/`, `mg/`, or `titles/` (depth <= 3 folders so OpenFilm `listFiles` indexes them).
- * - Companion `.js`/`.mjs`/`.css`/`.svg`/`.json` files may live under `scenes/`, `mg/`, `titles/`, or `shared/`.
+ * - Companion `.js`/`.mjs`/`.css`/`.svg`/`.json` files may live under `scenes/`, `mg/`, `titles/`, or the companion directories listed in CODE_DIRS.
  * - Never touches `film.html`, `assets/`, `saved/`, `transitions/`, or `.openfilm/`.
  */
 export function isEditableCodePath(rel) {
@@ -111,7 +111,7 @@ export function isEditableCodePath(rel) {
   }
   const leaf = parts[parts.length - 1];
   if (!CODE_EXT_RE.test(leaf)) return false;
-  if (root === 'shared' && HTML_EXT_RE.test(leaf)) return false;
+  if (HTML_EXT_RE.test(leaf) && !['scenes', 'mg', 'titles'].includes(root)) return false;
   return true;
 }
 
