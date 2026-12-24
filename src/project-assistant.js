@@ -66,13 +66,13 @@ function renderFirstBindGuide(s) {
       $('step1ConnectBtn').disabled = $('toggle').disabled || !!s.ngrok?.task?.running;
       if ($('step1RememberHint')) {
         $('step1RememberHint').textContent = $('continuous')?.checked
-          ? '✓ 已勾选记住本工程授权（30 天内同一工程免重绑）'
-          : '建议先勾选上方「记住本工程授权」（30 天内同一工程免重绑）';
+          ? '✓ 已勾选记住本机 Gemini 授权（授权有效期内切换工程无需重连）'
+          : '建议先勾选上方「记住本机 Gemini 授权」（授权有效期内切换工程无需重连）';
       }
     }
   }
   if ($('devmodeSyncBox')) {
-    $('devmodeSyncBox').hidden = !(ready && s.token && !s.authenticatedList && !anyToolCalled);
+    $('devmodeSyncBox').hidden = !(ready && s.token && !s.resumed && !s.authenticatedList && !anyToolCalled);
   }
   if (s.offline || local) {
     box.hidden = true;
@@ -88,10 +88,14 @@ function renderFirstBindGuide(s) {
 
   const badge = $('firstBindBadge');
   const summary = $('firstBindSummary');
-  if (fullyBound) {
+  if (s.resumed && s.token && ready && !s.pending) {
+    badge.className = 'bind-badge done';
+    badge.textContent = '已复用授权';
+    summary.textContent = '直接在 Gemini 用 @OpenFilmCut 继续剪辑';
+  } else if (fullyBound) {
     badge.className = 'bind-badge done';
     badge.textContent = '已完成绑定';
-    summary.textContent = '@OpenFilmCut 已授权并同步就绪（点击可查看首次绑定或换工程重连步骤）';
+    summary.textContent = '@OpenFilmCut 已授权并同步就绪（点击可查看首次绑定或切换工程说明）';
   } else if (s.token && !toolsSynced) {
     badge.className = 'bind-badge active';
     badge.textContent = '还差最后半步';
@@ -101,7 +105,7 @@ function renderFirstBindGuide(s) {
     badge.textContent = s.reused ? '重新关联步骤' : '自动注册已完成';
     summary.textContent = s.reused
       ? '重新关联 OpenFilmCut 后，在等待页点「到本机工作台确认」'
-      : '在等待页点「到本机工作台确认」后自动完成工程授权，再回 Gemini 保存为 OpenFilmCut';
+      : '从等待页回到本机工作台，点击确认授权，再回 Gemini 保存为 OpenFilmCut';
   } else if (waiting) {
     badge.className = 'bind-badge active';
     badge.textContent = '绑定第 2 步';
@@ -465,7 +469,7 @@ function render(s) {
   const autoApply = !!s.info.pickerUrl && !!s.info.autoApply;
   $('window').hidden=locked && (!continuous || closed);
   $('window').textContent = continuous ? '持续连接 · 授权最长 30 天' : '单次连接 · 最长 2 小时';
-  $('scopeTitle').textContent = continuous ? '持续授权 · 单个独立副本' : '单个独立副本 · 权限隔离';
+  $('scopeTitle').textContent = continuous ? '本机持续授权 · 仅连接当前副本' : '单个独立副本 · 权限隔离';
   $('scopeNotice').textContent = autoApply
     ? (continuous
       ? '提交方案通过预检后自动应用到独立副本并同步推送至本机 OpenFilm 桌面版，支持多轮连续修改与原生撤销。原工程保持不变。'
@@ -499,12 +503,12 @@ function render(s) {
   $('callback').hidden=!waiting;
   $('url').value=s.url||'';
   $('connect').href='https://gemini.google.com/customize/connectors';
-  document.querySelector('#one h2').textContent=s.reused?'重新关联 OpenFilmCut':'连接工程专用的 OpenFilmCut';
+  document.querySelector('#one h2').textContent=s.resumed && s.token?'已连接 OpenFilmCut':s.reused?'重新关联 OpenFilmCut':'连接工程专用的 OpenFilmCut';
   $('guide').textContent=s.problem || (closed||local?'公网已断开。':needsSync?'授权已通过，但尚未收到 Gemini 同步工具列表。若是重新连接已有 OpenFilmCut，请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema。':s.token?'已通过授权。请使用 OpenFilmCut。':ready?
     (s.reused?'在 Gemini 使用已有 OpenFilmCut。若提示 401，请在连接器详情重新关联。':'回调已接受。已有 OpenFilmCut 请回到刚才的授权页，按 Ctrl+R 刷新。首次添加请回 Gemini 点 Next（自动注册会自动弹出核对页）。'):
     waiting?'复制下方 MCP Server URL 粘贴到 Gemini 点「下一个 / Next」即可自动注册回调（未完成授权前读取工程会返回 401；旧手动连接器可展开兼容选项提交 Google 回调地址）。':
     continuous
-      ? '同一副本可继续剪辑，授权最长 30 天。到期后需要重新授权。'
+      ? '从工作台切换工程可自动连接，授权最长 30 天。到期后需要重新授权。'
       : autoApply
         ? '方案通过预检后将自动应用到副本并推送至 OpenFilm 桌面版。本次连接最长 2 小时，支持连续修改。请使用工程连接器 OpenFilmCut。'
         : '收到有效方案就会断开。本次连接最长 2 小时。请使用工程连接器 OpenFilmCut。');
@@ -537,6 +541,10 @@ function render(s) {
   if (waiting) $('auth').textContent='等待 Gemini 完成连接授权。';
   if (pendingNow && !s.approval) $('auth').textContent='正在确认工程授权…';
   if (closed || local) $('auth').textContent='连接已断开。';
+  if (s.resumed && s.token && ready && !s.pending && !s.problem) {
+    $('guide').textContent='已复用本机 Gemini 全局授权 · 直接在 Gemini 用 @OpenFilmCut 继续剪辑即可，切换工程无需重连';
+    $('auth').textContent='本机授权有效，已连接当前工程。';
+  }
   if(s.cacheFailed && s.token && !closed && !local) $('guide').textContent='本次授权已通过，未能保存工程连接器的回调地址。';
   $('token').textContent=local||closed?'已断开':s.token?'已通过':'等待中';
   const toolsSynced = !!s.authenticatedList || hasAuthenticatedCall;
@@ -639,7 +647,7 @@ $('submit').onclick=()=>sync('redirect',$('redirect').value);
 $('desktop').onclick=()=>sync('openDesktop');
 $('undoAuto').onclick=()=>{if(confirm('撤销最近一次 AI 修改，恢复到上一版本？'))sync('undoLast');};
 $('editor').onclick=()=>sync('openEditor');
-$('forget').onclick=()=>{if(confirm('清除此工程的本机授权？下次需要重新授权。'))sync('forget');};
+$('forget').onclick=()=>{if(confirm('清除本机所有工程的 Gemini 授权？下次需要重新授权。'))sync('forget');};
 if ($('quitWorkbench')) $('quitWorkbench').onclick=async()=>{
   if (!state || quitting) return;
   if(!confirm('关闭隧道并退出本机工作台？当前副本工作台也会停止。')) return;

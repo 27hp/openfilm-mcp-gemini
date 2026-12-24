@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { isInside, OPENFILM_DIR, WORKBENCH_ROOT, runtimes } from './config.mjs';
 import { MEDIA_LINKS } from './media-links.mjs';
 import { cleanupProjectCopies, prepareProjectCopyAsync, processStartedAt, projectCopyInfo, sessionRoot } from './project-copy.mjs';
-import { lastProject } from './project-grant.mjs';
+import { lastProject, canResumeWorkbenchGrant } from './project-grant.mjs';
 import { serve } from './gemini-assistant.mjs';
 import { projectController } from './project-assistant.mjs';
 import { inspectStudio, pidAlive, stopStudio } from './studio.mjs';
@@ -154,7 +154,7 @@ export function resolveProjectTarget(rawInput) {
 export const resolveProjectFolder = (rawInput) => resolveProjectTarget(rawInput).folder;
 
 // Folder selection stays on the local process. Neither HTTP nor MCP accepts a path.
-export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, project, copyId, autoApply=!worker, openFolder, onQuit, projectsRoot} = {}) {
+export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, project, copyId, autoApply=!worker, autoConnect=!worker, openFolder, onQuit, projectsRoot} = {}) {
   if (project && copyId) throw Error('请选择原工程或已有副本。');
   let source = project, selectedCopy = null, current, picker, preparing, closed = false;
   let selection = randomUUID();
@@ -216,7 +216,7 @@ export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, p
     }, 80);
   }
 
-  async function prepare(previews, resume, existingId=resume?.id) {
+  async function prepare(previews, resume, existingId=resume?.id, {allowAutoConnect=true}={}) {
     copyProgress = existingId ? null : { done: 0, total: 0, current: '' };
     try {
       const copy = existingId
@@ -254,11 +254,12 @@ export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, p
         });
         current.control = control;
         current.assistant = await serve(control, 0, true);
-        if (resume) {
-          if (lastProject()?.binding!==resume.binding) throw Error('副本授权已变化，请重新选择工程。');
+        const reconnect = allowAutoConnect && autoConnect && canResumeWorkbenchGrant();
+        if ((resume || reconnect) && control.tunnelReady()) {
+          if (resume && lastProject()?.binding!==resume.binding) throw Error('副本授权已变化，请重新选择工程。');
           await control.command({action:'connect',run:control.snapshot().run,
             value:{continuous:true,previews,
-              autoApply:typeof resume.autoApply === 'boolean' ? resume.autoApply : true}});
+              autoApply:control.snapshot().info.autoApply}});
         }
       } catch (error) {
         await release();
@@ -332,7 +333,7 @@ export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, p
       }
       if (selectedCopy) {
         const last = lastProject();
-        const matchedLast = last && last.id === selectedCopy.copyId ? last : undefined;
+        const matchedLast = autoConnect && last && last.id === selectedCopy.copyId ? last : undefined;
         preparing = prepare(matchedLast ? matchedLast.previews : previews, matchedLast, selectedCopy.copyId);
       } else if (source) {
         preparing = prepare(previews);
@@ -373,10 +374,8 @@ export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, p
   // The assistant still starts offline, without thumbnail consent.
   if (project || copyId) {
     try {
-      if (copyId) {
-        preparing = prepare(false, undefined, copyId);
-        try { await preparing; } finally { preparing = undefined; }
-      } else await command({action:'prepare',run:selection,value:false});
+      preparing = prepare(false, undefined, copyId, {allowAutoConnect:false});
+      try { await preparing; } finally { preparing = undefined; }
     }
     catch (error) { await picker.close(); throw error; }
   }

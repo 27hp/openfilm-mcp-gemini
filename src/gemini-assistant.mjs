@@ -1,5 +1,6 @@
+import { verifiedCloudflared } from './cloudflared.mjs';
 import { fork } from 'node:child_process';
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFileSync, existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -13,8 +14,6 @@ import { checkAgent, hasNgrok } from './ngrok.mjs';
 import { canResume, forgetGrants, hasGrants } from './remember-grant.mjs';
 
 const temp = join(WORKBENCH_ROOT, 'tests', '.tmp');
-const exe = join(temp, 'cloudflared-2026.12.2.exe');
-const sha256 = '6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264';
 const tools = ['get_project_summary', 'get_timeline', 'validate_plan'];
 const port = 47839;
 const empty = () => ({ phase: 'idle', calls: Object.fromEntries(tools.map(t => [t, 'waiting'])),
@@ -25,8 +24,7 @@ function launch(reviewMode = false, trailerMode = false, creativeMode = false, p
   if (!existsSync(oidcRuntimeEntry()))
     throw new Error('本机缺少联调依赖 oidc-provider，请查看工作台说明。');
   if (provider === 'ngrok') checkAgent();
-  else if (!existsSync(exe) || createHash('sha256').update(readFileSync(exe)).digest('hex') !== sha256)
-    throw new Error('未找到已校验的 cloudflared 2026.12.2，已阻止启动。');
+  const exe = provider === 'ngrok' ? null : verifiedCloudflared();
   return fork(join(WORKBENCH_ROOT, 'src/mcp-oidc-cli.mjs'),
     ['--assistant', '--fixture', ...(reviewMode ? ['--review'] : []), ...(trailerMode ? ['--trailer'] : []), ...(creativeMode ? ['--creative'] : []),
       ...(remember ? ['--remember'] : []), ...(provider === 'ngrok' ? ['--ngrok', ...(fresh ? ['--fresh'] : [])] : ['--cloudflared', exe])],
@@ -80,6 +78,7 @@ export function controller(spawnWorker = launch, save = () => {}, storage = {for
       if (state.phase === 'closing' && !['closing','closed','cleanup_failed'].includes(msg.phase)) return;
       state.phase = msg.phase;
       if (msg.reused) state.reused = true;
+      if (msg.resumed) state.resumed = state.token = true;
       if (msg.autoRegistered) state.autoRegistered = true;
       if (msg.mcpUrl) Object.assign(state, { url: msg.mcpUrl, expires: msg.expiresAt ? Date.parse(msg.expiresAt) : null });
       if (msg.reason) state.reason = msg.reason;
@@ -160,7 +159,7 @@ export function controller(spawnWorker = launch, save = () => {}, storage = {for
       const reviewMode = action !== 'start';
       if (!['cloudflare','ngrok'].includes(provider) || typeof fresh !== 'boolean' || (fresh && provider !== 'ngrok'))
         throw new Error('请选择可用的连接方式。');
-      if (typeof remember !== 'boolean' || (remember && !(creativeMode && provider === 'ngrok')))
+      if (typeof remember !== 'boolean' || (remember && !(creativeMode && (provider === 'ngrok' || storage.project))))
         throw Error('仅固定地址的 TrailerVerify 自由剪辑可记住授权。');
       const worker = spawnWorker(reviewMode, trailerMode, creativeMode, provider, fresh, remember);
       child = worker;

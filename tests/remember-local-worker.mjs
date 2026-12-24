@@ -25,17 +25,21 @@ const replace = new Map([
   ['./ngrok.mjs', `
     import { spawn } from 'node:child_process';
     import { writeFileSync } from 'node:fs';
+    let attempts = 0;
     export function startNgrok(url,configPath) {
       writeFileSync(configPath,'test',{flag:'wx'});
       const child = spawn(process.execPath,['-e','process.stdin.resume()'],{windowsHide:true});
-      process.send({type:'loopback',url,tunnelPid:child.pid});
+      process.send({type:'loopback',url,tunnelPid:child.pid,configPath,at:Date.now()});
       process.on('message',msg=>{ if(msg?.type==='dropTestTunnel') child.kill(); });
       return child;
     }
-    export const waitForNgrok=async ()=>'https://example.test';
+    export const waitForNgrok=async ()=>{
+      if (process.env.TEST_COLLISION && !attempts++) throw Error(process.env.TEST_COLLISION);
+      return 'https://example.test';
+    };
     export const redirectCache=(_,registration)=>({
       read:()=>registration==='project'?
-        (process.env.MISSING_PROJECT==='1'?null:'https://oauth-redirect-test.googleusercontent.com/r/project-test'):
+        (process.env.MISSING_PROJECT==='1'?null:process.env.TEST_PROJECT_REDIRECT || 'https://oauth-redirect-test.googleusercontent.com/r/project-test'):
         'https://oauth-redirect-test.googleusercontent.com/r/local-test',
       save:(_origin,uri)=>{
         if(registration!=='project'||!uri.endsWith('/assistant-test')) throw Error('wrong cache');
@@ -44,6 +48,18 @@ const replace = new Map([
     });
   `],
 ]);
+if (process.argv.includes('--cloudflared')) {
+  replace.set('node:child_process', `
+    import { spawn as start } from 'node:child_process';
+    export function spawn(file,args,options) {
+      const configPath=args[args.indexOf('--config')+1];
+      const child=start(process.execPath,['-e','console.log("https://mock.trycloudflare.com");setInterval(()=>{},1000)'],options);
+      process.send({type:'loopback',url:args.at(-1),tunnelPid:child.pid,configPath});
+      process.on('message',msg=>{ if(msg?.type==='dropTestTunnel') child.kill(); });
+      return child;
+    }
+  `);
+}
 registerHooks({
   resolve(specifier,context,next) {
     if (context.parentURL?.endsWith('/src/mcp-oidc-cli.mjs') && replace.has(specifier))

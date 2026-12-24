@@ -1,3 +1,4 @@
+import { handleCors, allowedOrigin } from './mcp-cors.mjs';
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
@@ -52,11 +53,12 @@ export function parseDynamicRegistration(rawBody, baseClientId) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return { ok: false, status: 400, error: 'invalid_client_metadata' };
   }
-  if (!Array.isArray(body.redirect_uris) || body.redirect_uris.length < 1 || body.redirect_uris.length > 4) {
+  const redirects = body.redirect_uris === undefined ? [] : body.redirect_uris;
+  if (!Array.isArray(redirects) || redirects.length > 4) {
     return { ok: false, status: 400, error: 'invalid_redirect_uri', description: 'A valid Google HTTPS OAuth redirect URI is required.' };
   }
   const redirectUris = [];
-  for (const item of body.redirect_uris) {
+  for (const item of redirects) {
     if (typeof item !== 'string' || item.length > 512) {
       return { ok: false, status: 400, error: 'invalid_redirect_uri', description: 'Only official Google HTTPS OAuth redirect URIs are allowed.' };
     }
@@ -84,7 +86,7 @@ export function parseDynamicRegistration(rawBody, baseClientId) {
   }
   const clientSecret = authMethod === 'none' ? null : randomBytes(32).toString('base64url');
   const suffix = authMethod === 'none'
-    ? createHash('sha256').update(JSON.stringify([baseClientId, redirectUris])).digest('hex').slice(0, 16)
+    ? createHash('sha256').update(JSON.stringify([baseClientId, redirectUris.length ? redirectUris : 'probe-v1'])).digest('hex').slice(0, 16)
     : randomBytes(8).toString('hex');
   const dynamicId = `${baseClientId}-dcr-${suffix}`;
   const cleanName = typeof body.client_name === 'string'
@@ -100,11 +102,12 @@ export function parseDynamicRegistration(rawBody, baseClientId) {
     ...(clientSecret ? { client_secret: clientSecret, client_secret_expires_at: 0 } : {}),
     ...(cleanName ? { client_name: cleanName } : {}),
   };
+  if (!redirectUris.length) return { ok:true, probe:true, primaryRedirectUri:null, metadata };
   return { ok: true, primaryRedirectUri: redirectUris[0], metadata };
 }
 
 export async function readRegistrationRequest(req, baseClientId) {
-  if (req.headers.origin) {
+  if (!allowedOrigin(req.headers.origin)) {
     return { ok: false, status: 403, error: 'invalid_request' };
   }
   if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) {
@@ -131,17 +134,16 @@ export function replyDynamicRegistration(res, status, payload) {
   }).end(JSON.stringify(payload));
 }
 
-// A previously registered connector may have no callback field in its UI.
-// Offer only the canonical Google URI for manual confirmation on this computer.
-// This is never a registration, an approval or a source of persisted state.
-export function projectRedirectHint(params, resource) {
+// Validate before using the callback for a manual hint or completing a DCR probe.
+export function projectRedirectHint(params, resource, baseId='openfilm-project', scope=projectReviewScope, dynamic=false) {
   const one = key => params.getAll(key).length === 1 ? params.get(key) : null;
-  if (one('client_id') !== 'openfilm-project' || one('response_type') !== 'code' ||
-      !one('state') || one('code_challenge_method') !== 'S256' ||
+  const id = one('client_id');
+  if ((id !== baseId && !(dynamic && isDynamicClientId(baseId,id))) || one('response_type') !== 'code' ||
+      !one('state')?.trim() || one('code_challenge_method') !== 'S256' ||
       !/^[A-Za-z0-9_-]{43}$/.test(one('code_challenge') ?? '') ||
-      (params.has('scope') && one('scope') !== projectReviewScope) ||
+      (params.has('scope') && one('scope') !== scope) ||
       (params.has('resource') && one('resource') !== resource) ||
-      params.getAll('prompt').some(value => value.split(' ').includes('none'))) return null;
+      params.getAll('prompt').some(value => value.split(/\s+/).includes('none'))) return null;
   const uri = one('redirect_uri');
   if (!uri || uri.length > 512) return null;
   try { return geminiRedirect(uri); } catch { return null; }
@@ -178,6 +180,7 @@ export async function startLocalOidcGate(port = 0) {
   const url = await listen(server, port);
   return {
     server, url,
+    dispatch(req,res) { return route(req,res); },
     stage(handler) { preflight = handler; },
     attach(handler) {
       if (route) throw new Error('入口已经启动。');
@@ -193,6 +196,7 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
   const clientId = projectCopy ? 'openfilm-project' : 'openfilm-synthetic';
   const isAllowedClient = (candidate) => candidate === clientId || (dynamicRegistration && isDynamicClientId(clientId, candidate));
   const unapprovedDynamic = new Map();
+  const pendingProbes = new Map();
   const approvedDynamic = new Map();
   const endpoint = projectCopy ? projectEndpoint : '/mcp';
   const mcpRoutes = routesFor(endpoint);
@@ -263,6 +267,14 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
   try { provider = new Provider(origin, config); }
   catch { store?.close(); throw new Error('本机 OAuth 提供方初始化失败。'); }
   provider.proxy = true;
+  if (store) provider.on('grant.success', ctx => {
+    if (ctx.oidc.params.grant_type !== 'authorization_code') return;
+    const id = ctx.oidc.client.clientId;
+    const meta = approvedDynamic.get(id);
+    if (meta) ctx.res.once('finish', () => {
+      if (!closed && ctx.res.statusCode === 200) store.persistClient(id,meta);
+    });
+  });
   const callback = provider.callback();
   const providerOrigin = (req) => {
     // The proxy origin is configured by the operator. Discard caller-supplied origin metadata.
@@ -270,7 +282,8 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
     req.headers.host = canonical.host;
     req.headers['x-forwarded-proto'] = 'https';
   };
-  const providerRequest = (req, res) => { providerOrigin(req); return callback(req, res); };
+  // CORS is decided at the gateway, before oidc-provider's own middleware.
+  const providerRequest = (req, res) => { delete req.headers.origin; providerOrigin(req); return callback(req, res); };
   const privateServer = createServer({ requestTimeout: 5000, headersTimeout: 3000 }, (req, res) => {
     if (req.method === 'POST' && req.url === introspection || req.method === 'GET' && req.url === discovery) {
       return providerRequest(req, res);
@@ -339,8 +352,22 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
     }
     const mem = approvedDynamic.get(candidateId) ?? unapprovedDynamic.get(candidateId);
     if (mem) return mem;
+    const probe = pendingProbes.get(candidateId);
+    if (probe) {
+      pendingProbes.delete(candidateId);
+      return registerDynamicClient({ok:true,metadata:{...probe,redirect_uris:[redirectUri]}});
+    }
     const found = await provider.Client.find(candidateId);
-    if (!found || !Array.isArray(found.redirectUris) || !found.redirectUris.length) return null;
+    if (!found) {
+      // Gemini can retain its public client ID after local grants are forgotten.
+      for (const redirects of [[redirectUri], []]) {
+        const parsed = parseDynamicRegistration({redirect_uris:redirects},clientId);
+        if (parsed.metadata.client_id === candidateId)
+          return registerDynamicClient({...parsed,metadata:{...parsed.metadata,redirect_uris:[redirectUri]}});
+      }
+      return null;
+    }
+    if (!Array.isArray(found.redirectUris) || !found.redirectUris.length) return null;
     for (const u of found.redirectUris) {
       try { geminiRedirect(u); } catch { return null; }
     }
@@ -354,6 +381,7 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
       throw new Error('动态注册未启用或元数据无效。');
     }
     const meta = parsed.metadata;
+    if (!meta.redirect_uris.length) throw Error('缺少已验证的回调地址。');
     if (!isDynamicClientId(clientId, meta.client_id)) {
       throw new Error('动态客户端标识与当前作用域不匹配。');
     }
@@ -409,7 +437,6 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
         if (activeClientId !== clientId) {
           approvedDynamic.set(activeClientId, clientMeta);
           unapprovedDynamic.delete(activeClientId);
-          store?.persistClient?.(activeClientId, clientMeta);
         }
         const grant = new provider.Grant({ accountId: tester, clientId: activeClientId });
         grant.addResourceScope(resource, requiredScope);
@@ -428,7 +455,7 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
           return denied();
         }
       }
-      return interactionPage(res, 200, projectCopy ? (autoApply ? (remember ? '正在授权此副本持续剪辑，最长记住 30 天。通过预检的方案将自动应用到独立副本并推送到 OpenFilm 桌面版。' : '正在等待本机确认本次工程副本的剪辑授权。通过预检的方案将自动应用到独立副本并推送到 OpenFilm 桌面版。') : (remember ? '正在授权此副本持续剪辑，最长记住 30 天。可读取、预检和提交待审，应用仍需本机确认。' : '正在等待本机确认本次工程副本的读取、预检和待审提交。不会直接应用剪辑。')) : '正在等待工作台所在电脑的操作者确认。', entry.receipt, true);
+      return interactionPage(res, 200, projectCopy ? (autoApply ? (remember ? '正在授权本机工作台持续剪辑，切换工程后会自动连接当前副本，最长记住 30 天。通过预检的方案将自动应用到独立副本并推送到 OpenFilm 桌面版。' : '正在等待本机确认本次工程副本的剪辑授权。通过预检的方案将自动应用到独立副本并推送到 OpenFilm 桌面版。') : (remember ? '正在授权本机工作台持续剪辑，切换工程后会自动连接当前副本，最长记住 30 天。可读取、预检和提交待审，应用仍需本机确认。' : '正在等待本机确认本次工程副本的读取、预检和待审提交。不会直接应用剪辑。')) : '正在等待工作台所在电脑的操作者确认。', entry.receipt, true);
     }
     return denied();
   }
@@ -455,6 +482,7 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
     mcp = await startLocalMcp(readProject, { oauth, submitReview, onValidated, previewImages, publicCatalog: true, persistent:remember, autoApply, ttlMs, record });
     const expiresAt = remember ? Infinity : Date.parse(mcp.expiresAt);
     gate.attach(async (req, res) => {
+      if (handleCors(req,res)) return;
       if (closed || Date.now() >= expiresAt) return res.writeHead(410).end();
       if (req.headers.host !== canonical.host && req.headers.host !== new URL(gate.url).host) return res.writeHead(403).end();
       if (!req.url?.startsWith('/') || req.url.startsWith('//')) return res.writeHead(400).end();
@@ -518,6 +546,12 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
             error: parsed.error,
             ...(parsed.description ? { error_description: parsed.description } : {}),
           });
+        }
+        if (parsed.probe) {
+          pendingProbes.set(parsed.metadata.client_id,parsed.metadata);
+          if (pendingProbes.size > MAX_UNAPPROVED_DYNAMIC_CLIENTS)
+            pendingProbes.delete(pendingProbes.keys().next().value);
+          return replyDynamicRegistration(res,201,parsed.metadata);
         }
         const meta = await registerDynamicClient(parsed);
         return replyDynamicRegistration(res, 201, meta);

@@ -1,3 +1,4 @@
+import { handleCors } from './mcp-cors.mjs';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -48,7 +49,8 @@ export async function startLocalMcp(readProject, { submitPlan, submitReview, onV
   let host;
   const server = createServer({ requestTimeout: 35_000, headersTimeout: 5_000 }, async (req, res) => {
     const end = (status) => res.writeHead(status).end();
-    if (req.headers.host !== host || req.headers.origin) return end(403);
+    if (req.headers.host !== host) return end(403);
+    if (handleCors(req,res)) return;
     if (Date.now() >= deadline) return end(410);
     if (oauth && [oauth.discoveryPath, oauth.discoveryPath + endpoint].includes(req.url)) {
       if (req.method !== 'GET') { res.setHeader('allow', 'GET'); return end(405); }

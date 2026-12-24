@@ -1,8 +1,8 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {join} from 'node:path';
-import {mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdirSync,readdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {assertInsideWorkbench,WORKBENCH_ROOT,workbenchSettingsDir} from './config.mjs';
-import {canResume,forgetGrants} from './remember-grant.mjs';
+import {canResume,forgetGrants,hasGrants} from './remember-grant.mjs';
 import {projectCopyInfo} from './project-copy.mjs';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -17,7 +17,25 @@ export function projectGrantDir(id) {
   return local(id);
 }
 
-// The grant never follows another copy, changed media or broader preview rights.
+export const workbenchGrantDir = () => local('global-v1');
+export const workbenchBinding = () => hash(['OpenFilmCut/workbench-v1',WORKBENCH_ROOT]);
+export const hasWorkbenchGrant = () => hasGrants(workbenchGrantDir());
+export const canResumeWorkbenchGrant = () => canResume(workbenchGrantDir());
+
+export function forgetWorkbenchGrant() {
+  forgetGrants(workbenchGrantDir());
+  rmSync(workbenchGrantDir(),{recursive:true,force:true});
+  rmSync(local('last.json'),{force:true});
+  let entries;
+  try { entries=readdirSync(root(),{withFileTypes:true}); }
+  catch (error) { if (error.code==='ENOENT') return; throw error; }
+  for (const entry of entries) {
+    if (entry.isDirectory() && /^review-[a-zA-Z0-9_-]{6}$/.test(entry.name))
+      forgetGrants(projectGrantDir(entry.name));
+  }
+}
+
+// Keep the per-copy fingerprint for validating the last project and legacy grants.
 // Pin against the initial copy baseline so AI-authored scene/MG code pages or
 // Desktop caption edits in the isolated copy never invalidate remembered grants.
 export function projectBinding(id,projectId,previews) {
@@ -46,7 +64,7 @@ export function lastProject() {
     const entry=saved();
     if (!entry || typeof entry.previews!=='boolean' ||
         (entry.autoApply !== undefined && typeof entry.autoApply !== 'boolean') ||
-        !canResume(projectGrantDir(entry.id))) return null;
+        !(canResumeWorkbenchGrant() || canResume(projectGrantDir(entry.id)))) return null;
     const {folder,name}=projectCopyInfo(entry.id);
     const file=assertInsideWorkbench({data:folder},join(folder,'.openfilm','id'));
     const projectId=readFileSync(file,'utf8').trim();

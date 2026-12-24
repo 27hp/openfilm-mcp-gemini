@@ -1,13 +1,16 @@
+import { handleCors } from './mcp-cors.mjs';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { writeFile, unlink } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { verifiedCloudflared } from './cloudflared.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { assertInsideWorkbench, WORKBENCH_ROOT, dataPaths } from './config.mjs';
 import { inspectStudio } from './studio.mjs';
 import { forgetGrants } from './remember-grant.mjs';
-import { projectBinding, projectGrantDir, saveLastProject } from './project-grant.mjs';
+import { projectBinding, workbenchBinding, workbenchGrantDir, canResumeWorkbenchGrant, saveLastProject } from './project-grant.mjs';
 import { activateLocalOidc, geminiRedirect, projectRedirectHint, loadOidcProvider, readRegistrationRequest, replyDynamicRegistration, startLocalOidcGate } from './mcp-oidc.mjs';
 import { mcpReadScope, mcpReviewScope, projectReviewScope, projectEndpoint, sessionWindowMs } from './mcp-oauth.mjs';
 import { sampleVideos } from './city-draft.mjs';
@@ -83,9 +86,29 @@ function assistantConsole() {
   };
 }
 
+let releasingTunnel;
+function stopTunnel() {
+  releasingTunnel ??= releaseTunnel().finally(() => { releasingTunnel=undefined; });
+  return releasingTunnel;
+}
+async function releaseTunnel() {
+  const child = tunnel;
+  const path = configPath;
+  if (child?.pid && child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise(resolve => child.once('exit',resolve));
+    if (!child.kill()) throw Error('Tunnel could not be stopped');
+    await exited;
+  }
+  if (path) await unlink(path).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  tunnel = configPath = undefined;
+}
+
 function close(reason = 'operator_exit') {
   stopping ??= Promise.resolve().then(async () => {
     clearTimeout(expires);
+    preparation.abort();
     clearInterval(restoreTimer);
     clearInterval(watchdog);
     clearTimeout(detachTimer);
@@ -97,17 +120,8 @@ function close(reason = 'operator_exit') {
     };
     await attempt(() => status({ phase: 'closing', reason }));
     const results = await Promise.all([
-      attempt(async () => {
-        if (tunnel && tunnel.exitCode === null && tunnel.signalCode === null) {
-          const exited = new Promise((resolve) => tunnel.once('exit', resolve));
-          if (tunnel.kill()) await exited;
-          else throw new Error('Tunnel could not be stopped');
-        }
-      }),
+      attempt(stopTunnel),
       attempt(() => session?.close()),
-      attempt(() => configPath && unlink(configPath).catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-      })),
       attempt(() => review?.close()),
     ]);
     results.push(await attempt(() => fixture?.close?.()));
@@ -123,10 +137,13 @@ function close(reason = 'operator_exit') {
 }
 
 async function quickOrigin(executable, localUrl) {
-  if (!isAbsolute(executable)) throw new Error('请使用独立 cloudflared 可执行文件的绝对路径。');
-  const file = assertInsideWorkbench({ data: temp }, executable, '临时 cloudflared');
+  const file = verifiedCloudflared(executable);
   configPath = assertInsideWorkbench({ data: temp }, join(temp, `quick-${randomBytes(8).toString('hex')}.yml`));
   await writeFile(configPath, '{}\n', { flag: 'wx' });
+  if (cancelled || stopping) {
+    await stopTunnel();
+    throw Error('cancelled');
+  }
   // Own exactly this child, using a dedicated empty configuration and no account credentials.
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
     /^(SystemRoot|windir|SystemDrive|HOME|USER|LOGNAME|Path|PATHEXT|ComSpec|TMP|TEMP|TMPDIR|SSL_CERT_FILE|SSL_CERT_DIR)$/i.test(name)));
@@ -150,7 +167,7 @@ async function quickOrigin(executable, localUrl) {
     tunnel.once('error', () => finish(() => reject(error)));
     tunnel.once('exit', () => {
       finish(() => reject(error));
-      void close('tunnel_exit');
+      if (!localOnly) void close('tunnel_exit');
     });
   });
 }
@@ -160,15 +177,16 @@ try {
   let writeWarning = false;
   let rememberRedirect;
   let rememberProject;
+  function rememberCurrentProject() {
+    try { saveLastProject(rememberProject); } catch { report({type:'cacheFailed'}); }
+    rememberProject=undefined;
+  }
   function diagnostic(event) {
     if (event.stage === 'token' && event.status === 200 && rememberRedirect) {
       try { rememberRedirect(); } catch { report({ type:'cacheFailed' }); }
       rememberRedirect = undefined;
     }
-    if (rememberProject && event.stage==='token' && event.status===200) {
-      try { saveLastProject(rememberProject); } catch { report({type:'cacheFailed'}); }
-      rememberProject=undefined;
-    }
+    if (rememberProject && event.stage==='token' && event.status===200) rememberCurrentProject();
     report({ type: 'event', event });
     events.push(event);
     if (events.length > 60) events.shift();
@@ -188,8 +206,8 @@ try {
   const autoApply = Boolean(values['auto-apply']);
   if ((values.previews || values.existing || values.extended || autoApply) && !projectCopy) throw Error('缺少工程副本。');
   if (projectCopy) {
-    if (!assistant || !values.ngrok || Boolean(values.fresh)===Boolean(values.existing) || !values.creative || !values.review ||
-        (values.remember && !values.existing) || values.trailer || values.fixture || values.project || values.redirect || values.origin || values.status || values.cloudflared)
+    if (!assistant || Boolean(values.ngrok)===(values.cloudflared !== undefined) || Boolean(values.fresh)===Boolean(values.existing) || !values.creative || !values.review ||
+        (values.remember && !values.existing) || values.trailer || values.fixture || values.project || values.redirect || values.origin || values.status)
       throw Error('仅支持单次工程副本。');
   } else if (Boolean(values.project) === Boolean(values.fixture) || [values.origin,values.cloudflared,values.ngrok].filter(Boolean).length !== 1 || (!assistant && !process.stdin.isTTY)
       || (values.ngrok && (!values.fixture || values.redirect)) || (values.fresh && !values.ngrok)
@@ -288,11 +306,7 @@ try {
             if (stopping) return;
             try {
               await session.close();
-              if (tunnel?.exitCode===null && tunnel.signalCode===null) {
-                const exited=new Promise(resolve=>tunnel.once('exit',resolve));
-                if (!tunnel.kill()) throw Error();
-                await exited;
-              }
+              await stopTunnel();
               if (!stopping) {
                 status({phase:'local_review', reviewExpires});
               }
@@ -341,17 +355,27 @@ try {
   process.once('SIGTERM', () => void close());
   let origin;
   if (values.ngrok) {
-    configPath = join(temp,'ngrok-runtime',randomBytes(12).toString('hex') + '.yml');
-    tunnel = startNgrok(gate.url,configPath);
-    let online = false;
-    tunnel.once('exit', () => { if (online && !localOnly) void close('tunnel_exit'); });
-    try { origin = await waitForNgrok(tunnel); }
-    catch (err) {
-      report({type:'tunnelError',code:/^ERR_NGROK_\d{1,8}$/.test(err.message) ? err.message : 'ngrok_failed'});
-      throw err;
+    for (let attempt=0; ; attempt++) {
+      if (cancelled || stopping) throw Error('cancelled');
+      configPath = join(temp,'ngrok-runtime',randomBytes(12).toString('hex') + '.yml');
+      tunnel = startNgrok(gate.url,configPath);
+      let online = false;
+      tunnel.once('exit', () => { if (online && !localOnly) void close('tunnel_exit'); });
+      try { origin = await waitForNgrok(tunnel); }
+      catch (err) {
+        if (cancelled || stopping) throw err;
+        if (!attempt && ['ERR_NGROK_334','ERR_NGROK_108'].includes(err.message)) {
+          await stopTunnel();
+          await delay(1500,undefined,{signal:preparation.signal});
+          continue;
+        }
+        report({type:'tunnelError',code:/^ERR_NGROK_\d{1,8}$/.test(err.message) ? err.message : 'ngrok_failed'});
+        throw err;
+      }
+      online = true;
+      if (tunnel.exitCode !== null || tunnel.signalCode !== null) throw Error('ngrok stopped');
+      break;
     }
-    online = true;
-    if (tunnel.exitCode !== null || tunnel.signalCode !== null) throw Error('ngrok stopped');
     if (!values.fresh) presetRedirect = redirectCache(undefined,registration).read(origin);
   } else origin = values.origin ?? await quickOrigin(values.cloudflared, gate.url);
   if (cancelled || stopping) throw new Error('临时入口已关闭。');
@@ -368,6 +392,7 @@ try {
   });
   sessionReadyPromise.catch(() => {});
   if (!presetRedirect) {
+    const probes = new Map();
     const path = '/.well-known/oauth-protected-resource'+endpoint;
     gate.stage(async (req, res) => {
       const urlPath = req.url?.split('?')[0] ?? '';
@@ -375,7 +400,8 @@ try {
         : urlPath === '/reg' ? 'register'
         : [path, '/.well-known/oauth-protected-resource'].includes(req.url) ? 'preflight_discovery' : null;
       if (kind) res.once('finish', () => diagnostic({ at: new Date().toISOString(), stage: kind, status: res.statusCode }));
-      if (Date.now() >= stopAt || req.headers.origin) return res.writeHead(403).end();
+      if (handleCors(req,res)) return;
+      if (Date.now() >= stopAt) return res.writeHead(403).end();
       if (urlPath === '/reg') {
         if (req.method !== 'POST' || req.url !== '/reg') return res.writeHead(405, { allow: 'POST' }).end();
         const parsed = await readRegistrationRequest(req, baseClientId);
@@ -384,6 +410,12 @@ try {
             error: parsed.error,
             ...(parsed.description ? { error_description: parsed.description } : {}),
           });
+        }
+        if (parsed.probe) {
+          // Gemini cannot supply the redirect until this response has returned.
+          probes.set(parsed.metadata.client_id,parsed.metadata);
+          if (probes.size > 64) probes.delete(probes.keys().next().value);
+          return replyDynamicRegistration(res,201,parsed.metadata);
         }
         if (!autoRegisteredRedirect) {
           autoRegisteredRedirect = parsed.primaryRedirectUri;
@@ -399,9 +431,23 @@ try {
         return replyDynamicRegistration(res, 201, meta);
       }
       // A browser can reach /auth before the operator has pinned the callback.
-      // Do not store the query. Reloading still requires the exact locally pinned URI.
+      // Only a preceding registration probe enables automatic callback selection.
       if (req.method === 'GET' && urlPath === '/auth') {
-        const hint = projectCopy && values.existing && projectRedirectHint(new URL(req.url,origin).searchParams, origin+endpoint);
+        const params = new URL(req.url,origin).searchParams;
+        const cid = params.get('client_id');
+        const probe = probes.get(cid);
+        if (probes.size) {
+          const verified = projectRedirectHint(params,origin+endpoint,baseClientId,requestedScope,true);
+          if (!verified || (!probe && cid !== baseClientId) || (autoRegisteredRedirect && autoRegisteredRedirect !== verified))
+            return res.writeHead(400).end();
+          autoRegisteredRedirect = verified;
+          resolveAutoRedirect(verified);
+          const live = await sessionReadyPromise.catch(() => null);
+          if (!live) return res.writeHead(503).end();
+          if (probe) await live.registerDynamicClient({ok:true,metadata:{...probe,redirect_uris:[verified]}});
+          return gate.dispatch(req,res);
+        }
+        const hint = projectCopy && values.existing && projectRedirectHint(params, origin+endpoint);
         const guidance = hint
           ? `<p>仅在你刚刚从 Gemini 的 OpenFilmCut 主动点击连接时继续。请核对后只复制下方 Google 回调地址。</p>
              <input readonly size="78" aria-label="Google 回调地址" value="${hint}">
@@ -417,7 +463,7 @@ try {
           <p>如果本次请求已过期，请从 Gemini 重新点 Connect。请勿分享本页完整网址。</p></html>`);
       }
       // Gemini discovers the OAuth server + registration_endpoint as soon as its URL is typed.
-      if (req.url === '/.well-known/oauth-authorization-server' && req.method === 'GET') {
+      if (['/.well-known/oauth-authorization-server','/.well-known/openid-configuration'].includes(req.url) && req.method === 'GET') {
         return res.writeHead(200, { 'content-type':'application/json' }).end(JSON.stringify({
           issuer:origin, authorization_endpoint:origin+'/auth', token_endpoint:origin+'/token',
           registration_endpoint:origin+'/reg',
@@ -459,7 +505,7 @@ try {
     try {
       session = await activateLocalOidc({ gate, readProject, previewImages, origin, redirectUri, projectCopy, autoApply, dynamicRegistration: true, remember:values.remember, ttlMs: stopAt - Date.now(),
         ...(assistant && { localApprovalUrl: process.env.OPENFILM_LOCAL_APPROVAL_URL || 'http://127.0.0.1:47839' }),
-        ...(continuous && {binding:rememberProject.binding,storeDir:projectGrantDir(values.copy)}),
+        ...(continuous && {binding:workbenchBinding(),storeDir:workbenchGrantDir()}),
         notify: ({ receipt, scope, expiresAt }) => assistant ? report({ type: 'pending', expiresAt }) : terminal.notify(`待确认编号 ${receipt} · ${scope}`),
         record: diagnostic, trace: diagnostic, submitReview: correction?.submit ?? review?.submit,
         onValidated: correction?.onValidated,
@@ -472,9 +518,11 @@ try {
       rejectSessionReady(new Error('stopped'));
       await session.close();
     } else {
+      const resumed = Boolean(continuous && presetRedirect && canResumeWorkbenchGrant());
+      if (resumed) rememberCurrentProject();
       resolveSessionReady(session);
       gate.server.once('close', () => { if (!localOnly) void close(Date.now() >= stopAt ? 'timeout' : 'listener_exit'); });
-      status({ phase: 'oauth_ready', mcpUrl: session.mcpUrl, reused: Boolean(values.ngrok && presetRedirect), autoRegistered: Boolean(autoRegisteredRedirect), expiresAt });
+      status({ phase: 'oauth_ready', mcpUrl: session.mcpUrl, resumed, reused: Boolean(values.ngrok && presetRedirect), autoRegistered: Boolean(autoRegisteredRedirect), expiresAt });
       console.log(`回环转发 ${gate.url}\nMCP 地址 ${session.mcpUrl}\n公开客户端 ID ${session.clientId}\n关闭时间 ${expiresAt ?? '停止工作台时'}`);
       console.log('核对浏览器等待页上的编号，再输入 approve <编号>。输入 quit 关闭并撤销。');
       if (review && !assistant) console.log('已启用合成工程待审。输入 editor 打开本机编辑器。');

@@ -6,7 +6,7 @@
 <body><header><div class="wrap nav"><div class="brand"><span class="logo">▶</span>OpenFilm <span class="slash">/</span> Gemini 剪辑</div><div class="run"><button type="button" class="flow-toggle" id="navTutorialBtn">教程与流程图</button><span class="pill" id="status">本机就绪</span><button type="button" id="quitWorkbench" class="quit-btn">关闭隧道并退出工作台</button></div></div></header>
 <main class="wrap"><div class="actions" id="picker" hidden><a id="back">← 工程选择与副本位置</a></div><div class="intro"><div><h1 id="title">独立工程副本</h1><p id="meta"></p></div>
 <div class="run"><span id="window">单次连接 · 最长 2 小时</span><span id="time"></span><button id="toggle" disabled>开启本次连接</button></div></div>
-<div class="modes" id="continuousOption"><label><input type="checkbox" id="continuous"> 记住本工程授权，之后打开此副本自动连接（持续连接，授权最长 30 天，可随时忘记）</label><button id="forget" hidden>忘记此工程授权</button></div>
+<div class="modes" id="continuousOption"><label><input type="checkbox" id="continuous"> 记住本机 Gemini 授权，之后从工作台打开任意工程自动连接（持续连接，授权最长 30 天，可随时忘记）</label><button id="forget" hidden>忘记本机 Gemini 授权</button></div>
 <div class="modes" id="autoApplyOption" hidden><label><input type="checkbox" id="autoApply"> 免网页确认：通过预检后自动应用到副本并直推本机 OpenFilm 桌面版（支持多轮连续修改与原生撤销）</label></div>
 <div class="modes" id="previewOption" hidden><label><input type="checkbox" id="previews"> 允许 Gemini 读取抽帧预览（最多 6 段视频，每段 6 格标秒雪碧图，无声）</label></div>
 <p role="alert" id="error" class="wb-alert" hidden></p>
@@ -74,9 +74,9 @@
 <div class="tut-box">
 <h3><span class="tut-tag">教程 1</span> 首次连接与 30 天免绑复连（已支持自动注册）</h3>
 <ul class="tut-list">
-<li><b>首次绑定只需 2 步</b>：先勾选上方「记住本工程授权」，点 <b>开启本次连接</b> → 点「打开 Gemini 连接器」→ 选 <code>+ Custom</code>，粘贴本页的 <b>MCP Server URL</b> 直接点 <b>「下一个 / Next」</b>（已内置 Google 回调白名单自动注册，无需填客户端 ID 或手动复制回调）。</li>
-<li><b>确认工程授权</b>。在等待页点「到本机工作台确认」，本机会自动完成当前工程授权，再回 Gemini 保存连接器。</li>
-<li><b>日常秒连</b>：同一工程下次直接从选择页点 <b>「继续上次剪辑」</b> 自动复连；若右侧「工具同步」显示“待同步”，去 <code>gemini.google.com/devmode</code> → Tool schemas 点一次 <b>Sync schema</b>。</li>
+<li><b>首次绑定只需 2 步</b>：先勾选上方「记住本机 Gemini 授权」，点 <b>开启本次连接</b> → 点「打开 Gemini 连接器」→ 选 <code>+ Custom</code>，粘贴本页的 <b>MCP Server URL</b> 直接点 <b>「下一个 / Next」</b>（已内置 Google 回调白名单自动注册，无需填客户端 ID 或手动复制回调）。</li>
+<li><b>确认工程授权</b>。在等待页点「到本机工作台确认」，在本机页面点击确认授权，再回 Gemini 保存连接器。</li>
+<li><b>日常秒连</b>：从选择页打开任意工程，工作台会自动连接当前副本；若右侧「工具同步」显示“待同步”，去 <code>gemini.google.com/devmode</code> → Tool schemas 点一次 <b>Sync schema</b>。</li>
 </ul>
 </div>
 <div class="tut-box">
@@ -139,7 +139,7 @@
 <div class="ngrok-step"><label for="ngrokDomain">固定 ngrok 域名（可选）</label><input id="ngrokDomain" autocomplete="off" placeholder="example.ngrok-free.dev"><button type="button" id="saveNgrokDomain">保存域名</button><small id="ngrokDomainHint">保存后连接会自动使用该域名，Gemini 连接器只需绑定一次。</small></div>
 <div class="step1-actions">
 <button type="button" class="primary-btn" id="step1ConnectBtn" disabled>立即开启本次连接</button>
-<span class="step1-hint" id="step1RememberHint">建议先勾选上方「记住本工程授权」（30 天内同一工程免重绑）</span>
+<span class="step1-hint" id="step1RememberHint">建议先勾选上方「记住本机 Gemini 授权」（授权有效期内切换工程无需重连）</span>
 </div>
 </div>
 <details class="bind-guide" id="firstBindBox" open>
@@ -150,11 +150,11 @@
 <span>若打开 Gemini 连接器页看不到 <code>+ Custom</code>：点击 <a href="https://gemini.google.com/devmode" target="_blank" rel="noreferrer">打开 Gemini Developer Mode ↗</a> 开启开发者模式开关即可（中文界面同样支持）。</span>
 </div>
 <div class="bind-steps">
-<div class="bind-sub" id="bindSub1"><span class="bind-num">1</span><div><b>开启本机连接</b><span>勾选「记住本工程授权」，点击上方 <b>「立即开启本次连接」</b>，下方自动生成你的专属 <code>MCP Server URL</code>。</span></div></div>
+<div class="bind-sub" id="bindSub1"><span class="bind-num">1</span><div><b>开启本机连接</b><span>勾选「记住本机 Gemini 授权」，点击上方 <b>「立即开启本次连接」</b>，下方自动生成你的专属 <code>MCP Server URL</code>。</span></div></div>
 <div class="bind-sub" id="bindSub2"><span class="bind-num">2</span><div><b>接管 Gemini 并添加连接器</b><span>打开 <a href="https://gemini.google.com/customize/connectors" target="_blank" rel="noreferrer">Gemini 连接器 ↗</a>，如有登录提示请亲自登录。选择 <code>+ Custom</code>，粘贴本页的 <code>MCP Server URL</code>，无需展开其他设置，点击 <b>「下一个 / Next」</b>。</span></div></div>
-<div class="bind-sub" id="bindSub3"><span class="bind-num">3</span><div><b>确认工程授权</b><span>在等待页点「到本机工作台确认」，本机会自动确认当前工程授权，再回 Gemini 保存为 <b>OpenFilmCut</b>。</span></div></div>
+<div class="bind-sub" id="bindSub3"><span class="bind-num">3</span><div><b>确认工程授权</b><span>在等待页点「到本机工作台确认」，在本机页面点击确认授权，再回 Gemini 保存为 <b>OpenFilmCut</b>。</span></div></div>
 </div>
-<div class="bind-relink"><b>已有 OpenFilmCut 换新工程？</b> 在连接器页对已有 <code>OpenFilmCut</code> 先点 <code>Disconnect</code> 再点 <code>Connect</code>，随后在等待页点「到本机工作台确认」。旧版手动连接器如需填写回调，可展开下方兼容选项。</div>
+<div class="bind-relink"><b>已有 OpenFilmCut 换新工程？</b> 本机授权有效且固定地址不变时，直接在 Gemini 用 <code>@OpenFilmCut</code> 继续剪辑即可。旧版手动连接器如需填写回调，可展开下方兼容选项。</div>
 </div>
 </details>
 <div id="setup" hidden>

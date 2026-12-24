@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, createHash } from 'node:crypto';
 
 // Real local OAuth server, test-only browser redirects and tool calls.
-export async function authorizeLoopback({loopback, canonical, clientId, redirect, endpoint, until, command, snapshot, beforeAuth}) {
+export async function authorizeLoopback({loopback, canonical, clientId, redirect, endpoint, until, command, snapshot, beforeAuth, beforeToken}) {
   assert.match(loopback, /^http:\/\/127\.0\.0\.1:\d+$/);
   const cookies = new Map();
   async function local(path, opts = {}) {
@@ -44,6 +44,7 @@ export async function authorizeLoopback({loopback, canonical, clientId, redirect
     }
   }
   assert.ok(code);
+  await beforeToken?.();
   const grant=await (await local('/token',{method:'POST',body:new URLSearchParams({
     client_id:clientId,grant_type:'authorization_code',code,code_verifier:verifier,redirect_uri:redirect
   })})).json();
@@ -64,5 +65,5 @@ export async function authorizeLoopback({loopback, canonical, clientId, redirect
   const rpc=async(method,params)=> (await (await local(endpoint,{method:'POST',headers:{
     authorization:'Bearer '+token,'content-type':'application/json',accept:'application/json, text/event-stream'},
     body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})})).json()).result;
-  return {local, rpc, refresh, expiresIn:grant.expires_in, receipt, token, code, verifier};
+  return {local, rpc, refresh, refreshToken:grant.refresh_token, expiresIn:grant.expires_in, receipt, token, code, verifier};
 }

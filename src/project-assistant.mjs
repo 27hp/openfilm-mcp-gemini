@@ -20,8 +20,8 @@ import {
   savedNgrokDomain,
 } from './ngrok.mjs';
 import { startEditorReview } from './editor-review.mjs';
-import { forgetProject, projectGrantDir } from './project-grant.mjs';
-import { hasGrants } from './remember-grant.mjs';
+import { forgetWorkbenchGrant, hasWorkbenchGrant } from './project-grant.mjs';
+import { verifiedCloudflared } from './cloudflared.mjs';
 import { inspectStudio } from './studio.mjs';
 import { saveCopyAsProject } from './desktop-copy.mjs';
 import { generatePreviewSheet } from './preview-sheet.mjs';
@@ -126,19 +126,25 @@ export async function projectController(id, worker, existing=false, {
       throw error;
     } finally {importing=false;}
   }
+  const tunnel = process.env.OPENFILM_TUNNEL || 'ngrok';
+  function tunnelArgs() {
+    if (tunnel === 'cloudflared') return ['--cloudflared',verifiedCloudflared()];
+    if (tunnel !== 'ngrok') throw Error('不支持的隧道配置。');
+    if (!worker) checkAgent();
+    return ['--ngrok'];
+  }
   const inner=controller(()=>{
-    const args=['--assistant','--copy',id,'--creative','--review','--ngrok',existing?'--existing':'--fresh'];
+    const args=['--assistant','--copy',id,'--creative','--review',...tunnelArgs(),existing?'--existing':'--fresh'];
     if (info.previews) args.push('--previews');
     if (info.continuous) args.push('--remember');
     if (info.autoApply) args.push('--auto-apply');
     if (worker) return worker(args);
     if (!existsSync(oidcRuntimeEntry())) throw Error('缺少 OAuth 运行依赖。请使用完整发布包，或运行首次配置脚本。');
-    checkAgent();
     return fork(join(WORKBENCH_ROOT,'src/mcp-oidc-cli.mjs'),args,{
       cwd:WORKBENCH_ROOT,windowsHide:true,stdio:['ignore','ignore','ignore','ipc'],execArgv:[],
       env: { ...process.env, OPENFILM_LOCAL_APPROVAL_URL: localUrl, ...(ngrokDomain ? { OPENFILM_NGROK_DOMAIN: ngrokDomain } : {}) },
     });
-  },()=>{},{hasGrants:()=>!!pickerUrl && hasGrants(projectGrantDir(id)), forgetGrants:()=>forgetProject(id)});
+  },()=>{},{project:true,hasGrants:()=>!!pickerUrl && hasWorkbenchGrant(), forgetGrants:forgetWorkbenchGrant});
   function snapshot() {
     const state = {...inner.snapshot(),...local,info,
       keyframes:{...keyframes,options:{...keyframes.options},files:[...keyframes.files]},
@@ -152,6 +158,9 @@ export async function projectController(id, worker, existing=false, {
   }
   return {
     snapshot,
+    tunnelReady() {
+      try { tunnelArgs(); return true; } catch { return false; }
+    },
     setLocalUrl(url) { localUrl = url; },
     async command({action,value,run,...extra}) {
       if(importing) throw Error('正在校验方案，请稍候。');
@@ -430,7 +439,7 @@ export async function projectController(id, worker, existing=false, {
         info.continuous = !!pickerUrl && value?.continuous === true;
         info.autoApply = wantAutoApply;
         if (pickerUrl && typeof value?.previews === 'boolean') info.previews = value.previews;
-        return inner.command({action:'startCreative',provider:'ngrok',fresh:!existing,remember:info.continuous,run});
+        return inner.command({action:'startCreative',provider:tunnel==='cloudflared'?'cloudflare':'ngrok',fresh:!existing && tunnel==='ngrok',remember:info.continuous,run});
       }
       if (action === 'openDesktop' && info.autoApply && !inner.snapshot().active) {
         await openCopyInDesktop(copy);
