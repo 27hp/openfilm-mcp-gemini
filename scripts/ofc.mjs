@@ -80,7 +80,7 @@ for await (const line of input) {
     reply(message.id, {
       protocolVersion: versions.includes(message.params?.protocolVersion) ? message.params.protocolVersion : versions[0],
       capabilities: { tools: {} },
-      serverInfo: { name: 'openfilm-workbench-stdio', version: '0.3.4' },
+      serverInfo: { name: 'openfilm-workbench-stdio', version: '0.4.0' },
       instructions: 'Read get_project_summary first (it includes tracks and capabilities; call get_timeline when refreshing). Call get_visual_preview on demand for rendered timeline or asset previews. Pass validate_plan a JSON string containing openfilm_plan:1, the current project, rev, summary and ops. Fix validation errors before submitting the same plan once with submit_plan (which returns the new rev directly).',
     });
     continue;

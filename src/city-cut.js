@@ -1,9 +1,46 @@
-import { applyDomI18n, formatBytes, t } from '/i18n.js';
+import { applyDomI18n, t } from '/i18n.js';
 
-const $ = id => document.getElementById(id);
+const $ = (id) => document.getElementById(id);
 const key = document.querySelector('meta[name="local-key"]').content;
-let state, quitting = false;
-const tr = (key, params) => t(key, params, document.documentElement.lang);
+let state, quitting = false, activeError = null;
+
+const lang = () => document.documentElement.lang || 'en';
+const tr = (k, params) => t(k, params, lang());
+
+function updateLocaleButtons(current) {
+  const active = current === 'zh-CN' ? 'zh-CN' : 'en';
+  for (const btn of document.querySelectorAll('.lang-btn[data-locale]')) {
+    const selected = btn.dataset.locale === active;
+    btn.classList.toggle('active', selected);
+    btn.setAttribute('aria-pressed', String(selected));
+  }
+}
+
+function showError(payload = null) {
+  if (!payload) {
+    activeError = null;
+    $('error').hidden = true;
+    $('error').textContent = '';
+    return;
+  }
+  activeError = typeof payload === 'string'
+    ? { text: payload }
+    : { text: payload.error || '', errorCode: payload.errorCode, errorParams: payload.errorParams };
+  renderActiveError();
+}
+
+function renderActiveError() {
+  if (!activeError) {
+    $('error').hidden = true;
+    $('error').textContent = '';
+    return;
+  }
+  const text = activeError.errorCode
+    ? t(activeError.errorCode, activeError.errorParams || {}, lang())
+    : activeError.text;
+  $('error').hidden = !text;
+  $('error').textContent = text;
+}
 
 function updateButtons() {
   if (!state) return;
@@ -12,18 +49,18 @@ function updateButtons() {
   $('toggle').disabled = state.busy || (!state.name && !typed);
 }
 
-function renderProjects(state) {
+function renderProjects(s) {
   const box = $('projectsBox'), list = $('projects');
   if (!box || !list) return;
-  const projects = Array.isArray(state.projects) ? state.projects : [];
-  box.hidden = !!state.folder || !projects.length;
+  const projects = Array.isArray(s.projects) ? s.projects : [];
+  box.hidden = !!s.folder || !projects.length;
   list.replaceChildren();
   for (const project of projects) {
     const card = document.createElement('button');
     card.type = 'button';
-    card.className = 'project-card' + (state.path === project.path ? ' selected' : '');
+    card.className = 'project-card' + (s.path === project.path ? ' selected' : '');
     card.dataset.projectPath = project.path;
-    card.disabled = !!state.busy;
+    card.disabled = !!s.busy;
     const name = document.createElement('b');
     name.textContent = project.name;
     const meta = document.createElement('span');
@@ -34,18 +71,21 @@ function renderProjects(state) {
   }
 }
 
-function bytesLabel(bytes) {
-  return formatBytes(bytes, document.documentElement.lang);
-}
-
 function render(next) {
+  const first = !state;
   const prevPath = state?.path || '';
   state = next;
-  if (document.documentElement.lang !== state.locale) {
+  if (first || document.documentElement.lang !== state.locale) {
     document.documentElement.lang = state.locale;
     applyDomI18n(document, state.locale);
+    updateLocaleButtons(state.locale);
   }
-  $('locale').value = state.locale;
+  if (state.errorCode || state.error) {
+    showError({ error: state.error, errorCode: state.errorCode, errorParams: state.errorParams });
+  } else if (activeError) {
+    renderActiveError();
+  }
+
   $('name').textContent = state.name || tr('picker.noSelection');
   if (typeof state.path === 'string' && (state.path !== prevPath || !$('folderInput').value.trim())) {
     $('folderInput').value = state.path;
@@ -53,10 +93,12 @@ function render(next) {
   $('recent').hidden = !state.last;
   $('continue').disabled = !state.last || state.busy;
   if (state.last) {
-    $('lastName').textContent=state.last.name+' · 已授权副本';
-    $('lastScope').textContent='继续后自动连接 OpenFilmCut，'+(state.last.previews?'允许读取抽帧预览。':'不分享抽帧。')+
-      (state.last.autoApply === false ? '每次应用仍需本机确认。' : '方案通过预检后自动应用到副本并推送至 OpenFilm 桌面版。');
+    $('lastName').textContent = tr('picker.lastSuffix', { name: state.last.name });
+    const modeNote = tr(state.last.autoApply === false ? 'picker.lastScopeReview' : 'picker.lastScopeAuto');
+    const previewNote = tr(state.last.previews ? 'picker.lastScopePreviewsOn' : 'picker.lastScopePreviewsOff');
+    $('lastScope').textContent = `${modeNote} ${previewNote}`;
   }
+
   renderProjects(state);
   $('choose').hidden = !!state.folder;
   $('options').hidden = !!state.folder;
@@ -65,14 +107,6 @@ function render(next) {
   $('resume').hidden = !state.url;
   $('resume').href = state.url || '';
   $('message').textContent = state.active ? tr('picker.active') : state.busy ? tr('picker.prepareBusy') : '';
-  renderProgress(state.progress);
-  const cleanup = state.cleanup;
-  $('cleanupResult').textContent = cleanup
-    ? `已清理 ${cleanup.deletedCount} 个旧副本，释放 ${bytesLabel(cleanup.freedBytes)}` +
-      (cleanup.keptCount ? `，保留 ${cleanup.keptCount} 个（当前、使用中、记住授权或近期副本）` : '') +
-      (cleanup.errorCount ? `，${cleanup.errorCount} 个未能清理` : '') + '。'
-    : '';
-  $('cleanupCopies').disabled = !!state.busy;
   $('quitWorkbench').disabled = false;
   $('choose').disabled = $('previews').disabled = $('folderInput').disabled = state.busy;
   updateButtons();
@@ -80,21 +114,9 @@ function render(next) {
   $('finish').disabled = state.active || state.busy;
 }
 
-function renderProgress(progress) {
-  const showProgress = progress && progress.total > 0;
-  $('progressBox').hidden = !showProgress;
-  if (showProgress) {
-    const percent = Math.min(100, Math.round((progress.done / progress.total) * 100));
-    $('progressBar').style.width = percent + '%';
-    $('progressText').textContent = `正在建立独立副本 ${progress.done} / ${progress.total}（${percent}%）` +
-      (progress.totalBytes ? ` · ${bytesLabel(progress.copiedBytes)} / ${bytesLabel(progress.totalBytes)}` : '') +
-      (progress.current ? ' · ' + progress.current : '');
-  }
-}
-
 async function sync(action, valueOverride) {
   if (quitting) return;
-  $('error').hidden = true;
+  if (action && action !== 'setLocale') showError();
   let value = valueOverride;
   if (action === 'resume') {
     value = state.last.id;
@@ -108,59 +130,73 @@ async function sync(action, valueOverride) {
   }
   if (action) {
     for (const element of document.querySelectorAll('button,input')) element.disabled = true;
-    $('locale').disabled = true;
-    const message = {
-      choose:'picker.pickNative',
-      setPath:'picker.checkPath',
-      prepare:'picker.copyBusy',
-      switch:'picker.switchBusy',
-      finish:'picker.finishBusy',
-      cleanupCopies:'picker.cleanupBusy',
+    const messageKey = {
+      choose: 'picker.pickNative',
+      setPath: 'picker.checkPath',
+      prepare: 'picker.copyBusy',
+      switch: 'picker.switchBusy',
+      finish: 'picker.finishBusy',
     }[action];
-    $('message').textContent = message ? tr(message) : '';
+    if (messageKey) $('message').textContent = tr(messageKey);
   }
-  let preparing = action === 'prepare';
-  const progressTimer = preparing ? setInterval(async () => {
-    try {
-      const response = await fetch('/status', { headers: { 'x-local-key': key } });
-      if (!response.ok) return;
-      const { progress } = await response.json();
-      if (preparing) renderProgress(progress);
-    } catch {}
-  }, 350) : null;
+  const preparing = action === 'prepare';
   try {
     const response = await fetch(action ? '/control' : '/status', {
-      method:action ? 'POST' : 'GET', redirect:'error',
-      headers:{'x-local-key':key, 'content-type':'application/json'},
-      body:action && JSON.stringify({action, run:state?.run, value}),
+      method: action ? 'POST' : 'GET',
+      redirect: 'error',
+      headers: { 'x-local-key': key, 'content-type': 'application/json' },
+      body: action && JSON.stringify({ action, run: state?.run, value }),
     });
     const result = await response.json();
-    if (!response.ok) throw Error(result.error || '页面已过期，请刷新。');
+    if (!response.ok) {
+      if (quitting) return;
+      if (preparing && value?.path) await sync();
+      else if (state) render(state);
+      showError(result.errorCode ? result : (result.error || tr('ui.refreshPage')));
+      return;
+    }
     if (quitting) return;
     render(result);
-    if (result.busy) setTimeout(() => sync(), result.progress ? 350 : 1500);
-    else if (result.active) setTimeout(() => sync(), 1500);
-    if (['prepare','resume'].includes(action) && result.url) location.assign(result.url);
+    if (result.busy || result.active) setTimeout(() => sync(), 1500);
+    if (['prepare', 'resume'].includes(action) && result.url) location.assign(result.url);
   } catch (error) {
     if (quitting) return;
-    // A submitted path changes the selection token even when the copy fails.
-    if (preparing && value?.path && !(error instanceof TypeError)) await sync();
-    else if (state) render(state);
-    $('error').hidden = false;
-    const raw = String(error?.message || '');
-    $('error').textContent = error instanceof TypeError
-      ? '无法连接本机工作台。请重新打开「用 Gemini 剪辑工程」。'
-      : raw;
+    if (state) render(state);
+    showError(error instanceof TypeError ? tr('ui.pickerOffline') : String(error?.message || tr('ui.refreshPage')));
   } finally {
-    preparing = false;
-    clearInterval(progressTimer);
-    if (action) $('locale').disabled = quitting;
-    if (action === 'setLocale') $('locale').value = state?.locale ?? document.documentElement.lang;
+    if (action && !quitting) {
+      for (const el of document.querySelectorAll('.lang-btn,#navTutorialBtn,#closeHelpBtn')) el.disabled = false;
+    }
   }
 }
-applyDomI18n(document, document.documentElement.lang);
-$('locale').value = document.documentElement.lang;
-$('locale').onchange = () => sync('setLocale', $('locale').value);
+
+// Help Drawer
+function setHelpDrawerOpen(open) {
+  $('helpDrawer').hidden = !open;
+  $('helpBackdrop').hidden = !open;
+  $('navTutorialBtn')?.setAttribute('aria-expanded', String(open));
+  if (open) $('closeHelpBtn')?.focus();
+}
+$('navTutorialBtn')?.addEventListener('click', () => setHelpDrawerOpen($('helpDrawer').hidden));
+$('closeHelpBtn')?.addEventListener('click', () => setHelpDrawerOpen(false));
+$('helpBackdrop')?.addEventListener('click', () => setHelpDrawerOpen(false));
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !$('helpDrawer').hidden) setHelpDrawerOpen(false);
+});
+
+// Language switcher
+for (const btn of document.querySelectorAll('.lang-btn[data-locale]')) {
+  btn.addEventListener('click', () => {
+    const next = btn.dataset.locale;
+    if (!next || quitting || next === lang()) return;
+    try { localStorage.setItem('openfilm.locale', next); } catch {}
+    sync('setLocale', next);
+  });
+}
+
+applyDomI18n(document, lang());
+updateLocaleButtons(lang());
+
 $('choose').onclick = () => sync('choose');
 $('applyPath').onclick = () => sync('setPath');
 $('folderInput').oninput = () => updateButtons();
@@ -186,7 +222,8 @@ $('quitWorkbench').onclick = async () => {
   $('message').textContent = tr('ui.quitBusy');
   try {
     const response = await fetch('/control', {
-      method: 'POST', redirect: 'error',
+      method: 'POST',
+      redirect: 'error',
       headers: { 'x-local-key': key, 'content-type': 'application/json' },
       body: JSON.stringify({ action: 'quitWorkbench', run: state.run }),
     });
@@ -195,13 +232,8 @@ $('quitWorkbench').onclick = async () => {
   } catch (error) {
     quitting = false;
     render(state);
-    $('error').hidden = false;
-    $('error').textContent = error instanceof TypeError ? '无法连接工作台，请确认它是否已结束。' : error.message;
+    showError(error instanceof TypeError ? tr('ui.quitError') : error.message);
   }
-};
-$('cleanupCopies').onclick = () => {
-  if (!confirm('清理 7 天前且未在使用的临时副本？当前副本、正在使用的副本和记住授权的副本会自动保留。')) return;
-  sync('cleanupCopies');
 };
 $('continue').onclick = () => sync('resume');
 $('toggle').onclick = () => sync('prepare');

@@ -205,7 +205,7 @@ test('workbench OAuth: ngrok collision, empty DCR, local approval, switch, refre
     body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
   const list=await call('tools/list',{});
   assert.equal(list.headers.get('access-control-allow-origin'),origin);
-  assert.equal((await list.json()).result.tools.length,4);
+  assert.equal((await list.json()).result.tools.length,5);
   const summary={name:'get_project_summary',arguments:{}};
   assert.equal((await (await call('tools/call',summary)).json()).result.structuredContent.name,'ProjectB');
   const rotated=await fetch(url+'/token',{method:'POST',headers:{origin},body:new URLSearchParams({
@@ -217,7 +217,7 @@ test('workbench OAuth: ngrok collision, empty DCR, local approval, switch, refre
   assert.equal((await call('tools/call',summary,next.access_token)).status,200);
   await b.command('stop');
   await b.until(s=>!s.active);
-  const legacy=projectGrantDir(lastProject().id);
+  const legacy=projectGrantDir('review-legacy');
   mkdirSync(legacy,{recursive:true});
   writeFileSync(join(legacy,'grants.db'),'legacy');
   await b.command('forget');

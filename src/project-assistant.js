@@ -1,12 +1,16 @@
-import { applyDomI18n, t } from '/i18n.js';
+import { applyDomI18n, formatBytes, t } from '/i18n.js';
 
-const $=id=>document.getElementById(id);
-const key=document.querySelector('meta[name="local-key"]').content;
-const defaultThreeHtml=document.querySelector('#three p').innerHTML;
-const syncHint='授权已通过，但尚未收到 Gemini 同步工具列表。若是重新连接已有 OpenFilmCut，请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema，确认工具同步变为「已同步」后再到新对话用 @OpenFilmCut 发起剪辑。';
-let state, busy=false, quitting=false, seq=0, userToggledBindBox=false, keyframeUiError='', approvalMode='', approvalScrollPending=false, priorPendingNow=false, ngrokDomainDirty=false, lastSavedNgrokDomain;
-const tr = (key, params) => t(key, params, document.documentElement.lang);
+const $ = (id) => document.getElementById(id);
+const key = document.querySelector('meta[name="local-key"]').content;
+let state, busy = false, quitting = false, seq = 0;
+let userToggledBindBox = false, keyframeUiError = '', approvalMode = '', approvalScrollPending = false;
+let priorPendingNow = false, ngrokDomainDirty = false, lastSavedNgrokDomain;
+let activeError = null;
+
+const lang = () => document.documentElement.lang || 'en';
+const tr = (k, params) => t(k, params, lang());
 const approvalStorageKey = 'openfilm.pendingApproval';
+
 function consumeApprovalHash() {
   const linkedApproval = /^#approve=([a-f0-9]{16})$/.exec(location.hash)?.[1];
   if (!linkedApproval) return;
@@ -16,6 +20,7 @@ function consumeApprovalHash() {
 }
 consumeApprovalHash();
 window.addEventListener('hashchange', consumeApprovalHash);
+
 function pendingReceipt() {
   try {
     const saved = JSON.parse(sessionStorage.getItem(approvalStorageKey) || 'null');
@@ -29,8 +34,32 @@ function pendingReceipt() {
 function clearPendingReceipt() {
   try { sessionStorage.removeItem(approvalStorageKey); } catch {}
 }
-function showError(text='') { $('error').hidden=!text; $('error').textContent=text; }
-function showKeyframeError(text='') {
+
+function showError(payload = null) {
+  if (!payload) {
+    activeError = null;
+    $('error').hidden = true;
+    $('error').textContent = '';
+    return;
+  }
+  activeError = typeof payload === 'string'
+    ? { text: payload }
+    : { text: payload.error || '', errorCode: payload.errorCode, errorParams: payload.errorParams };
+  renderActiveError();
+}
+function renderActiveError() {
+  if (!activeError) {
+    $('error').hidden = true;
+    $('error').textContent = '';
+    return;
+  }
+  const text = activeError.errorCode
+    ? t(activeError.errorCode, activeError.errorParams || {}, lang())
+    : activeError.text;
+  $('error').hidden = !text;
+  $('error').textContent = text;
+}
+function showKeyframeError(text = '') {
   if (!text || !$('kfResult') || !$('kfStatus')) return false;
   keyframeUiError = text;
   $('kfResult').hidden = false;
@@ -39,6 +68,16 @@ function showKeyframeError(text='') {
   for (const id of ['openKeyframesDir', 'copyKfPath', 'copyKfNote']) $(id).hidden = true;
   return true;
 }
+
+function updateLocaleButtons(current) {
+  const active = current === 'zh-CN' ? 'zh-CN' : 'en';
+  for (const btn of document.querySelectorAll('.lang-btn[data-locale]')) {
+    const selected = btn.dataset.locale === active;
+    btn.classList.toggle('active', selected);
+    btn.setAttribute('aria-pressed', String(selected));
+  }
+}
+
 function setBindSub(id, num, status) {
   const el = $(id);
   if (!el) return;
@@ -46,6 +85,7 @@ function setBindSub(id, num, status) {
   const idx = el.querySelector('.bind-num');
   if (idx) idx.textContent = status === 'done' ? '✓' : String(num);
 }
+
 function renderFirstBindGuide(s) {
   const box = $('firstBindBox');
   const startBar = $('step1StartBar');
@@ -60,17 +100,16 @@ function renderFirstBindGuide(s) {
   const appliedCount = (s.autoApply && s.autoApply.appliedCount) || (s.reviewStage === 'applied' ? 1 : 0);
   const toolsSynced = !!s.authenticatedList || anyToolCalled || appliedCount > 0;
   const fullyBound = (!!s.token && toolsSynced) || appliedCount > 0;
+  const resumedReady = !!(s.resumed && s.token && ready && !s.pending);
 
   if (startBar) {
     const canStart = !s.offline && !s.active && !local && (!closed || retry);
     startBar.hidden = !canStart;
     if (canStart) {
-      $('step1ConnectBtn').textContent = retry ? '立即重新连接' : '立即开启本次连接';
+      $('step1ConnectBtn').textContent = tr(retry ? 'project.reconnect' : 'project.connectNow');
       $('step1ConnectBtn').disabled = $('toggle').disabled || !!s.ngrok?.task?.running;
       if ($('step1RememberHint')) {
-        $('step1RememberHint').textContent = $('continuous')?.checked
-          ? '✓ 已勾选记住本机 Gemini 授权（授权有效期内切换工程无需重连）'
-          : '建议先勾选上方「记住本机 Gemini 授权」（授权有效期内切换工程无需重连）';
+        $('step1RememberHint').textContent = tr($('continuous')?.checked ? 'steps.rememberHintChecked' : 'steps.rememberHintUnchecked');
       }
     }
   }
@@ -91,45 +130,45 @@ function renderFirstBindGuide(s) {
 
   const badge = $('firstBindBadge');
   const summary = $('firstBindSummary');
-  if (s.resumed && s.token && ready && !s.pending) {
+  if (resumedReady) {
     badge.className = 'bind-badge done';
-    badge.textContent = '已复用授权';
-    summary.textContent = '直接在 Gemini 用 @OpenFilmCut 继续剪辑';
+    badge.textContent = tr('bind.badgeResumed');
+    summary.textContent = tr('bind.summaryResumed');
   } else if (fullyBound) {
     badge.className = 'bind-badge done';
-    badge.textContent = '已完成绑定';
-    summary.textContent = '@OpenFilmCut 已授权并同步就绪（点击可查看首次绑定或切换工程说明）';
+    badge.textContent = tr('bind.badgeDone');
+    summary.textContent = tr('bind.summaryDone');
   } else if (s.token && !toolsSynced) {
     badge.className = 'bind-badge active';
-    badge.textContent = '还差最后半步';
-    summary.textContent = '授权已通过 · 请点下方链接到 Developer Mode 执行一次 Sync schema 同步工具';
+    badge.textContent = tr('bind.badgeSync');
+    summary.textContent = tr('bind.summarySync');
   } else if (ready && !s.token) {
     badge.className = 'bind-badge active';
-    badge.textContent = s.reused ? '重新关联步骤' : '自动注册已完成';
-    summary.textContent = s.reused
-      ? '重新关联 OpenFilmCut 后，在等待页点「到本机工作台确认工程授权」打开本机页面后，点击一次「确认本次 Gemini 工程授权」按钮完成授权'
-      : '在等待页点「到本机工作台确认工程授权」打开本机页面后，点击一次「确认本次 Gemini 工程授权」按钮完成授权，再回 Gemini 保存为 OpenFilmCut';
+    badge.textContent = tr(s.reused ? 'bind.badgeRelink' : 'bind.badgeRegistered');
+    summary.textContent = tr(s.reused ? 'bind.summaryRelink' : 'bind.summaryRegistered');
   } else if (waiting) {
     badge.className = 'bind-badge active';
-    badge.textContent = '绑定第 2 步';
-    summary.textContent = '复制下方 MCP Server URL 粘贴到 Gemini「MCP 服务器网址」，直接点「下一个 / Next」自动完成注册';
+    badge.textContent = tr('bind.badgeWaiting');
+    summary.textContent = tr('bind.summaryWaiting');
   } else {
     badge.className = 'bind-badge';
-    badge.textContent = '首次绑定 · 自动注册';
-    summary.textContent = '第一次绑定 @OpenFilmCut 只需 3 步（无需填客户端 ID 和回调，勾选记住后 30 天免重绑）';
+    badge.textContent = tr('bind.badgeFirst');
+    summary.textContent = tr('bind.summaryFirst');
   }
 
   if (!userToggledBindBox) {
-    box.open = !fullyBound && !s.reused && !closed;
+    box.open = !fullyBound && !resumedReady && !s.reused && !closed;
   }
 }
-const AUDIO_LABELS = {
-  waveform: '拼图带波形',
-  waveform_bgm: '波形 + 导出音乐(.mp3)',
-  waveform_all: '波形 + 提取全部原声与音乐(.mp3)',
-  audio_only: '仅提取音频与波形',
-  none: '纯画面不抽音频',
+
+const AUDIO_LABEL_KEYS = {
+  waveform: 'keyframes.audioShortWaveform',
+  waveform_bgm: 'keyframes.audioShortBgm',
+  waveform_all: 'keyframes.audioShortAll',
+  audio_only: 'keyframes.audioShortOnly',
+  none: 'keyframes.audioShortNone',
 };
+
 function readKfForm() {
   const minRaw = Math.min(36, Math.max(1, Math.round(Number($('kfMinFrames').value) || 6)));
   const maxRaw = Math.min(36, Math.max(1, Math.round(Number($('kfMaxFrames').value) || 12)));
@@ -142,16 +181,18 @@ function readKfForm() {
     audioMode,
   };
 }
+
 function updateKfSummary() {
   if (!$('kfSummary')) return;
   const { minFrames, maxFrames, intervalSec, audioMode } = readKfForm();
   const framePart = audioMode === 'audio_only'
-    ? '不抽视频画面'
+    ? tr('keyframes.summaryNoFrames')
     : minFrames === maxFrames
-      ? `固定 ${maxFrames} 帧`
-      : `${minFrames}～${maxFrames} 帧（每 ${intervalSec}s 1帧）`;
-  $('kfSummary').textContent = `${framePart} · ${AUDIO_LABELS[audioMode] || AUDIO_LABELS.waveform}`;
+      ? tr('keyframes.summaryFixed', { count: maxFrames })
+      : tr('keyframes.summaryRange', { min: minFrames, max: maxFrames, interval: intervalSec });
+  $('kfSummary').textContent = `${framePart} · ${tr(AUDIO_LABEL_KEYS[audioMode] || AUDIO_LABEL_KEYS.waveform)}`;
 }
+
 function renderKeyframes(s) {
   const box = $('keyframeBox');
   if (!box) return;
@@ -165,9 +206,7 @@ function renderKeyframes(s) {
   $('exportKeyframes').disabled = running || busy;
   $('exportKeyframes').textContent = running
     ? (kf.total > 0 ? tr('keyframes.generatingProgress', { done: kf.done, total: kf.total }) : tr('keyframes.generating'))
-    : hasOutput
-      ? tr('keyframes.regenerate')
-      : tr('keyframes.generateOpen');
+    : hasOutput ? tr('keyframes.regenerate') : tr('keyframes.generateOpen');
   for (const id of ['kfMinFrames', 'kfMaxFrames', 'kfInterval', 'kfAudio']) $(id).disabled = running;
   for (const btn of document.querySelectorAll('[data-kf-preset]')) btn.disabled = running;
   const resBox = $('kfResult');
@@ -176,8 +215,8 @@ function renderKeyframes(s) {
     resBox.hidden = false;
     statusEl.className = 'kf-status';
     statusEl.textContent = kf.total > 0
-      ? `正在处理素材 ${kf.done} / ${kf.total}，完成后将自动打开文件夹…`
-      : '正在准备抽帧与音频…';
+      ? tr('keyframes.statusWorking', { done: kf.done, total: kf.total })
+      : tr('keyframes.statusPreparing');
     $('openKeyframesDir').hidden = $('copyKfPath').hidden = $('copyKfNote').hidden = true;
   } else if (kf.error) {
     resBox.hidden = false;
@@ -193,15 +232,17 @@ function renderKeyframes(s) {
     resBox.hidden = false;
     statusEl.className = 'kf-status good';
     const parts = [];
-    if (kf.imageCount > 0) parts.push(`${kf.imageCount} 张拼图/波形图` + (kf.totalFrames > 0 ? `（共 ${kf.totalFrames} 帧）` : ''));
-    if (kf.audioCount > 0) parts.push(`${kf.audioCount} 个音频 (.mp3)`);
-    const quotaTip = kf.packed
-      ? ` · 已自动合并为 ${kf.imageCount} 张拼图以适配 Gemini 10 附件上限` +
-        (kf.droppedCount ? `（超出上限的 ${kf.droppedCount} 个音频已省略，详见附图说明）` : '') + '，可直接全选拖入'
+    if (kf.imageCount > 0) {
+      parts.push(tr('keyframes.statusImages', { count: kf.imageCount }) + (kf.totalFrames > 0 ? tr('keyframes.statusFramesTotal', { count: kf.totalFrames }) : ''));
+    }
+    if (kf.audioCount > 0) parts.push(tr('keyframes.statusAudio', { count: kf.audioCount }));
+    const sep = lang() === 'zh-CN' ? '、' : ', ';
+    const tip = kf.packed
+      ? tr('keyframes.tipPacked', { count: kf.imageCount }) + (kf.droppedCount ? tr('keyframes.tipDropped', { count: kf.droppedCount }) : '')
       : kf.files.length > 10
-        ? ` · 共 ${kf.files.length} 个文件（Gemini 网页单次上限 10 个附件，建议分批拖入）`
-        : ' · 在弹出文件夹中按 Ctrl+A 全选即可拖入 Gemini';
-    statusEl.textContent = '已生成 ' + parts.join('、') + quotaTip;
+        ? tr('keyframes.tipOverLimit', { count: kf.files.length })
+        : tr('keyframes.tipDrag');
+    statusEl.textContent = tr('keyframes.statusDone', { parts: parts.join(sep), tip });
     $('kfPathValue').value = kf.outDir;
     $('kfNoteValue').value = kf.note || '';
     $('openKeyframesDir').hidden = false;
@@ -211,12 +252,7 @@ function renderKeyframes(s) {
     resBox.hidden = true;
   }
 }
-function formatSize(bytes) {
-  const value = Number(bytes) || 0;
-  if (value < 1024) return value + ' B';
-  if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KB';
-  return (value / (1024 * 1024)).toFixed(1) + ' MB';
-}
+
 function renderNgrok(s) {
   const pre = $('ngrokPrecheck');
   if (!pre) return;
@@ -232,10 +268,10 @@ function renderNgrok(s) {
       domainInput.value = savedDomain;
       ngrokDomainDirty = false;
     }
+    domainInput.disabled = !!s.active || !!info.task?.running;
   }
-  if (domainInput) domainInput.disabled = !!s.active || !!info.task?.running;
   if ($('saveNgrokDomain')) $('saveNgrokDomain').disabled = !!s.active || !!info.task?.running || busy;
-  if ($('ngrokDomainHint')) $('ngrokDomainHint').textContent = s.ngrokDomain ? '固定域名已启用，Gemini 中只需绑定一次 OpenFilmCut。' : '保存后连接会自动使用该域名，Gemini 连接器只需绑定一次。';
+  if ($('ngrokDomainHint')) $('ngrokDomainHint').textContent = tr(s.ngrokDomain ? 'ngrok.domainEnabled' : 'ngrok.domainHint');
   const task = info.task || {};
   const credential = info.credential || {};
   const awaitingUser = credential.phase === 'awaiting_user';
@@ -248,31 +284,29 @@ function renderNgrok(s) {
   $('downloadNgrok').hidden = binOk;
   $('downloadNgrok').disabled = !!task.running || busy || awaitingUser;
   $('ngrokBinaryStatus').textContent = binOk
-    ? '✓ 官方 ngrok 已下载并通过校验'
+    ? tr('ngrok.binReady')
     : task.running
-      ? (task.phase === 'verify' ? '正在校验官方数字签名与 SHA-256…' : task.phase === 'extract' ? '正在解压安装…' : '正在下载官方 ngrok…')
-      : '尚未安装或校验官方 ngrok';
+      ? tr(task.phase === 'verify' ? 'ngrok.verifying' : task.phase === 'extract' ? 'ngrok.extracting' : 'ngrok.downloading')
+      : tr('ngrok.binMissing');
   $('ngrokProgressBox').hidden = !task.running;
   if (task.running) {
-    const percent = Number.isFinite(task.percent) ? task.percent : null;
-    $('ngrokProgressBar').style.width = percent !== null ? Math.min(100, percent) + '%' : '35%';
+    const percent = Number.isFinite(task.percent) ? Math.min(100, task.percent) : null;
+    $('ngrokProgressBar').value = percent !== null ? percent : 35;
     $('ngrokProgressText').textContent = percent !== null
-      ? `已下载 ${percent}%` + (task.total ? `（${formatSize(task.received)} / ${formatSize(task.total)}）` : '')
-      : '正在下载…';
+      ? tr('ngrok.downloadedPct', { percent }) + (task.total ? ` (${formatBytes(task.received, lang())} / ${formatBytes(task.total, lang())})` : '')
+      : tr('ngrok.downloading');
   }
   const canImport = info.systemConfigDetected && !credOk;
   $('ngrokTokenRow').hidden = !binOk && !hasCredentialStatus && !canImport;
   $('importSystemNgrokToken').hidden = !canImport;
   $('importSystemNgrokToken').disabled = busy || awaitingUser;
-  const tokenStatus = ({
-    awaiting_user: '等待你在本机安全输入框保存或取消。',
-    saved: '本次 Authtoken 已加密保存到系统安全存储。',
-    cancelled: '已取消。本次未保存 Authtoken。',
-    error: '本次 Authtoken 配置未完成。',
-  })[credential.phase] || (credOk
-    ? 'Authtoken 已加密保存到系统安全存储。'
-    : '请接管并在本机安全输入框保存 Authtoken。');
-  if ($('ngrokTokenStatus').textContent !== tokenStatus) $('ngrokTokenStatus').textContent = tokenStatus;
+  const tokenKey = ({
+    awaiting_user: 'ngrok.tokenAwaiting',
+    saved: 'ngrok.tokenSaved',
+    cancelled: 'ngrok.tokenCancelled',
+    error: 'ngrok.tokenError',
+  })[credential.phase] || (credOk ? 'ngrok.tokenSaved' : 'ngrok.tokenPrompt');
+  $('ngrokTokenStatus').textContent = tr(tokenKey);
   $('configureNgrokToken').disabled = !!task.running || busy || awaitingUser;
   $('forgetNgrokToken').hidden = !credOk;
   $('forgetNgrokToken').disabled = !!task.running || busy || awaitingUser;
@@ -280,6 +314,7 @@ function renderNgrok(s) {
   $('ngrokTaskError').hidden = !error;
   $('ngrokTaskError').textContent = error || '';
 }
+
 function renderPreviewSheet(s) {
   const box = $('previewSheetBox');
   if (!box) return;
@@ -288,14 +323,14 @@ function renderPreviewSheet(s) {
   const hasOutput = !running && !!p.outDir && !!p.file;
   $('exportPreviewSheet').disabled = running || busy;
   $('exportPreviewSheet').textContent = running
-    ? '正在合成并抽取成片画面…'
-    : hasOutput ? '重新导出当前成片画面拼图' : '导出当前成片画面拼图';
+    ? tr('preview.exporting')
+    : hasOutput ? tr('preview.reexport') : tr('preview.exportCurrent');
   const resBox = $('previewSheetResult');
   const statusEl = $('previewSheetStatus');
   if (running) {
     resBox.hidden = false;
     statusEl.className = 'kf-status';
-    statusEl.textContent = '正在用 OpenFilm 渲染当前时间线的成片画面（含标题、转场、动效与混音波形），完成后自动打开文件夹…';
+    statusEl.textContent = tr('preview.statusWorking');
     $('openPreviewDir').hidden = $('copyPreviewNote').hidden = true;
   } else if (p.error) {
     resBox.hidden = false;
@@ -305,7 +340,7 @@ function renderPreviewSheet(s) {
   } else if (hasOutput) {
     resBox.hidden = false;
     statusEl.className = 'kf-status good';
-    statusEl.textContent = `已导出当前成片画面拼图（${p.frameCount} 帧，含时间轴秒数与混音波形） · 拖入 Gemini 对话即可让 AI 对照成片审片自检`;
+    statusEl.textContent = tr('preview.statusDone', { count: p.frameCount });
     $('previewNoteValue').value = p.note || '';
     $('openPreviewDir').hidden = false;
     $('copyPreviewNote').hidden = !p.note;
@@ -313,51 +348,65 @@ function renderPreviewSheet(s) {
     resBox.hidden = true;
   }
 }
-function renderSaveProject(s) {
-  const btn = $('saveAsProject');
-  if (!btn) return;
-  const task = s.saveProject || {};
-  btn.disabled = !!task.running || busy;
-  btn.textContent = task.running ? '正在另存为正式工程…' : '另存为正式工程（不覆盖原工程）';
-  const el = $('saveProjectState');
-  if (task.running) {
-    el.className = '';
-    el.textContent = '正在把当前副本另存到 OpenFilm 日常工程库（不覆盖原工程）…';
-  } else if (task.error) {
-    el.className = 'warn';
-    el.textContent = task.error;
-  } else if (task.done && task.result) {
-    el.className = 'good';
-    el.textContent = `已另存为正式工程「${task.result.name}」` +
-      (task.result.renamed ? '（同名已自动改名，未覆盖原工程）' : '') + ` · ${task.result.folder}`;
-  } else {
-    el.className = '';
-    el.textContent = '剪满意后可将当前独立副本另存到 OpenFilm 日常工程库；同名时自动追加「剪辑版」，绝不覆盖原工程。';
-  }
-}
-function connectionDetail(s) {
-  if (!s.run || s.phase==='local_review') return '';
-  const http=s.http||{};
-  const stages=[['discovery','服务发现'],['register','自动注册'],['authorize','发起授权'],['interaction','核对页'],['resume','授权回跳'],['token','令牌'],['mcp','MCP'],['authenticatedRequest','携带令牌的请求']];
-  const details=stages.filter(([key])=>http[key]).map(([key,label])=>label+' '+http[key]);
-  const catalog=s.authenticatedList?'已获取授权工具列表':s.catalog?'仅获取了公开工具列表':'未获取工具列表';
-  const failure=({client:'客户端 ID 不匹配',redirect:'回调地址与登记值不一致',pkce:'缺少 PKCE S256 参数',request:'授权参数不完整或不支持静默授权',synthetic:'连接器仍在请求测试权限，无法用于工程副本。请使用独立工程连接器。',scope:'权限范围不匹配',resource:'MCP 地址不匹配'})[s.authFailure];
-  if (failure && !s.token && !s.pending) return '授权未通过 · '+failure;
-  const hint=!s.token && !s.pending && (http.authenticatedRequest===401 || http.token===400)
-    ? '令牌未通过验证。请在 Gemini 连接器详情里检查是否需要重新关联。' : '';
-  return [s.reason==='timeout'?'本轮已超时。':'',...details,catalog,hint].filter(Boolean).join(' · ');
-}
-function tutorialPromptFor(info) {
-  return `你是当前 OpenFilm 工程「${info.name}」的剪辑与动效执行器。请直接调用 @OpenFilmCut 在本机完成一版可播放成片，不要只给文字建议。
 
-我已上传工程素材的关键帧拼图/音频附件（每格左上角标有帧号与秒数）。请按以下流程执行：
-1. 调用 get_project_summary 与 get_timeline 读取当前工程素材、时间线版本 rev 和支持的能力（内置转场、text 标题、page 自定义 HTML/Canvas 动效）。
-2. 结合我上传的关键帧画面与音频波形/节奏挑选最佳入出点，避开黑屏、糊帧、片尾水印和切在子镜头中间的位置；画面统一使用 fit: "cover"。
-3. 编排约 15~20 秒的成片节奏，按画面气质搭配合适的内置转场、开场/落版标题或自定义 HTML 动效层（op: "page"）。
-4. 先调用 validate_plan 预检；若预检报错，请按报错信息自动修正直到 ok 为 true。
-5. 预检通过后，立即调用 submit_plan 直接应用并推送到本机 OpenFilm 桌面版。
-6. 完成后简要告诉我每个镜头的素材、入出点、转场/动效设计与成片总时长。`;
+function connectionDetail(s) {
+  if (!s.run || s.phase === 'local_review') return '';
+  const http = s.http || {};
+  const zh = lang() === 'zh-CN';
+  const stages = zh
+    ? [['discovery', '服务发现'], ['register', '自动注册'], ['authorize', '发起授权'], ['interaction', '核对页'], ['resume', '授权回跳'], ['token', '令牌'], ['mcp', 'MCP'], ['authenticatedRequest', '携带令牌的请求']]
+    : [['discovery', 'Discovery'], ['register', 'DCR'], ['authorize', 'Auth'], ['interaction', 'Approve'], ['resume', 'Resume'], ['token', 'Token'], ['mcp', 'MCP'], ['authenticatedRequest', 'Auth MCP']];
+  const details = stages.filter(([k]) => http[k]).map(([k, label]) => `${label} ${http[k]}`);
+  const catalog = s.authenticatedList
+    ? (zh ? '已获取授权工具列表' : 'Authorized tools loaded')
+    : s.catalog
+      ? (zh ? '仅获取了公开工具列表' : 'Public catalog only')
+      : (zh ? '未获取工具列表' : 'Tools not fetched');
+  const failure = (zh ? {
+    client: '客户端 ID 不匹配',
+    redirect: '回调地址与登记值不一致',
+    pkce: '缺少 PKCE S256 参数',
+    request: '授权参数不完整或不支持静默授权',
+    synthetic: '连接器仍在请求测试权限，请使用工程连接器 OpenFilmCut。',
+    scope: '权限范围不匹配',
+    resource: 'MCP 地址不匹配',
+  } : {
+    client: 'Client ID mismatch',
+    redirect: 'Redirect URI mismatch',
+    pkce: 'Missing PKCE S256',
+    request: 'Incomplete OAuth request',
+    synthetic: 'Connector requested synthetic test scope; use OpenFilmCut.',
+    scope: 'Scope mismatch',
+    resource: 'Resource URL mismatch',
+  })[s.authFailure];
+  if (failure && !s.token && !s.pending) return (zh ? '授权未通过 · ' : 'Auth failed · ') + failure;
+  const hint = !s.token && !s.pending && (http.authenticatedRequest === 401 || http.token === 400)
+    ? (zh ? '令牌未通过验证，请在 Gemini 连接器详情检查是否需要重新关联。' : 'Token rejected; check connector settings in Gemini.')
+    : '';
+  return [s.reason === 'timeout' ? (zh ? '本轮已超时。' : 'Session timed out.') : '', ...details, catalog, hint].filter(Boolean).join(' · ');
 }
+
+function tutorialPromptFor(info) {
+  if (lang() !== 'zh-CN') {
+    return `You are the editor and motion-graphics executor for the OpenFilm project "${info.name}". Call @OpenFilmCut directly to create a playable cut instead of only giving text suggestions.
+
+1. Call get_project_summary to inspect assets, inline tracks, rev, and supported capabilities (built-in transitions, text titles, CC0 SFX/music library, and custom HTML/Canvas page effects).
+2. Call get_visual_preview (or use my uploaded HD keyframes/audio) to pick clean in/out points with fit: "cover".
+3. Cut a rhythmic ~15-20s edit with matching transitions, titles, SFX/music, or custom HTML/Canvas motion graphics (op: "page").
+4. Run validate_plan and fix any errors until ok is true.
+5. Call submit_plan once to apply in place and push directly to OpenFilm Desktop.
+6. Summarize the shots, timing, transitions/effects, and total duration.`;
+  }
+  return `你是当前 OpenFilm 工程「${info.name}」的剪辑与动效执行器。请直接调用 @OpenFilmCut 原地完成一版可播放成片，不要只给文字建议。
+
+1. 调用 get_project_summary 读取当前工程素材、内联时间线 tracks、版本 rev 与支持能力（内置转场、text 标题、内置音效配乐库与 page 自定义 HTML/Canvas 动效）。
+2. 按需调用 get_visual_preview（或结合我上传的高清关键帧拼图/音频波形）挑选最佳入出点，避开黑屏、糊帧与片尾水印；画面统一使用 fit: "cover"。
+3. 编排约 15~20 秒成片节奏，搭配合适转场、标题、音效/配乐或自定义 HTML/Canvas 动效层（op: "page"）。
+4. 调用 validate_plan 预检；若报错请自行修正直到 ok 为 true。
+5. 预检通过后调用 submit_plan 原地写入并直推 OpenFilm 桌面版。
+6. 完成后简述镜头入出点、转场/动效设计与成片总时长。`;
+}
+
 function setFlowNode(id, num, status) {
   const el = $(id);
   if (!el) return;
@@ -365,6 +414,7 @@ function setFlowNode(id, num, status) {
   const idx = el.querySelector('.flow-idx');
   if (idx) idx.textContent = status === 'done' ? '✓' : String(num);
 }
+
 function renderFlowchart(s) {
   if (!$('flowBanner')) return;
   $('flowBanner').hidden = !!s.offline;
@@ -386,48 +436,39 @@ function renderFlowchart(s) {
 
   const hint = $('flowHint');
   if (!hint) return;
-  if (s.awaitingSubmit) {
-    hint.textContent = '当前在步骤 ④：方案预检已通过！请切回 Gemini 聊天框点「始终允许」完成写入';
-  } else if (appliedCount > 0) {
-    hint.textContent = `全流程已跑通（已直推第 ${appliedCount} 轮到 OpenFilm 桌面版）· 在原 Gemini 对话继续提要求即可连续修改`;
-  } else if (!s.active) {
-    hint.textContent = '当前在步骤 ②：点击下方「开启本次连接」（也可先在第 3 步生成关键帧拼图）';
-  } else if (!s.token) {
-    hint.textContent = '当前在步骤 ②：请按下方第 1、2 步完成 OpenFilmCut 回调与工程授权';
-  } else if (!toolsSynced) {
-    hint.textContent = '当前在步骤 ②：授权已通过，等待工具同步（旧连接器请到 Developer Mode 点 Sync schema）';
-  } else if (!(s.keyframes?.files?.length) && !anyToolCalled) {
-    hint.textContent = '当前在步骤 ③：点第 3 步「生成关键帧并打开文件夹」拖进 Gemini，再用 @OpenFilmCut 发起剪辑';
-  } else {
-    hint.textContent = '连接与工具已就绪！在 Gemini 对话框附上关键帧并选中 @OpenFilmCut 发送剪辑要求即可';
-  }
+  if (s.awaitingSubmit) hint.textContent = tr('flow.hintSubmit');
+  else if (appliedCount > 0) hint.textContent = tr('flow.hintApplied', { count: appliedCount });
+  else if (!s.active) hint.textContent = tr('flow.hintConnect');
+  else if (!s.token) hint.textContent = tr('flow.hintAuth');
+  else if (!toolsSynced) hint.textContent = tr('flow.hintSync');
+  else if (!(s.keyframes?.files?.length) && !anyToolCalled) hint.textContent = tr('flow.hintVisual');
+  else hint.textContent = tr('flow.hintReady');
 }
+
 function promptFor(info) {
-  return `请作为剪辑师对「${info.name}」的独立副本大胆重剪，做一版和原片明显不同的竖屏成片。可改变镜头顺序、切点和时长，重新设计开场、反差、节奏、声音与收尾。先看附件并听口播，结合实际画面做判断；没有附件请说明依据。保持信息准确，不能改变口播原意或虚构事实。品牌、可读字幕、口播与画面要对应，注意音效落点。不要只调音量或做全片匀速变化。
-实际调用 get_project_summary 和 get_timeline，核对工程、project、rev 和片段。页面片段本身有动画与文字，按主时间线的可编辑片段处理，不改 HTML，不清空工程。允许重新编排画面、剪短或分割片段、插入现有素材、改变速度和声音。保留画面区域和层级；字幕独立，调整旁白时必须考虑字幕同步。确保时间线连续，无意外静音、画面空洞、音效拖尾或同轨重叠。
-调用 validate_plan 的 plan 参数必须是序列化 JSON 字符串，结构为 {"openfilm_plan":1,"project":"读取的值","rev":"读取的值","summary":"一句话说明创意、关键切点和时长","ops":[...]}。可用 {"op":"props","edits":[{"clip":"片段ID","prop":"at","value":秒数}]}，属性包括 at、start、end、speed、volume、fade、box。联动调整放同一组 edits。可用 {"op":"split","clip":"片段ID","at":成片秒数,"restId":"新ID"}、{"op":"move","clip":"片段ID","at":秒数}、{"op":"insert","clip":{"id":"新ID","src":"素材ID","time":[入点,出点]},"at":秒数,"track":轨道号}。时长=(end-start)/speed，出点不能超过源素材时长。不要把示例占位符写入实际参数。
-预检失败请自行修正并重试。成功后将完全相同的方案用 submit_plan 提交一次到本机待审。停止在待审，简报实际改动、需要人工检查的地方和工具回执。不要声称已应用或已看过重剪后的成片。`;
+  return `请作为剪辑师对「${info.name}」大胆重剪，做一版和原片明显不同的成片。先调用 get_project_summary（已含 tracks 与 rev）并按需调用 get_visual_preview 看画面，编排清晰节奏与声音，validate_plan 预检通过后用 submit_plan 提交。`;
 }
+
 function renderConfirmBox(confirmBox, mode, receipt, disabled) {
-  if (approvalMode !== mode) {
+  const renderKey = `${mode}:${lang()}`;
+  if (approvalMode !== renderKey) {
     confirmBox.replaceChildren();
     if (mode) {
       const message = document.createElement('p');
-      message.textContent = mode === 'linked'
-        ? 'Gemini 正在等待本机确认。请确认这是你刚才发起的工程连接。'
-        : '如刚才从授权等待页打开本机工作台，可在这里确认唯一待处理请求。';
+      message.textContent = tr(mode === 'linked' ? 'steps.confirmLinkedMsg' : 'steps.confirmPendingMsg');
       const button = document.createElement('button');
       button.type = 'button';
       button.id = mode === 'linked' ? 'approve' : 'approvePending';
-      button.textContent = '确认本次 Gemini 工程授权';
+      button.className = 'btn-primary';
+      button.textContent = tr('steps.approveLocally');
       confirmBox.append(message, button);
       if (mode === 'pending') {
         const hint = document.createElement('small');
-        hint.textContent = '若同时有多个请求，请从对应授权等待页点击「到本机工作台确认工程授权」。';
+        hint.textContent = tr('steps.confirmPendingHint');
         confirmBox.append(hint);
       }
     }
-    approvalMode = mode;
+    approvalMode = renderKey;
   }
   confirmBox.hidden = !mode;
   if (!mode) return;
@@ -437,122 +478,154 @@ function renderConfirmBox(confirmBox, mode, receipt, disabled) {
 }
 
 function render(s) {
-  const first=!state;
+  const first = !state;
   const justForgot = s.forgotten && !state?.forgotten;
   const localeChanged = document.documentElement.lang !== s.locale;
-  state=s;
-  if (localeChanged) {
+  state = s;
+  if (localeChanged || first) {
     document.documentElement.lang = s.locale;
     applyDomI18n(document, s.locale);
-  }
-  $('locale').value = s.locale;
-  if (first || localeChanged) {
-    const {name, stage, duration, trackCount, clipCount, videoCount, audioCount, pickerUrl} = s.info;
-    $('title').textContent = tr('project.header', { name });
-    const meta = [tr('project.resolution', { width: stage.w, height: stage.h }), tr('project.duration', { count: duration }),
-      tr('project.tracks', { count: trackCount }), tr('project.clips', { count: clipCount })];
-    if (pickerUrl) {
-      meta.push(tr('project.videos', { count: videoCount }));
-      if (audioCount) meta.push(tr('project.audio', { count: audioCount }));
-    }
-    $('meta').textContent = meta.join('  ·  ');
-    document.querySelector('#three h2').textContent = tr(pickerUrl ? 'steps.editCurrent' : 'steps.edit');
-    $('toggleTutorial').textContent = tr($('tutorialPanel').hidden ? 'help.open' : 'help.close');
-    $('toggleKfOpts').textContent = tr($('kfOpts').hidden ? 'keyframes.adjust' : 'keyframes.collapse');
-  }
-  if (first) {
-    if (!s.info.pickerUrl) $('prompt').textContent=promptFor(s.info);
+    updateLocaleButtons(s.locale);
+    updateKfSummary();
     if ($('tutorialPromptText')) $('tutorialPromptText').value = tutorialPromptFor(s.info);
-    if (s.info.pickerUrl) {
+  }
+  if (s.errorCode || s.error) {
+    showError({ error: s.error, errorCode: s.errorCode, errorParams: s.errorParams });
+  } else if (activeError) {
+    renderActiveError();
+  }
+
+  const { name, stage, duration, trackCount, clipCount, videoCount, audioCount, pickerUrl } = s.info;
+  $('title').textContent = tr('project.header', { name });
+  const meta = [
+    tr('project.resolution', { width: stage.w, height: stage.h }),
+    tr('project.duration', { count: duration }),
+    tr('project.tracks', { count: trackCount }),
+    tr('project.clips', { count: clipCount }),
+  ];
+  if (pickerUrl) {
+    meta.push(tr('project.videos', { count: videoCount }));
+    if (audioCount) meta.push(tr('project.audio', { count: audioCount }));
+  }
+  $('meta').textContent = meta.join(' · ');
+  document.querySelector('#three h2').textContent = tr(pickerUrl ? 'steps.editCurrent' : 'steps.edit');
+  $('toggleKfOpts').textContent = tr($('kfOpts').hidden ? 'keyframes.adjust' : 'keyframes.collapse');
+
+  if (first) {
+    if (!pickerUrl) $('prompt').textContent = promptFor(s.info);
+    if (pickerUrl) {
       $('picker').hidden = false;
-      $('back').href = s.info.pickerUrl;
+      $('back').href = pickerUrl;
       $('autoApplyOption').hidden = true;
       $('autoApply').checked = !!s.info.autoApply;
-      $('previewOption').hidden = !s.info.videoCount;
+      $('previewOption').hidden = !videoCount;
       $('previews').checked = s.info.previews;
-      $('copyPrompt').hidden = document.querySelector('#three details').hidden = true;
+      $('copyPrompt').hidden = $('promptDetails').hidden = true;
     }
   }
-  const phase=s.phase, ready=phase==='oauth_ready', local=phase==='local_review', waiting=phase==='awaiting_redirect';
-  const closed=!s.active&&!!s.run;
+
+  const phase = s.phase, ready = phase === 'oauth_ready', local = phase === 'local_review', waiting = phase === 'awaiting_redirect';
+  const closed = !s.active && !!s.run;
   const hasAuthenticatedCall = Object.values(s.calls ?? {}).some((result) => result === 'ok');
-  const needsSync=ready&&s.token&&!s.authenticatedList&&!s.reused&&!hasAuthenticatedCall;
+  const needsSync = ready && s.token && !s.authenticatedList && !s.reused && !hasAuthenticatedCall;
   const retry = s.canReconnect;
-  $('offline').hidden=!!s.info.pickerUrl||!!s.active||!!s.offline||s.reviewStage==='applied';
-  if(first && (location.hash==='#paste'||closed)) $('offline').open=true;
-  if(s.offline) $('planText').value='';
+
+  $('offline').hidden = !!pickerUrl || !!s.active || !!s.offline || s.reviewStage === 'applied';
+  if (first && (location.hash === '#paste' || closed) && !$('offline').hidden) {
+    $('advancedPanel').open = true;
+    $('offline').open = true;
+  }
+  if (s.offline) $('planText').value = '';
+
   const locked = !!s.run && !retry;
-  $('continuousOption').hidden = !s.info.pickerUrl;
-  if (first || locked || justForgot) $('continuous').checked = first && !!s.info.pickerUrl ? true : !!s.info.continuous;
+  $('continuousOption').hidden = !pickerUrl;
+  if (first || locked || justForgot) $('continuous').checked = first && !!pickerUrl ? true : !!s.info.continuous;
   $('continuous').disabled = locked;
   $('autoApplyOption').hidden = true;
   $('autoApply').checked = !!s.info.autoApply;
   $('autoApply').disabled = true;
   $('forget').hidden = !s.stored || !!s.active || !!s.busy;
+  if ($('forgetBox')) $('forgetBox').hidden = $('forget').hidden;
   $('previews').disabled = locked;
+
   const continuous = $('continuous').checked;
-  const autoApply = !!s.info.pickerUrl && !!s.info.autoApply;
-  $('window').hidden=locked && (!continuous || closed);
-  $('window').textContent = continuous ? '持续连接 · 授权最长 30 天' : '单次连接 · 最长 2 小时';
-  $('scopeTitle').textContent = continuous ? '本机持续授权 · 仅连接当前副本' : '单个独立副本 · 权限隔离';
-  $('scopeNotice').textContent = autoApply
-    ? (continuous
-      ? '提交方案通过预检后自动应用到独立副本并同步推送至本机 OpenFilm 桌面版，支持多轮连续修改与原生撤销。原工程保持不变。'
-      : '收到有效方案后自动应用到独立副本并同步推送至本机 OpenFilm 桌面版，2 小时内支持连续多轮修改与原生撤销。原工程保持不变。')
-    : continuous
-      ? '提交方案后保持连接。每次应用仍需本机确认，修改只保存在副本中。关闭标签页不会断开连接。'
-      : '本次连接收到方案后自动关闭公网入口，仍可在本机确认或丢弃。关标签页不会结束本次连接。修改只保存在副本中。';
+  const autoApply = !!pickerUrl && !!s.info.autoApply;
+  $('window').hidden = locked && (!continuous || closed);
+  $('window').textContent = tr(continuous ? 'project.windowContinuous' : 'project.windowSingle');
+
+  $('scopeTitle').textContent = tr(continuous ? 'scope.titleContinuous' : 'scope.titleSingle');
+  $('scopeNotice').textContent = tr(autoApply
+    ? (continuous ? 'scope.noticeAutoContinuous' : 'scope.noticeAutoSingle')
+    : (continuous ? 'scope.noticeReviewContinuous' : 'scope.noticeReviewSingle'));
+
   if ($('previews').disabled) $('previews').checked = s.info.previews;
-  $('previewNotice').textContent = !$('previews').checked ? '抽帧预览已关闭。' :
-    !s.run || retry || s.previewCount == null ? '本次授权的工程摘要将附带可用的视频缩略图。' :
-    '已准备 ' + s.previewCount + ' / ' + Math.min(6,s.info.videoCount) + ' 段视频的抽帧预览。' +
-    (s.previewCount < Math.min(6,s.info.videoCount) ? '未能抽帧的视频仅提供素材信息。' : '');
-  if (s.info.pickerUrl) document.querySelector('#three p').textContent = needsSync
-    ? syncHint
-    : ready && s.token
-      ? (autoApply
-        ? '选中 @OpenFilmCut，直接描述想要的效果。方案通过预检后将自动应用到副本并直推本机 OpenFilm 桌面版，可多轮连续修改。'
-        : '选中 @OpenFilmCut，直接描述想要的效果。也可以在原对话里继续修改。提交后在本机查看方案。')
-      : '请先完成上方授权。已有剪辑要求可以留在原对话里，授权通过后直接让 Gemini 继续。';
-  else if (needsSync) document.querySelector('#three p').textContent = syncHint;
-  else document.querySelector('#three p').innerHTML = defaultThreeHtml;
-  $('one').hidden=$('two').hidden=!!s.offline;
-  $('status').textContent = tr(local ? 'ui.status.localReview' : closed ? 'ui.status.closed' : ready
+  $('previewNotice').textContent = !$('previews').checked
+    ? tr('scope.previewOff')
+    : (!s.run || retry || s.previewCount == null)
+      ? tr('scope.previewReady')
+      : tr('scope.previewCount', { done: s.previewCount, total: Math.min(6, videoCount) });
+
+  $('threeGuide').textContent = pickerUrl
+    ? (needsSync
+      ? tr('steps.syncHint')
+      : ready && s.token
+        ? tr(autoApply ? 'steps.editReadyAuto' : 'steps.editReadyReview')
+        : tr('steps.editWaitAuth'))
+    : (needsSync ? tr('steps.syncHint') : tr('steps.editDefault'));
+
+  $('one').hidden = $('two').hidden = !!s.offline;
+  const statusEl = $('status');
+  statusEl.textContent = tr(local ? 'ui.status.localReview' : closed ? 'ui.status.closed' : ready
     ? (s.token ? 'ui.status.authorized' : 'ui.status.awaitingAuthorization')
     : waiting ? 'ui.status.awaitingCallback' : s.active ? 'ui.status.connecting' : 'ui.status.ready');
+  statusEl.className = 'pill' + (
+    ready && s.token ? ' good'
+      : waiting || (ready && !s.token) || local ? ' warn'
+        : s.active ? ' active' : ''
+  );
+
   $('toggle').textContent = tr(retry ? 'project.reconnect' : closed ? 'project.ended' : local ? 'project.endReview' : s.active ? 'steps.disconnect' : 'project.connect');
-  $('toggle').disabled=(closed&&!retry)||phase==='closing'||busy||
-    (!s.active && s.ngrok?.credential?.phase === 'awaiting_user');
-  $('toggle').className=s.active?'stop':'';
-  const n=Math.max(0,Math.ceil((s.expires-Date.now())/1000));
-  $('time').textContent=s.expires?(local?'待审剩余 ':'')+[Math.floor(n/60),n%60].map(x=>String(x).padStart(2,'0')).join(':'):'';
-  $('setup').hidden=!s.url||s.token;
-  $('callback').hidden=!waiting;
-  $('url').value=s.url||'';
+  $('toggle').disabled = (closed && !retry) || phase === 'closing' || busy || (!s.active && s.ngrok?.credential?.phase === 'awaiting_user');
+  $('toggle').className = s.active ? 'stop' : 'btn-primary';
+
+  const n = Math.max(0, Math.ceil((s.expires - Date.now()) / 1000));
+  $('time').textContent = s.expires
+    ? (local ? (lang() === 'zh-CN' ? '待审剩余 ' : 'Review ') : '') + [Math.floor(n / 60), n % 60].map((x) => String(x).padStart(2, '0')).join(':')
+    : '';
+
+  $('setup').hidden = !s.url || s.token;
+  $('callback').hidden = !waiting;
+  $('url').value = s.url || '';
   const root = /^https:\/\/[a-z0-9-]+\.ngrok-free\.(?:dev|app)\/project\/mcp$/.test(s.url || '') ? new URL('/', s.url).href : '';
   $('ngrokWarmup').hidden = !root;
   if (root) $('ngrokRoot').href = root;
   else $('ngrokRoot').removeAttribute('href');
-  $('connect').href='https://gemini.google.com/customize/connectors';
+  $('connect').href = 'https://gemini.google.com/customize/connectors';
+
   document.querySelector('#one h2').textContent = tr(s.resumed && s.token ? 'steps.connected' : s.reused ? 'steps.relink' : 'steps.connectProject');
-  $('guide').textContent=s.problem || (closed||local?'公网已断开。':needsSync?'授权已通过，但尚未收到 Gemini 同步工具列表。若是重新连接已有 OpenFilmCut，请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema。':s.token?'已通过授权。请使用 OpenFilmCut。':ready?
-    (s.reused?'在 Gemini 使用已有 OpenFilmCut。若提示 401，请在连接器详情重新关联。':'回调已接受。已有 OpenFilmCut 请回到刚才的授权页，按 Ctrl+R 刷新。首次添加请回 Gemini 点 Next（自动注册会自动弹出核对页）。'):
-    waiting?'复制下方 MCP Server URL 粘贴到 Gemini 点「下一个 / Next」即可自动注册回调（未完成授权前读取工程会返回 401；旧手动连接器可展开兼容选项提交 Google 回调地址）。':
-    continuous
-      ? '从工作台切换工程可自动连接，授权最长 30 天。到期后需要重新授权。'
-      : autoApply
-        ? '方案通过预检后将自动应用到副本并推送至 OpenFilm 桌面版。本次连接最长 2 小时，支持连续修改。请使用工程连接器 OpenFilmCut。'
-        : '收到有效方案就会断开。本次连接最长 2 小时。请使用工程连接器 OpenFilmCut。');
+  $('guide').textContent = s.problem || (closed || local
+    ? tr('steps.guideClosed')
+    : needsSync
+      ? tr('steps.syncHint')
+      : s.token
+        ? tr('steps.guideAuthorized')
+        : ready
+          ? tr(s.reused ? 'steps.guideReused' : 'steps.guideReadyCallback')
+          : waiting
+            ? tr('steps.guideWaiting')
+            : tr(continuous ? 'steps.guideIdleContinuous' : autoApply ? 'steps.guideIdleAuto' : 'steps.guideIdleSingle'));
+
   const pendingNow = ready && s.pending && s.pending > Date.now();
   const receipt = pendingReceipt();
-  if (s.approval === 'approved' || s.approval === 'duplicate' || s.approval === 'expired' || s.approval === 'closed' || local || closed || (s.pending && s.pending <= Date.now())) clearPendingReceipt();
+  if (['approved', 'duplicate', 'expired', 'closed'].includes(s.approval) || local || closed || (s.pending && s.pending <= Date.now())) clearPendingReceipt();
   const pendingStarted = !!pendingNow && !priorPendingNow;
   priorPendingNow = !!pendingNow;
   const confirmBox = $('confirm');
-  const confirmMode = pendingNow && !(s.approval && !['ambiguous','unknown'].includes(s.approval))
-    ? receipt ? 'linked' : 'pending'
+  const confirmMode = pendingNow && !(s.approval && !['ambiguous', 'unknown'].includes(s.approval))
+    ? (receipt ? 'linked' : 'pending')
     : '';
   renderConfirmBox(confirmBox, confirmMode, receipt, busy || s.approval === 'checking');
+
   const bindingComplete = !!s.token && (!!s.authenticatedList || hasAuthenticatedCall || s.reviewStage === 'applied');
   if (pendingNow && !bindingComplete && (approvalScrollPending || pendingStarted)) {
     $('firstBindBox').open = false;
@@ -560,186 +633,230 @@ function render(s) {
     confirmBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
     approvalScrollPending = false;
   }
-  $('auth').textContent=needsSync?'授权已通过，等待工具列表同步。请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema，确认右侧「工具同步」变为「已同步」。':s.token?'授权成功。首次添加请保存连接器，已有 OpenFilmCut 可直接回到原对话。':s.pending&&s.pending<=Date.now()?'编号已过期，回 Gemini 重新连接。':
-    ({checking:'正在确认工程授权，等待授权页自动回跳…',approved:'工程授权已确认。等待页会自动回跳。',duplicate:'工程授权已确认，等待页会自动回跳。',unknown:'没有唯一的待确认请求，请从对应授权等待页点击本机确认链接。',ambiguous:'同时有多个待确认请求。请从你要授权的等待页点击本机确认链接。',expired:'授权请求已过期，请重新连接。'})[s.approval]||'在等待页点「到本机工作台确认工程授权」打开本机页面后，点击一次「确认本次 Gemini 工程授权」按钮完成授权。';
-  if(s.reused){
-    $('setup').hidden=true;
-    if(s.token) $('auth').textContent=needsSync
-      ? '授权已通过，等待工具列表同步。请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema，确认右侧「工具同步」变为「已同步」。'
-      : continuous?'已授权。提交后可继续剪辑。':autoApply?'本次授权成功。方案通过预检后将自动应用并推送至桌面版。':'本次授权成功。项目提交后自动断开。';
-    if(!s.token&&!s.pending&&!s.approval&&!closed) $('auth').textContent='请在 Gemini 重新关联，等待出现工程授权页。';
+
+  // Visual step state styling
+  $('one').className = 'step' + (s.token ? ' done' : s.active ? ' current' : '');
+  $('two').className = 'step' + (s.token ? ' done' : pendingNow ? ' current' : '');
+  $('three').className = 'step' + (s.token ? ' current' : '');
+
+  const approvalKey = ({
+    checking: 'steps.authChecking',
+    approved: 'steps.authApproved',
+    duplicate: 'steps.authApproved',
+    unknown: 'steps.authUnknown',
+    ambiguous: 'steps.authAmbiguous',
+    expired: 'steps.authExpired',
+  })[s.approval];
+  $('auth').textContent = needsSync
+    ? tr('steps.syncHint')
+    : s.token
+      ? tr('steps.authSuccess')
+      : s.pending && s.pending <= Date.now()
+        ? tr('steps.authExpired')
+        : tr(approvalKey || 'steps.authPrompt');
+
+  if (s.reused) {
+    $('setup').hidden = true;
+    if (s.token) {
+      $('auth').textContent = needsSync
+        ? tr('steps.syncHint')
+        : tr(continuous ? 'steps.authReusedContinuous' : autoApply ? 'steps.authReusedAuto' : 'steps.authReusedSingle');
+    } else if (!s.pending && !s.approval && !closed) {
+      $('auth').textContent = tr('steps.authReusedWait');
+    }
   }
   if (waiting) $('auth').textContent = tr('steps.waitingConnection');
   if (pendingNow && !s.approval) $('auth').textContent = tr('steps.confirming');
   if (closed || local) $('auth').textContent = tr('steps.connectionClosed');
   if (s.resumed && s.token && ready && !s.pending && !s.problem) {
-    $('guide').textContent='已复用本机 Gemini 全局授权 · 直接在 Gemini 用 @OpenFilmCut 继续剪辑即可，切换工程无需重连';
+    $('guide').textContent = tr('steps.guideResumed');
     $('auth').textContent = tr('steps.localAccess');
   }
-  if(s.cacheFailed && s.token && !closed && !local) $('guide').textContent='本次授权已通过，未能保存工程连接器的回调地址。';
+  if (s.cacheFailed && s.token && !closed && !local) $('guide').textContent = tr('steps.guideCacheFailed');
+
+  // Auto-hide step 2 noise once 30-day resumed auth is active & synced (keep #one compact)
+  $('two').hidden = !!s.offline || (!!s.resumed && !!s.token && !s.pending && !needsSync);
+
+  // Monitor sidebar
   $('token').textContent = tr(local || closed ? 'monitor.disconnected' : s.token ? 'monitor.authorized' : 'monitor.waitingLabel');
+  $('token').className = local || closed ? '' : s.token ? 'good' : '';
   const toolsSynced = !!s.authenticatedList || hasAuthenticatedCall;
   $('toolsReady').textContent = tr(local || closed ? 'monitor.disconnected' : toolsSynced ? 'monitor.synced' : s.token ? 'monitor.syncPending' : 'monitor.waitingLabel');
-  $('toolsReady').className=local||closed?'':toolsSynced?'good':s.token?'warn':'';
-  $('connectionDetail').textContent=connectionDetail(s);
-  $('connectionDetail').hidden=!$('connectionDetail').textContent;
+  $('toolsReady').className = local || closed ? '' : toolsSynced ? 'good' : s.token ? 'warn' : '';
+  $('connectionDetail').textContent = connectionDetail(s);
+  $('connectionDetail').hidden = !$('connectionDetail').textContent;
+
   const waitingSubmitApproval = !!s.active && !!s.token && !!s.awaitingSubmit;
-  for(const name of ['get_project_summary','get_timeline','validate_plan','submit_plan']){
-    const v=s.calls[name];
-    if (name === 'submit_plan' && waitingSubmitApproval) {
-      $(name).textContent = tr('monitor.allowInGemini');
-      $(name).className = 'warn';
+  for (const toolName of ['get_project_summary', 'get_timeline', 'validate_plan', 'submit_plan']) {
+    const v = s.calls[toolName];
+    if (toolName === 'submit_plan' && waitingSubmitApproval) {
+      $(toolName).textContent = tr('monitor.allowInGemini');
+      $(toolName).className = 'tool-state warn';
     } else {
-      $(name).textContent = tr(({ ok: 'monitor.success', error: 'monitor.failed', rejected: 'monitor.rejected' })[v] ?? 'monitor.waitingLabel');
-      $(name).className=v==='ok'?'good':v==='error'||v==='rejected'?'warn':'';
+      $(toolName).textContent = tr(({ ok: 'monitor.success', error: 'monitor.failed', rejected: 'monitor.rejected' })[v] ?? 'monitor.waitingLabel');
+      $(toolName).className = 'tool-state' + (v === 'ok' ? ' good' : v === 'error' || v === 'rejected' ? ' warn' : '');
     }
+  }
+  if ($('get_visual_preview')) {
+    const vp = s.calls?.get_visual_preview;
+    $('get_visual_preview').textContent = tr(({ ok: 'monitor.success', error: 'monitor.failed', rejected: 'monitor.rejected' })[vp] ?? 'monitor.onDemand');
+    $('get_visual_preview').className = 'tool-state' + (vp === 'ok' ? ' good' : vp === 'error' || vp === 'rejected' ? ' warn' : '');
   }
   if ($('submitApprovalAlert')) $('submitApprovalAlert').hidden = !waitingSubmitApproval;
   if ($('submitGuide')) $('submitGuide').hidden = !!s.offline;
-  $('progress').textContent = s.offline ? tr('monitor.validatedLocally') : Object.values(s.calls).filter(v=>v==='ok').length+' / 4';
-  document.querySelector('.tools').hidden=document.querySelector('.checks').hidden=!!s.offline;
+  $('progress').textContent = s.offline ? tr('monitor.validatedLocally') : Object.values(s.calls).filter((v) => v === 'ok').length + ' / 4';
+  document.querySelector('.tools').hidden = document.querySelector('.checks').hidden = !!s.offline;
   $('submitPlanLabel').textContent = tr(autoApply ? 'monitor.push' : 'monitor.pending');
-  const canReview = local || (ready && continuous && ['pending','confirmed','applied'].includes(s.reviewStage));
+
+  const canReview = local || (ready && continuous && ['pending', 'confirmed', 'applied'].includes(s.reviewStage));
   const applied = autoApply && s.autoApply && s.autoApply.appliedCount > 0 ? s.autoApply : null;
   $('desktop').hidden = !applied;
   $('desktop').disabled = !applied;
-  // Normal project workbench (`autoApply`) provides project binding & connection only — no editing, review editor, or undo controls in the browser UI.
+  // Normal project workbench (`autoApply`) delegates undo/version history to OpenFilm Desktop.
   $('undoAuto').hidden = true;
   $('undoAuto').disabled = true;
   $('editor').hidden = autoApply;
-  $('editor').textContent = '打开副本看方案 ↗';
-  $('editor').style.background = '';
-  $('editor').style.color = '';
-  $('editor').style.border = '';
-  $('editor').disabled = s.info.pickerUrl ? !canReview : !(ready || local);
+  $('editor').textContent = tr('project.openEditor');
+  $('editor').disabled = pickerUrl ? !canReview : !(ready || local);
+
   if (applied) {
-    const pushMsg = applied.desktopPushed
-      ? '，已同步推送至 OpenFilm 桌面版'
-      : '（请打开本机 OpenFilm 桌面版查看）';
-    $('reviewState').textContent = `已自动应用第 ${applied.appliedCount} 轮到副本${pushMsg}` + (applied.summary ? ` · ${applied.summary}` : '');
+    const base = tr(applied.desktopPushed ? 'monitor.appliedPushed' : 'monitor.appliedLocal', { count: applied.appliedCount });
+    $('reviewState').textContent = base + (applied.summary ? ` · ${applied.summary}` : '');
   } else if (autoApply) {
-    $('reviewState').textContent = ({
-      failed: '应用失败，请核对副本后重试。',
-      stale: '时间线已更新，请让 Gemini 重新读取后再提交。',
-    })[s.reviewStage] || '方案通过预检后将自动应用到副本并推送至 OpenFilm 桌面版。';
+    $('reviewState').textContent = tr(({ failed: 'monitor.autoFailed', stale: 'monitor.autoStale' })[s.reviewStage] || 'monitor.autoIdle');
   } else {
-    $('reviewState').textContent=({pending:closed?'待审已结束。':canReview?'方案已收到，请打开副本确认。':'方案已收到，正在断开公网。',confirmed:'等待应用结果。',applied:'已应用到副本，请播放核对。',failed:'应用失败，请核对副本。',stale:'方案已失效。',discarded:'方案已丢弃。'})[s.reviewStage]||'提交后请在这里打开副本查看。';
+    $('reviewState').textContent = tr(({
+      pending: closed ? 'monitor.reviewPendingClosed' : canReview ? 'monitor.reviewPendingReady' : 'monitor.reviewPendingClosing',
+      confirmed: 'monitor.reviewConfirmed',
+      applied: 'monitor.reviewApplied',
+      failed: 'monitor.reviewFailed',
+      stale: 'monitor.reviewStale',
+      discarded: 'monitor.reviewDiscarded',
+    })[s.reviewStage] || 'monitor.reviewIdle');
   }
+
   renderKeyframes(s);
   renderPreviewSheet(s);
   renderNgrok(s);
-  renderSaveProject(s);
   renderFirstBindGuide(s);
   renderFlowchart(s);
   $('quitWorkbench').disabled = false;
 }
-async function sync(action,value) {
+
+async function sync(action, value) {
   if (busy || quitting) return;
-  const request=++seq;
-  if(action){
-    busy=true;showError();
+  const request = ++seq;
+  if (action) {
+    busy = true;
+    if (action !== 'setLocale') showError();
     if (action === 'exportKeyframes' || action === 'openKeyframesDir') keyframeUiError = '';
   }
   try {
-    const command = ['configureNgrokToken','importSystemNgrokToken'].includes(action) ? {action} : {action,run:state?.run,value};
-    const r=await fetch(action?'/control':'/status',{method:action?'POST':'GET',headers:{'x-local-key':key,'content-type':'application/json'},
-      body:action?JSON.stringify(command):undefined,signal:AbortSignal.timeout(action==='pastePlan'?30000:6500)});
-    const s=await r.json();
-    if (request!==seq) return;
-    if(!r.ok) {
-      const message = s.error || '请刷新页面。';
-      if (action === 'exportKeyframes' || action === 'openKeyframesDir') return showKeyframeError(message) || showError(message);
-      return showError(message);
+    const command = ['configureNgrokToken', 'importSystemNgrokToken'].includes(action) ? { action } : { action, run: state?.run, value };
+    const r = await fetch(action ? '/control' : '/status', {
+      method: action ? 'POST' : 'GET',
+      headers: { 'x-local-key': key, 'content-type': 'application/json' },
+      body: action ? JSON.stringify(command) : undefined,
+      signal: AbortSignal.timeout(action === 'pastePlan' ? 30000 : 6500),
+    });
+    const s = await r.json();
+    if (request !== seq) return;
+    if (!r.ok) {
+      const message = s.error || tr('ui.refreshPage');
+      if (action === 'exportKeyframes' || action === 'openKeyframesDir') return showKeyframeError(message) || showError(s);
+      return showError(s.errorCode ? s : message);
     }
-    busy=false; render(s);
+    busy = false;
+    render(s);
   } catch {
-    if(request!==seq) return;
-    const message = '本机助手未响应。请重新打开「用 Gemini 剪辑工程」。';
+    if (request !== seq) return;
+    const message = tr('ui.assistantOffline');
     if (action === 'exportKeyframes' || action === 'openKeyframesDir') showKeyframeError(message);
     else showError(message);
-  }
-  finally {
-    if(action) busy=false;
-    if (action === 'setLocale') $('locale').value = state?.locale ?? document.documentElement.lang;
+  } finally {
+    if (action) busy = false;
   }
 }
-applyDomI18n(document, document.documentElement.lang);
-$('locale').value = document.documentElement.lang;
-$('locale').onchange = () => {
-  if (busy || quitting) $('locale').value = document.documentElement.lang;
-  else sync('setLocale', $('locale').value);
-};
-$('toggle').onclick = () => {
-  if (state.reviewStage === 'pending' && !confirm('结束后将丢失尚未应用的方案。确定结束？')) return;
-  if (state.active) return sync('stop');
-  sync('connect', state.info.pickerUrl ? {previews:$('previews').checked, continuous:$('continuous').checked, autoApply:Boolean(state.info.autoApply)} : undefined);
-};
-if ($('step1ConnectBtn')) $('step1ConnectBtn').onclick = () => $('toggle').click();
-if ($('firstBindBox')) {
-  $('firstBindBox').querySelector('summary')?.addEventListener('click', () => {
-    userToggledBindBox = true;
+
+// Help Drawer controller
+function setHelpDrawerOpen(open) {
+  $('helpDrawer').hidden = !open;
+  $('helpBackdrop').hidden = !open;
+  $('navTutorialBtn')?.setAttribute('aria-expanded', String(open));
+  $('toggleTutorial')?.setAttribute('aria-expanded', String(open));
+  if (open) $('closeHelpBtn')?.focus();
+}
+$('navTutorialBtn')?.addEventListener('click', () => setHelpDrawerOpen($('helpDrawer').hidden));
+$('toggleTutorial')?.addEventListener('click', () => setHelpDrawerOpen($('helpDrawer').hidden));
+$('closeHelpBtn')?.addEventListener('click', () => setHelpDrawerOpen(false));
+$('helpBackdrop')?.addEventListener('click', () => setHelpDrawerOpen(false));
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !$('helpDrawer').hidden) setHelpDrawerOpen(false);
+});
+
+// Language switcher (zero-refresh + localStorage + live error re-translation)
+for (const btn of document.querySelectorAll('.lang-btn[data-locale]')) {
+  btn.addEventListener('click', () => {
+    const next = btn.dataset.locale;
+    if (!next || busy || quitting || next === lang()) return;
+    try { localStorage.setItem('openfilm.locale', next); } catch {}
+    sync('setLocale', next);
   });
 }
+
+applyDomI18n(document, lang());
+updateLocaleButtons(lang());
+
+$('toggle').onclick = () => {
+  if (state.reviewStage === 'pending' && !confirm(tr('project.endPendingConfirm'))) return;
+  if (state.active) return sync('stop');
+  sync('connect', state.info.pickerUrl ? { previews: $('previews').checked, continuous: $('continuous').checked, autoApply: Boolean(state.info.autoApply) } : undefined);
+};
+$('step1ConnectBtn')?.addEventListener('click', () => $('toggle').click());
+$('firstBindBox')?.querySelector('summary')?.addEventListener('click', () => { userToggledBindBox = true; });
 $('continuous').onchange = () => render(state);
 $('autoApply').onchange = () => render(state);
-$('pastePlan').onclick=()=>sync('pastePlan',$('planText').value);
-$('submit').onclick=()=>sync('redirect',$('redirect').value);
-$('desktop').onclick=()=>sync('openDesktop');
-$('undoAuto').onclick=()=>{if(confirm('撤销最近一次 AI 修改，恢复到上一版本？'))sync('undoLast');};
-$('editor').onclick=()=>sync('openEditor');
-$('forget').onclick=()=>{if(confirm('清除本机所有工程的 Gemini 授权？下次需要重新授权。'))sync('forget');};
-if ($('quitWorkbench')) $('quitWorkbench').onclick=async()=>{
+$('pastePlan').onclick = () => sync('pastePlan', $('planText').value);
+$('submit').onclick = () => sync('redirect', $('redirect').value);
+$('desktop').onclick = () => sync('openDesktop');
+$('undoAuto').onclick = () => { if (confirm(tr('project.undoConfirm'))) sync('undoLast'); };
+$('editor').onclick = () => sync('openEditor');
+$('forget').onclick = () => { if (confirm(tr('project.forgetConfirm'))) sync('forget'); };
+
+$('quitWorkbench')?.addEventListener('click', async () => {
   if (!state || quitting) return;
   if (!confirm(tr('picker.quitConfirm'))) return;
   quitting = true;
   seq++;
-  for(const button of document.querySelectorAll('button')) button.disabled=true;
+  for (const button of document.querySelectorAll('button')) button.disabled = true;
   $('status').textContent = tr('ui.quitBusy');
   try {
-    const response = await fetch('/control',{
-      method:'POST',
-      headers:{'x-local-key':key,'content-type':'application/json'},
-      body:JSON.stringify({action:'quitWorkbench',run:state.run}),
+    const response = await fetch('/control', {
+      method: 'POST',
+      headers: { 'x-local-key': key, 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'quitWorkbench', run: state.run }),
     });
     if (!response.ok) throw Error((await response.json()).error);
     $('status').textContent = tr('ui.quitRequested');
   } catch (error) {
     quitting = false;
     render(state);
-    showError(error instanceof TypeError ? '无法连接本机助手，请确认工作台是否已结束。' : error.message);
+    showError(error instanceof TypeError ? tr('ui.quitError') : error.message);
   }
-};
-if ($('downloadNgrok')) $('downloadNgrok').onclick=()=>sync('downloadNgrok');
-if ($('ngrokDomain')) $('ngrokDomain').addEventListener('input',()=>{ngrokDomainDirty=true;});
-$('importSystemNgrokToken').onclick=()=>sync('importSystemNgrokToken');
-if ($('saveNgrokDomain')) $('saveNgrokDomain').onclick=()=>sync('saveNgrokDomain',$('ngrokDomain').value.trim());
-if ($('openNgrokDashboard')) $('openNgrokDashboard').onclick=()=>sync('openNgrokDashboard');
-if ($('configureNgrokToken')) $('configureNgrokToken').onclick=()=>sync('configureNgrokToken');
-if ($('forgetNgrokToken')) $('forgetNgrokToken').onclick=()=>{
-  if(confirm('删除本机已保存的 ngrok Authtoken？')) sync('forgetNgrokToken');
-};
-if ($('exportPreviewSheet')) $('exportPreviewSheet').onclick=()=>sync('exportPreviewSheet',{count:12});
-if ($('openPreviewDir')) $('openPreviewDir').onclick=()=>sync('openPreviewDir');
-$('saveAsProject').onclick=()=>sync('saveAsProject');
-if ($('toggleTutorial')) {
-  const applyTutorialOpen = (open) => {
-    $('tutorialPanel').hidden = !open;
-    $('toggleTutorial').setAttribute('aria-expanded', String(open));
-    $('toggleTutorial').textContent = tr(open ? 'help.close' : 'help.open');
-    try { localStorage.setItem('openfilm_wb_tutorial_open', open ? '1' : '0'); } catch {}
-  };
-  let initialOpen = false;
-  try { initialOpen = localStorage.getItem('openfilm_wb_tutorial_open') === '1'; } catch {}
-  if (initialOpen) applyTutorialOpen(true);
-  $('toggleTutorial').onclick = () => applyTutorialOpen($('tutorialPanel').hidden);
-  if ($('navTutorialBtn')) {
-    $('navTutorialBtn').onclick = () => {
-      const next = $('tutorialPanel').hidden;
-      applyTutorialOpen(next);
-      if (next) $('flowBanner')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    };
-  }
-}
+});
+
+$('downloadNgrok')?.addEventListener('click', () => sync('downloadNgrok'));
+$('ngrokDomain')?.addEventListener('input', () => { ngrokDomainDirty = true; });
+$('importSystemNgrokToken')?.addEventListener('click', () => sync('importSystemNgrokToken'));
+$('saveNgrokDomain')?.addEventListener('click', () => sync('saveNgrokDomain', $('ngrokDomain').value.trim()));
+$('openNgrokDashboard')?.addEventListener('click', () => sync('openNgrokDashboard'));
+$('configureNgrokToken')?.addEventListener('click', () => sync('configureNgrokToken'));
+$('forgetNgrokToken')?.addEventListener('click', () => {
+  if (confirm(tr('ngrok.forgetTokenConfirm'))) sync('forgetNgrokToken');
+});
+$('exportPreviewSheet')?.addEventListener('click', () => sync('exportPreviewSheet', { count: 12 }));
+$('openPreviewDir')?.addEventListener('click', () => sync('openPreviewDir'));
+
 if ($('toggleKfOpts')) {
   $('toggleKfOpts').onclick = () => {
     const panel = $('kfOpts');
@@ -764,13 +881,34 @@ if ($('toggleKfOpts')) {
   $('openKeyframesDir').onclick = () => sync('openKeyframesDir');
   updateKfSummary();
 }
-for(const button of document.querySelectorAll('[data-copy]')){
-  const label=button.textContent;
-  button.onclick=async()=>{
-    const field=$(button.dataset.copy);
-    try{await navigator.clipboard.writeText(field.value||field.textContent);button.textContent='已复制';setTimeout(()=>button.textContent=label,1300);}
-    catch{if(field.select){field.hidden=false;field.select();}else{const det=field.closest('details');if(det)det.open=true;getSelection().selectAllChildren(field);}showError('请按 Ctrl+C 复制已选内容。');}
+
+for (const button of document.querySelectorAll('[data-copy]')) {
+  button.onclick = async () => {
+    const field = $(button.dataset.copy);
+    const i18nKey = button.getAttribute('data-i18n');
+    const fallbackLabel = button.textContent;
+    try {
+      await navigator.clipboard.writeText(field.value || field.textContent);
+      button.classList.add('copied');
+      button.textContent = tr('ui.copied');
+      setTimeout(() => {
+        button.classList.remove('copied');
+        button.textContent = i18nKey ? tr(i18nKey) : fallbackLabel;
+      }, 1400);
+    } catch {
+      if (field.select) { field.hidden = false; field.select(); }
+      else {
+        const det = field.closest('details');
+        if (det) det.open = true;
+        getSelection().selectAllChildren(field);
+      }
+      showError(tr('ui.copyFallback'));
+    }
   };
 }
-async function poll(){await sync();setTimeout(poll,1100);}
+
+async function poll() {
+  await sync();
+  setTimeout(poll, 1100);
+}
 poll();

@@ -1,6 +1,6 @@
 {
   "name": "openfilm-ai-workbench",
-  "version": "0.3.4",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "OpenFilm 0.5.7 / 0.5.8 × Web Gemini dual-channel AI video & motion-graphics editing workbench with direct Desktop push.",

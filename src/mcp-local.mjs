@@ -130,7 +130,7 @@ export async function startLocalMcp(readProject, { submitPlan, submitReview, onV
     if (method === 'initialize' || method === 'tools/list') audit(catalogOnly ? 'catalog_only' : 'ok');
     if (method === 'initialize') return reply(id, { result: {
       protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-      capabilities: { tools: {} }, serverInfo: { name: 'openfilm-workbench-local', version: '0.2.0' },
+      capabilities: { tools: {} }, serverInfo: { name: 'openfilm-workbench-local', version: '0.4.0' },
       instructions: 'Read get_project_summary first (it includes tracks and capabilities; call get_timeline only when refreshing later). Call get_visual_preview on demand for rendered timeline or asset contact sheets. Pass validate_plan a plan string containing JSON with openfilm_plan:1, current project, rev, summary and ops. Fix validation errors before continuing. ' +
         (submit && !catalogOnly
           ? (autoApply

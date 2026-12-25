@@ -7,7 +7,7 @@ $Root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $Root
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "  OpenFilm AI 剪辑工作台 v0.3.4 · 首次运行环境检测与配置" -ForegroundColor Cyan
+Write-Host "  OpenFilm AI 剪辑工作台 v0.4.0 · 首次运行环境检测与配置" -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -150,5 +150,5 @@ if ($NodeExe) {
 
 Write-Host ""
 Write-Host "==========================================================" -ForegroundColor Green
-Write-Host "  配置完成！日常使用请直接双击：用 Gemini 剪辑工程.cmd" -ForegroundColor Green
+Write-Host "  配置完成！日常使用请直接双击：OpenFilmCut.cmd" -ForegroundColor Green
 Write-Host "==========================================================" -ForegroundColor Green

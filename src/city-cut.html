@@ -6,91 +6,178 @@
 <link rel="stylesheet" href="/app.css"><script type="module" src="/app.js"></script>
 </head>
 <body>
-<header><div class="wrap nav"><div class="brand"><span class="logo">▶</span> OpenFilmCut <span class="slash">/</span> Gemini 剪辑</div><div class="run"><select id="locale" aria-label="语言" data-i18n-aria-label="ui.language"><option value="en">English</option><option value="zh-CN" selected>简体中文</option><option value="ja">日本語</option><option value="ko">한국어</option><option value="es">Español</option></select><span class="pill" data-i18n="picker.local">本机工程</span><button type="button" id="quitWorkbench" class="quit-btn" data-i18n="ui.quit">关闭隧道并退出工作台</button></div></div></header>
+<header>
+  <div class="wrap nav">
+    <div class="nav-left">
+      <div class="brand"><span class="logo" aria-hidden="true">▶</span>OpenFilmCut</div>
+      <span class="pill good" id="status" data-i18n="picker.local">原地直连</span>
+    </div>
+    <div class="nav-right">
+      <div class="lang-switch" role="group" data-i18n-aria-label="ui.language" aria-label="语言">
+        <span class="lang-icon" aria-hidden="true">🌐</span>
+        <button type="button" class="lang-btn" data-locale="en" aria-pressed="false">EN</button>
+        <button type="button" class="lang-btn" data-locale="zh-CN" aria-pressed="true">中文</button>
+      </div>
+      <button type="button" class="topbar-btn" id="navTutorialBtn" aria-controls="helpDrawer" aria-expanded="false" data-i18n="help.nav">? 帮助</button>
+      <button type="button" id="quitWorkbench" class="quit-btn" data-i18n="ui.quit">退出工作台</button>
+    </div>
+  </div>
+</header>
+
 <main class="wrap">
-  <div class="intro"><div><h1 data-i18n="picker.heading">选择 OpenFilm 工程</h1>
-  <p>先在 OpenFilm 中把素材复制到工程，保存后选择整个工程文件夹。剪辑会保存在独立副本里。</p></div></div>
+  <div class="intro">
+    <div>
+      <h1 data-i18n="picker.heading">选择 OpenFilm 工程</h1>
+      <p data-i18n="picker.subtitle">零拷贝原地直连真实工程（&lt;0.3 秒秒开），全程由 OpenFilm 桌面版自动版本历史存档与一键撤销双重无损保护。</p>
+    </div>
+  </div>
+
   <p id="error" class="wb-alert" role="alert" hidden></p>
+
   <section id="recent" hidden class="card monitor">
-    <div class="heading"><h2 id="lastName"></h2><button id="continue" data-i18n="picker.resume">继续上次剪辑</button></div>
+    <div class="heading">
+      <h2 id="lastName"></h2>
+      <button type="button" id="continue" data-i18n="picker.resume">继续上次剪辑</button>
+    </div>
     <p id="lastScope"></p>
   </section>
+
   <section id="projectsBox" hidden class="card monitor">
-    <div class="heading"><h2 data-i18n="picker.localProjects">本机 OpenFilm 工程</h2><span class="project-hint">点击卡片一键打开（绝不改动原工程）</span></div>
+    <div class="heading">
+      <h2 data-i18n="picker.localProjects">本机 OpenFilm 工程</h2>
+      <span class="project-hint" data-i18n="picker.localProjectsHint">点击卡片原地直连打开（零拷贝 · 自动版本历史保护）</span>
+    </div>
     <div id="projects" class="project-cards"></div>
   </section>
+
   <section class="card monitor">
-    <div class="heading"><h2 id="name">尚未选择工程</h2><button id="choose" data-i18n="picker.browse" disabled>浏览文件夹…</button></div>
+    <div class="heading">
+      <h2 id="name" data-i18n="picker.noSelection">尚未选择工程</h2>
+      <button type="button" id="choose" data-i18n="picker.browse" disabled>浏览文件夹…</button>
+    </div>
+
     <div id="options">
       <div class="line">
-        <input id="folderInput" data-i18n-placeholder="picker.pathPlaceholder" data-i18n-aria-label="picker.path" placeholder="直接粘贴或输入工程文件夹地址（Windows 如 D:\OpenFilm\Projects\工程，Mac 如 /Users/.../Movies/OpenFilm/Projects/工程）" autocomplete="off" autocapitalize="off" spellcheck="false" translate="no" aria-label="工程文件夹路径">
-        <button id="applyPath" data-i18n="picker.confirmPath" disabled>确认路径</button>
+        <input id="folderInput" data-i18n-placeholder="picker.pathPlaceholder" data-i18n-aria-label="picker.path" placeholder="直接粘贴或输入工程文件夹地址" autocomplete="off" autocapitalize="off" spellcheck="false" translate="no" aria-label="工程文件夹路径">
+        <button type="button" id="applyPath" data-i18n="picker.confirmPath" disabled>确认路径</button>
       </div>
-      <p>可直接粘贴路径（支持带引号路径或 film.html 路径），也可点击右上角「浏览文件夹…」在带地址栏的窗口中选择。</p>
+      <p data-i18n="picker.pathHint">支持粘贴带引号路径或 film.html 路径，也可点击右上角「浏览文件夹…」选择。</p>
+
       <details class="preview-advanced" id="previewAdvanced">
-        <summary>实验选项：视频抽帧预览（默认关闭）</summary>
-        <div class="modes actions"><label><input id="previews" type="checkbox">允许 Gemini 读取视频抽帧预览（实验）</label></div>
-        <p>开启后，授权的工程摘要可携带前 6 个视频各 3 张缩略图，取自约 10%、50%、90% 处。原视频与音频文件留在本机。</p>
+        <summary data-i18n="picker.previewSummary">实验选项：在工程摘要内附带抽帧缩略图（默认关闭）</summary>
+        <div class="modes actions">
+          <label><input id="previews" type="checkbox"><span data-i18n="picker.previewLabel">允许 Gemini 读取视频抽帧预览（实验）</span></label>
+        </div>
+        <p data-i18n="picker.previewDesc">开启后，工程摘要可携带前 6 个视频各 3 张缩略图（约 10%、50%、90% 处）。原视频与音频留在本机。</p>
       </details>
-      <div class="actions"><button id="toggle" data-i18n="picker.prepare" disabled>准备副本并打开助手</button></div>
+
+      <div class="actions">
+        <button type="button" id="toggle" data-i18n="picker.prepare" disabled>原地直连并打开助手</button>
+      </div>
     </div>
+
     <div id="session" hidden>
-      <p>本次副本保存在 <b id="folder"></b></p>
-      <p>工作台仅负责项目选择、连接与切换。Gemini 提交的剪辑与动效方案会自动写入独立副本并直推 OpenFilm 桌面版，预览与编辑统一在 OpenFilm 桌面版进行。</p>
-      <div class="actions"><a id="resume">返回连接工作台 ↗</a><button id="switch" data-i18n="picker.switch">切换项目</button><button id="finish">结束当前副本</button></div>
+      <p><span data-i18n="picker.sessionFolder">当前已直连工程：</span> <b id="folder" class="session-path"></b></p>
+      <p data-i18n="picker.sessionNote">工作台负责工程直连、连接器管理与双通道画面导出。Gemini 提交的方案通过预检后原地写入并实时刷新 OpenFilm 桌面版。</p>
+      <div class="actions">
+        <a id="resume" data-i18n="picker.returnWorkbench">返回连接工作台 ↗</a>
+        <button type="button" id="switch" data-i18n="picker.switch">切换工程</button>
+        <button type="button" id="finish" data-i18n="picker.finish">关闭当前工程</button>
+      </div>
     </div>
+
     <p id="message" role="status"></p>
-    <div id="progressBox" class="progress-box" hidden>
-      <div class="progress-track"><i id="progressBar"></i></div>
-      <span id="progressText"></span>
-    </div>
-  </section>
-  <section id="cleanupBox" class="card monitor">
-    <div class="heading"><h2 data-i18n="picker.cleanup">历史副本空间清理</h2><button id="cleanupCopies" type="button" data-i18n="picker.cleanupAction">清理旧临时副本</button></div>
-    <p>只清理 7 天前且未在运行、未被「记住授权」引用的临时副本；当前副本、正在使用的副本和最近副本会自动保留。</p>
-    <p id="cleanupResult" role="status"></p>
-  </section>
-  <section class="card flow-card picker-guide" id="pickerTutorial">
-    <div class="flow-head">
-      <h2>全流程操作图 <span class="flow-sub">原工程隔离保护 · 双通道看图听音 + 自动直推桌面版</span></h2>
-    </div>
-    <div class="flow-track">
-      <div class="flow-node active"><div class="flow-top"><span class="flow-idx">1</span><span>选工程建副本</span></div><div class="flow-desc">粘贴路径或浏览选择 OpenFilm 工程，自动建立独立安全副本（绝不改动原工程）。</div></div>
-      <div class="flow-node"><div class="flow-top"><span class="flow-idx">2</span><span>连接 OpenFilmCut</span></div><div class="flow-desc">首次登记连接器并确认工程授权；勾选记住授权后，30 天内点「继续上次剪辑」秒连。</div></div>
-      <div class="flow-node"><div class="flow-top"><span class="flow-idx">3</span><span>抽关键帧与音频</span></div><div class="flow-desc">一键生成带秒数与波形的拼图/音频（可调最少/最多帧），Ctrl+A / Cmd+A 拖入 Gemini 聊天框。</div></div>
-      <div class="flow-node"><div class="flow-top"><span class="flow-idx">4</span><span>发指令并点允许</span></div><div class="flow-desc">在 Gemini 输入 @OpenFilmCut 提需求；弹出 submit plan 确认时点「始终允许」。</div></div>
-      <div class="flow-node"><div class="flow-top"><span class="flow-idx">5</span><span>直推桌面版精修</span></div><div class="flow-desc">方案通过预检后自动写入副本并刷新 OpenFilm 桌面版，同对话可多轮连续修改。</div></div>
-    </div>
-    <div class="tutorial-body">
-      <div class="first-bind-banner" id="pickerFirstBind">
-        <div class="fbb-head">
-          <span class="tut-tag">首次使用必看</span>
-          <b>第一次绑定 @OpenFilmCut 只需 3 步（配好一次，勾选记住后 30 天免重绑）</b>
-        </div>
-        <div class="fbb-steps">
-          <div class="fbb-step"><b>① 无需先装 Node.js 或 npm</b><span>首次使用直接双击 <code>用 Gemini 剪辑工程.cmd</code>（Mac 双击 <code>用 Gemini 剪辑工程.command</code>）即可。若本机尚未就绪，连接页第 1 步会直接提供 <b>一键下载并校验官方 ngrok</b> 和 <b>加密保存 Authtoken</b> 入口（Windows DPAPI / macOS 钥匙串）；也可继续使用 <code>scripts/dev/首次配置运行环境.cmd</code> 作为备用。</span></div>
-          <div class="fbb-step"><b>② 开启 Gemini 开发者模式</b><span>若网页版 Gemini 连接器页看不到 <code>+ Custom</code>，打开 <code>gemini.google.com/devmode</code> 开启 <b>Developer Mode</b> 开关即可（中英文界面均支持）。</span></div>
-          <div class="fbb-step"><b>③ 在 Gemini 登记并确认工程授权</b><span>把 <code>MCP Server URL</code> 粘到 Gemini，点「下一个」。等待页出现后点「到本机工作台确认工程授权」打开本机页面后，点击一次「确认本次 Gemini 工程授权」按钮完成授权，再回 Gemini 保存为 <code>OpenFilmCut</code>。</span></div>
-        </div>
-      </div>
-      <div class="tut-grid">
-        <div class="tut-box">
-          <h3><span class="tut-tag">准备要求</span> 选工程前确认两件事</h3>
-          <ul class="tut-list">
-            <li>工程需已在 OpenFilm 桌面版保存（目录内含 <code>film.html</code> 或 <code>.openfilm/id</code>）。支持工程 <code>assets/</code> 素材及 OpenFilm 已授权的本地外链素材（零拷贝保留映射）。</li>
-            <li>支持直接粘贴带引号路径、<code>film.html</code> 文件路径，或已有副本路径；有上次授权记录时直接点上方 <b>「继续上次剪辑」</b> 最快。</li>
-          </ul>
-        </div>
-        <div class="tut-box">
-          <h3><span class="tut-tag">分工原理</span> 为什么采用双通道工作流？</h3>
-          <ul class="tut-list">
-            <li><b>画面与声音走 Gemini 原生附件</b>：避免网页 MCP 网关过滤图片，让 Gemini 真正看清构图、时间戳与音乐波形鼓点。</li>
-            <li><b>剪辑与代码动效走 @OpenFilmCut</b>：自动完成时间线装配、内置转场/字幕、HTML/Canvas 代码动效编写、本机预检与直推桌面版。</li>
-          </ul>
-        </div>
-      </div>
-    </div>
   </section>
 </main>
+
+<div class="drawer-backdrop" id="helpBackdrop" hidden></div>
+<aside class="help-drawer" id="helpDrawer" role="dialog" aria-modal="true" aria-labelledby="helpDrawerTitle" hidden>
+  <div class="drawer-head">
+    <h2 id="helpDrawerTitle" data-i18n="ui.helpDrawer">OpenFilmCut 使用指南</h2>
+    <button type="button" class="topbar-btn" id="closeHelpBtn" data-i18n-aria-label="ui.help.close" data-i18n="help.close">关闭</button>
+  </div>
+  <div class="drawer-body">
+    <div class="arch-wrap">
+      <div class="arch-title" data-i18n="help.archTitle">双通道协同架构流程图（原生看图听节奏 + MCP 原地直连推桌面版）</div>
+      <svg class="arch-svg" viewBox="0 0 860 210" role="img" data-i18n-aria-label="diagram.title" aria-label="OpenFilm 与网页版 Gemini 双通道操作流程图">
+        <defs>
+          <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" class="svg-arrow-accent"/></marker>
+          <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" class="svg-arrow-green"/></marker>
+        </defs>
+        <rect x="12" y="24" width="230" height="162" rx="14" class="svg-card"/>
+        <rect x="26" y="38" width="112" height="22" rx="6" class="svg-pill-accent"/>
+        <text data-i18n="diagram.workbenchLabel" x="82" y="53" class="svg-label-accent" text-anchor="middle">本机工作台</text>
+        <text data-i18n="diagram.copy" x="26" y="82" class="svg-heading">原地直连工程 &amp; 桥接助手</text>
+        <text data-i18n="diagram.copyProtect" x="26" y="106" class="svg-item">• 零拷贝直连 + rev 锁保护</text>
+        <text data-i18n="diagram.copyExport" x="26" y="126" class="svg-item">• 1~36 帧高清拼图 + MP3/波形</text>
+        <text data-i18n="diagram.copyMcp" x="26" y="146" class="svg-item">• @OpenFilmCut OAuth 2.1 MCP</text>
+        <text data-i18n="diagram.copyValidate" x="26" y="166" class="svg-item">• 预检方案并原子写入时间线</text>
+
+        <rect x="330" y="24" width="220" height="162" rx="14" class="svg-card-accent"/>
+        <rect x="344" y="38" width="116" height="22" rx="6" class="svg-pill-accent"/>
+        <text data-i18n="diagram.gemini" x="402" y="53" class="svg-label-accent" text-anchor="middle">网页版 Gemini</text>
+        <text data-i18n="diagram.geminiEdit" x="344" y="82" class="svg-heading">视觉选镜 &amp; 剪辑决策</text>
+        <text data-i18n="diagram.geminiShots" x="344" y="106" class="svg-item">• MCP 原生看图 / 拼图选镜</text>
+        <text data-i18n="diagram.geminiAudio" x="344" y="126" class="svg-item">• 听音乐/看波形对齐鼓点高潮</text>
+        <text data-i18n="diagram.geminiMotion" x="344" y="146" class="svg-item">• 镜头、转场、标题与 HTML 动效</text>
+        <text data-i18n="diagram.geminiTools" x="344" y="166" class="svg-item">• validate_plan → submit_plan</text>
+
+        <rect x="636" y="24" width="212" height="162" rx="14" class="svg-card-green"/>
+        <rect x="650" y="38" width="124" height="22" rx="6" class="svg-pill-green"/>
+        <text data-i18n="diagram.desktop" x="712" y="53" class="svg-label-green" text-anchor="middle">OpenFilm 桌面版</text>
+        <text data-i18n="diagram.desktopPreview" x="650" y="82" class="svg-heading">实时预览 &amp; 双重保护</text>
+        <text data-i18n="diagram.desktopRefresh" x="650" y="106" class="svg-item">• 自动弹窗/刷新最新时间线</text>
+        <text data-i18n="diagram.desktopPlayback" x="650" y="126" class="svg-item">• 实时播放音画、转场与动效</text>
+        <text data-i18n="diagram.desktopUndo" x="650" y="146" class="svg-item">• 自动版本历史 &amp; Ctrl+Z 撤销</text>
+        <text data-i18n="diagram.desktopExport" x="650" y="166" class="svg-item">• 渲染导出最终高清成片视频</text>
+
+        <path d="M 244 74 L 326 74" class="svg-edge-accent" marker-end="url(#arrBlue)"/>
+        <text data-i18n="diagram.channelA" x="285" y="65" class="svg-edge-label-accent" text-anchor="middle">通道 A：视觉与音频</text>
+        <text data-i18n="diagram.channelAType" x="285" y="90" class="svg-edge-sub" text-anchor="middle">get_visual_preview / PNG+MP3</text>
+
+        <path d="M 326 142 L 246 142" class="svg-edge-accent" marker-start="url(#arrBlue)" marker-end="url(#arrBlue)"/>
+        <text data-i18n="diagram.channelB" x="285" y="133" class="svg-edge-label-accent" text-anchor="middle">通道 B：MCP 协议</text>
+        <text data-i18n="diagram.channelBType" x="285" y="158" class="svg-edge-sub" text-anchor="middle">摘要 / 预检 / 提交</text>
+
+        <path d="M 552 105 L 632 105" class="svg-edge-green" marker-end="url(#arrGreen)"/>
+        <text data-i18n="diagram.push" x="592" y="95" class="svg-edge-label-green" text-anchor="middle">原地自动直推</text>
+        <text data-i18n="diagram.pushRefresh" x="592" y="122" class="svg-edge-sub" text-anchor="middle">桌面版秒刷新</text>
+      </svg>
+    </div>
+    <div class="tut-grid">
+      <div class="tut-box">
+        <h3><span class="tut-tag" data-i18n="help.tut1Tag">教程 1</span><span data-i18n="help.tut1Title">首次连接与 30 天免绑复连（自动注册）</span></h3>
+        <ul class="tut-list">
+          <li data-i18n="help.tut1Item1"></li>
+          <li data-i18n="help.tut1Item2"></li>
+          <li data-i18n="help.tut1Item3"></li>
+        </ul>
+      </div>
+      <div class="tut-box">
+        <h3><span class="tut-tag" data-i18n="help.tut2Tag">教程 2</span><span data-i18n="help.tut2Title">双通道视觉：MCP 原生看图 + 高清导出</span></h3>
+        <ul class="tut-list">
+          <li data-i18n="help.tut2Item1"></li>
+          <li data-i18n="help.tut2Item2"></li>
+          <li data-i18n="help.tut2Item3"></li>
+        </ul>
+      </div>
+      <div class="tut-box">
+        <h3><span class="tut-tag" data-i18n="help.tut3Tag">教程 3</span><span data-i18n="help.tut3Title">发起剪辑与 submit_plan 授权</span></h3>
+        <ul class="tut-list">
+          <li data-i18n="help.tut3Item1"></li>
+          <li data-i18n="help.tut3Item2"></li>
+        </ul>
+      </div>
+      <div class="tut-box">
+        <h3><span class="tut-tag" data-i18n="help.tut4Tag">教程 4</span><span data-i18n="help.tut4Title">原地直连无损保护与本地免隧道 MCP</span></h3>
+        <ul class="tut-list">
+          <li data-i18n="help.tut4Item1"></li>
+          <li data-i18n="help.tut4Item2"></li>
+          <li data-i18n="help.tut4Item3"></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</aside>
 </body>
 </html>
