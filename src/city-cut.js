@@ -1,6 +1,9 @@
+import { applyDomI18n, formatBytes, t } from '/i18n.js';
+
 const $ = id => document.getElementById(id);
 const key = document.querySelector('meta[name="local-key"]').content;
 let state, quitting = false;
+const tr = (key, params) => t(key, params, document.documentElement.lang);
 
 function updateButtons() {
   if (!state) return;
@@ -31,18 +34,19 @@ function renderProjects(state) {
   }
 }
 
-function formatBytes(bytes) {
-  const value = Number(bytes) || 0;
-  if (value < 1024) return value + ' B';
-  if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KB';
-  if (value < 1024 * 1024 * 1024) return (value / (1024 * 1024)).toFixed(1) + ' MB';
-  return (value / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+function bytesLabel(bytes) {
+  return formatBytes(bytes, document.documentElement.lang);
 }
 
 function render(next) {
   const prevPath = state?.path || '';
   state = next;
-  $('name').textContent = state.name || '尚未选择工程';
+  if (document.documentElement.lang !== state.locale) {
+    document.documentElement.lang = state.locale;
+    applyDomI18n(document, state.locale);
+  }
+  $('locale').value = state.locale;
+  $('name').textContent = state.name || tr('picker.noSelection');
   if (typeof state.path === 'string' && (state.path !== prevPath || !$('folderInput').value.trim())) {
     $('folderInput').value = state.path;
   }
@@ -60,11 +64,11 @@ function render(next) {
   $('folder').textContent = state.folder || '';
   $('resume').hidden = !state.url;
   $('resume').href = state.url || '';
-  $('message').textContent = state.active ? '当前连接仍在进行。' : state.busy ? '正在准备工程副本与助手，请稍候…' : '';
+  $('message').textContent = state.active ? tr('picker.active') : state.busy ? tr('picker.prepareBusy') : '';
   renderProgress(state.progress);
   const cleanup = state.cleanup;
   $('cleanupResult').textContent = cleanup
-    ? `已清理 ${cleanup.deletedCount} 个旧副本，释放 ${formatBytes(cleanup.freedBytes)}` +
+    ? `已清理 ${cleanup.deletedCount} 个旧副本，释放 ${bytesLabel(cleanup.freedBytes)}` +
       (cleanup.keptCount ? `，保留 ${cleanup.keptCount} 个（当前、使用中、记住授权或近期副本）` : '') +
       (cleanup.errorCount ? `，${cleanup.errorCount} 个未能清理` : '') + '。'
     : '';
@@ -83,7 +87,7 @@ function renderProgress(progress) {
     const percent = Math.min(100, Math.round((progress.done / progress.total) * 100));
     $('progressBar').style.width = percent + '%';
     $('progressText').textContent = `正在建立独立副本 ${progress.done} / ${progress.total}（${percent}%）` +
-      (progress.totalBytes ? ` · ${formatBytes(progress.copiedBytes)} / ${formatBytes(progress.totalBytes)}` : '') +
+      (progress.totalBytes ? ` · ${bytesLabel(progress.copiedBytes)} / ${bytesLabel(progress.totalBytes)}` : '') +
       (progress.current ? ' · ' + progress.current : '');
   }
 }
@@ -104,14 +108,16 @@ async function sync(action, valueOverride) {
   }
   if (action) {
     for (const element of document.querySelectorAll('button,input')) element.disabled = true;
-    $('message').textContent = {
-      choose:'请在系统窗口选择工程（也可在窗口顶部地址栏直接粘贴路径）。',
-      setPath:'正在校验工程路径…',
-      prepare:'正在复制并检查素材，准备本机工程助手…',
-      switch:'正在结束当前项目并准备切换…',
-      finish:'正在结束工作台…',
-      cleanupCopies:'正在扫描并清理旧临时副本…',
+    $('locale').disabled = true;
+    const message = {
+      choose:'picker.pickNative',
+      setPath:'picker.checkPath',
+      prepare:'picker.copyBusy',
+      switch:'picker.switchBusy',
+      finish:'picker.finishBusy',
+      cleanupCopies:'picker.cleanupBusy',
     }[action];
+    $('message').textContent = message ? tr(message) : '';
   }
   let preparing = action === 'prepare';
   const progressTimer = preparing ? setInterval(async () => {
@@ -126,7 +132,7 @@ async function sync(action, valueOverride) {
     const response = await fetch(action ? '/control' : '/status', {
       method:action ? 'POST' : 'GET', redirect:'error',
       headers:{'x-local-key':key, 'content-type':'application/json'},
-      body:action && JSON.stringify({action, run:state.run, value}),
+      body:action && JSON.stringify({action, run:state?.run, value}),
     });
     const result = await response.json();
     if (!response.ok) throw Error(result.error || '页面已过期，请刷新。');
@@ -148,8 +154,13 @@ async function sync(action, valueOverride) {
   } finally {
     preparing = false;
     clearInterval(progressTimer);
+    if (action) $('locale').disabled = quitting;
+    if (action === 'setLocale') $('locale').value = state?.locale ?? document.documentElement.lang;
   }
 }
+applyDomI18n(document, document.documentElement.lang);
+$('locale').value = document.documentElement.lang;
+$('locale').onchange = () => sync('setLocale', $('locale').value);
 $('choose').onclick = () => sync('choose');
 $('applyPath').onclick = () => sync('setPath');
 $('folderInput').oninput = () => updateButtons();
@@ -169,10 +180,10 @@ $('projects').onclick = (event) => {
 };
 $('quitWorkbench').onclick = async () => {
   if (!state || quitting) return;
-  if (!confirm('关闭隧道并退出本机工作台？当前副本工作台也会停止。')) return;
+  if (!confirm(tr('picker.quitConfirm'))) return;
   quitting = true;
   for (const button of document.querySelectorAll('button')) button.disabled = true;
-  $('message').textContent = '正在关闭隧道并退出工作台…';
+  $('message').textContent = tr('ui.quitBusy');
   try {
     const response = await fetch('/control', {
       method: 'POST', redirect: 'error',
@@ -180,7 +191,7 @@ $('quitWorkbench').onclick = async () => {
       body: JSON.stringify({ action: 'quitWorkbench', run: state.run }),
     });
     if (!response.ok) throw Error((await response.json()).error);
-    $('message').textContent = '已请求退出，可以关闭此页面。';
+    $('message').textContent = tr('ui.quitRequested');
   } catch (error) {
     quitting = false;
     render(state);

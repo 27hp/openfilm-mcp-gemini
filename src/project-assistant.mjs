@@ -1,3 +1,6 @@
+import { WorkbenchError, errorDetails } from './i18n/errors.mjs';
+import { currentLocale } from './i18n/node.mjs';
+import { t } from './i18n/index.mjs';
 import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -119,12 +122,12 @@ export async function projectController(folderOrId, worker, existing = false, {
   }
 
   async function pastePlan(text) {
-    if (typeof text !== 'string' || !text.trim()) throw Error('请粘贴 Gemini 输出的完整 JSON。');
+    if (typeof text !== 'string' || !text.trim()) throw new WorkbenchError('PLAN_JSON_REQUIRED');
     importing = true;
     try {
       if (copy.desktopMode || !copy.editorUrl) await ensureSharedStudio();
       const check = await callProjectTool(verifiedRead, 'validate_plan', { plan: text });
-      if (!check.ok) throw Error('未通过预检。' + check.errors.join(' '));
+      if (!check.ok) throw new WorkbenchError('PLAN_PREFLIGHT_FAILED', { details: check.errors.join(' ') });
       const status = { run: randomUUID(), active: true, offline: true, phase: 'local_review', calls: {}, reviewStage: null };
       inbox = await startEditorReview({
         fixture: copy,
@@ -139,7 +142,7 @@ export async function projectController(folderOrId, worker, existing = false, {
         },
       });
       const result = await inbox.submit(text);
-      if (result.status !== 'pending_local_review') throw Error('方案未进入待审，请核对工程版本。');
+      if (result.status !== 'pending_local_review') throw new WorkbenchError('PLAN_NOT_QUEUED');
       local = status;
       expiry = setTimeout(() => void finishLocal(), 2 * 60 * 60_000);
     } catch (error) {
@@ -151,7 +154,7 @@ export async function projectController(folderOrId, worker, existing = false, {
   const tunnel = process.env.OPENFILM_TUNNEL || 'ngrok';
   function tunnelArgs() {
     if (tunnel === 'cloudflared') return ['--cloudflared', verifiedCloudflared()];
-    if (tunnel !== 'ngrok') throw Error('不支持的隧道配置。');
+    if (tunnel !== 'ngrok') throw new WorkbenchError('TUNNEL_UNSUPPORTED');
     if (!worker) checkAgent();
     return ['--ngrok'];
   }
@@ -162,24 +165,26 @@ export async function projectController(folderOrId, worker, existing = false, {
     if (info.continuous) args.push('--remember');
     if (info.autoApply) args.push('--auto-apply');
     if (worker) return worker(args);
-    if (!existsSync(oidcRuntimeEntry())) throw Error('缺少 OAuth 运行依赖。请使用完整发布包，或运行首次配置脚本。');
+    if (!existsSync(oidcRuntimeEntry())) throw new WorkbenchError('OAUTH_RUNTIME_MISSING');
     return fork(join(WORKBENCH_ROOT, 'src/mcp-oidc-cli.mjs'), args, {
       cwd: WORKBENCH_ROOT,
       windowsHide: true,
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       execArgv: [],
-      env: { ...process.env, OPENFILM_LOCAL_APPROVAL_URL: localUrl, ...(ngrokDomain ? { OPENFILM_NGROK_DOMAIN: ngrokDomain } : {}) },
+      env: { ...process.env, OPENFILM_LOCALE: currentLocale(), OPENFILM_LOCAL_APPROVAL_URL: localUrl, ...(ngrokDomain ? { OPENFILM_NGROK_DOMAIN: ngrokDomain } : {}) },
     });
   }, () => {}, { project: true, hasGrants: () => !!pickerUrl && hasWorkbenchGrant(), forgetGrants: forgetWorkbenchGrant });
 
   function snapshot() {
+    const locale = currentLocale();
+    const localize = (state) => state.errorCode ? { ...state, error: t(state.errorCode, state.errorParams, locale) } : { ...state };
     const state = {
       ...inner.snapshot(),
       ...local,
       info,
-      keyframes: { ...keyframes, options: { ...keyframes.options }, files: [...keyframes.files] },
-      preview: { ...preview },
-      ngrok: { ...ngrokSetupStatus(), task: { ...ngrokTask }, credential: { ...ngrokCredential } },
+      keyframes: { ...localize(keyframes), options: { ...keyframes.options }, files: [...keyframes.files] },
+      preview: localize(preview),
+      ngrok: { ...ngrokSetupStatus(), task: localize(ngrokTask), credential: localize(ngrokCredential) },
       ngrokDomain,
     };
     state.canReconnect = !!pickerUrl && !state.active && state.phase === 'closed'
@@ -195,9 +200,9 @@ export async function projectController(folderOrId, worker, existing = false, {
     },
     setLocalUrl(url) { localUrl = url; },
     async command({ action, value, run, ...extra }) {
-      if (importing) throw Error('正在校验方案，请稍候。');
+      if (importing) throw new WorkbenchError('PLAN_VALIDATING');
       if (action === 'exportKeyframes') {
-        if (keyframes.running) throw Error('正在生成关键帧与音频，请稍候。');
+        if (keyframes.running) throw new WorkbenchError('KEYFRAMES_BUSY');
         const opts = normalizeKeyframeOptions(value);
         const shouldOpen = value?.openFolder !== false;
         copy.reloadInputs();
@@ -208,7 +213,7 @@ export async function projectController(folderOrId, worker, existing = false, {
           ? candidates.some((a) => a.kind === 'video' || a.kind === 'audio')
           : candidates.some((a) => a.kind === 'video') || (['waveform', 'waveform_bgm', 'waveform_all'].includes(opts.audioMode) && candidates.some((a) => a.kind === 'audio'));
         if (!hasTarget) {
-          throw Error(opts.audioMode === 'audio_only' ? '当前工程中没有可提取的音视频素材。' : '当前工程中没有可抽帧的视频素材。');
+          throw new WorkbenchError(opts.audioMode === 'audio_only' ? 'AUDIO_SOURCE_MISSING' : 'VIDEO_SOURCE_MISSING');
         }
         const ctrl = new AbortController();
         kfAbort = ctrl;
@@ -265,22 +270,20 @@ export async function projectController(folderOrId, worker, existing = false, {
               return;
             }
             keyframes.running = false;
-            keyframes.error = /^[\u4e00-\u9fff]/.test(err?.message ?? '')
-              ? err.message
-              : '生成关键帧或音频失败，请检查素材文件。';
+            Object.assign(keyframes, errorDetails(err, currentLocale(), 'KEYFRAMES_EXPORT_FAILED'));
           }
         })();
         return;
       }
       if (action === 'openKeyframesDir') {
-        if (!keyframes.outDir) throw Error('请先生成关键帧或音频。');
+        if (!keyframes.outDir) throw new WorkbenchError('KEYFRAMES_REQUIRED');
         const dir = assertInsideWorkbench({ data: copy.folder }, keyframes.outDir);
         const res = openFolder(dir);
-        if (!res?.ok) throw Error('未能打开导出文件夹，请复制路径手动打开。');
+        if (!res?.ok) throw new WorkbenchError('EXPORT_FOLDER_OPEN_FAILED');
         return;
       }
       if (action === 'exportPreviewSheet') {
-        if (preview.running) throw Error('正在导出当前成片画面拼图，请稍候。');
+        if (preview.running) throw new WorkbenchError('PREVIEW_BUSY');
         copy.reloadInputs();
         const count = Math.min(24, Math.max(1, Math.round(Number(value?.count) || 12)));
         const shouldOpen = value?.openFolder !== false;
@@ -307,23 +310,21 @@ export async function projectController(folderOrId, worker, existing = false, {
               return;
             }
             preview.running = false;
-            preview.error = /^[\u4e00-\u9fff]/.test(err?.message ?? '')
-              ? err.message
-              : '导出当前成片画面拼图失败，请检查时间线和素材。';
+            Object.assign(preview, errorDetails(err, currentLocale(), 'PREVIEW_EXPORT_FAILED'));
           }
         })();
         return;
       }
       if (action === 'openPreviewDir') {
-        if (!preview.outDir) throw Error('请先导出当前成片画面拼图。');
+        if (!preview.outDir) throw new WorkbenchError('PREVIEW_REQUIRED');
         const dir = assertInsideWorkbench({ data: copy.folder }, preview.outDir);
         const res = openFolder(dir);
-        if (!res?.ok) throw Error('未能打开导出文件夹，请复制路径手动打开。');
+        if (!res?.ok) throw new WorkbenchError('EXPORT_FOLDER_OPEN_FAILED');
         return;
       }
       if (action === 'downloadNgrok') {
-        if (ngrokTask.running) throw Error('正在下载并校验 ngrok，请稍候。');
-        if (ngrokCredential.phase === 'awaiting_user') throw Error('请先完成或关闭本机安全输入框。');
+        if (ngrokTask.running) throw new WorkbenchError('NGROK_DOWNLOAD_BUSY');
+        if (ngrokCredential.phase === 'awaiting_user') throw new WorkbenchError('NGROK_DIALOG_BUSY');
         ngrokTask = { running: true, phase: 'download', received: 0, total: null, percent: null, error: '', ok: false };
         void (async () => {
           try {
@@ -338,7 +339,7 @@ export async function projectController(folderOrId, worker, existing = false, {
             });
             ngrokTask = res.ok
               ? { running: false, phase: 'done', received: 0, total: null, percent: 100, error: '', ok: true }
-              : { running: false, phase: 'error', received: 0, total: null, percent: null, error: res.error || '下载或校验 ngrok 失败。', ok: false };
+              : { running: false, phase: 'error', received: 0, total: null, percent: null, ...errorDetails(res.error && Error(res.error), currentLocale(), 'NGROK_DOWNLOAD_FAILED'), ok: false };
           } catch (err) {
             ngrokTask = {
               running: false,
@@ -346,9 +347,7 @@ export async function projectController(folderOrId, worker, existing = false, {
               received: 0,
               total: null,
               percent: null,
-              error: /^[\u4e00-\u9fff]/.test(err?.message ?? '')
-                ? err.message
-                : '下载或校验 ngrok 失败，请检查网络后重试。',
+              ...errorDetails(err, currentLocale(), 'NGROK_DOWNLOAD_FAILED'),
               ok: false,
             };
           }
@@ -356,8 +355,8 @@ export async function projectController(folderOrId, worker, existing = false, {
         return;
       }
       if (action === 'importSystemNgrokToken') {
-        if (value !== undefined || run !== undefined || Object.keys(extra).length) throw Error('导入操作无需参数。');
-        if (ngrokCredential.phase === 'awaiting_user') throw Error('请先完成或关闭本机安全输入框。');
+        if (value !== undefined || run !== undefined || Object.keys(extra).length) throw new WorkbenchError('NGROK_IMPORT_NO_PARAMS');
+        if (ngrokCredential.phase === 'awaiting_user') throw new WorkbenchError('NGROK_DIALOG_BUSY');
         if (ngrokSetupStatus().credentialReady) return;
         const result = importSystemNgrokToken();
         ngrokCredential = result.ok ? { phase: 'saved' } : { phase: 'error', error: result.error };
@@ -365,9 +364,9 @@ export async function projectController(folderOrId, worker, existing = false, {
       }
       if (action === 'configureNgrokToken') {
         if (value !== undefined || run !== undefined || Object.keys(extra).length) {
-          throw Error('请在本机安全输入框中输入 Authtoken。');
+          throw new WorkbenchError('NGROK_DIALOG_REQUIRED');
         }
-        if (ngrokTask.running) throw Error('正在下载并校验 ngrok，请稍候。');
+        if (ngrokTask.running) throw new WorkbenchError('NGROK_DOWNLOAD_BUSY');
         if (ngrokCredential.phase === 'awaiting_user') return;
         ngrokCredential = { phase: 'awaiting_user' };
         void (async () => {
@@ -375,16 +374,16 @@ export async function projectController(folderOrId, worker, existing = false, {
             const result = await openCredentialDialog();
             ngrokCredential = result.ok ? { phase: 'saved' }
               : result.code === 'cancelled' ? { phase: 'cancelled' }
-              : { phase: 'error', error: result.error };
+              : { phase: 'error', error: result.error, ...(result.errorCode && { errorCode: result.errorCode, errorParams: result.errorParams }) };
           } catch {
-            ngrokCredential = { phase: 'error', error: '无法打开本机安全输入框。' };
+            ngrokCredential = { phase: 'error', ...errorDetails(new WorkbenchError('NGROK_DIALOG_FAILED'), currentLocale()) };
           }
         })();
         return;
       }
       if (action === 'openNgrokDashboard') {
         const opened = await openBrowser('https://dashboard.ngrok.com/get-started/your-authtoken');
-        if (!opened?.ok) throw Error('无法打开 ngrok 官方控制台，请手动打开 https://dashboard.ngrok.com/get-started/your-authtoken。');
+        if (!opened?.ok) throw new WorkbenchError('NGROK_DASHBOARD_FAILED');
         return;
       }
       if (action === 'saveNgrokDomain') {
@@ -392,28 +391,31 @@ export async function projectController(folderOrId, worker, existing = false, {
         return;
       }
       if (action === 'forgetNgrokToken') {
-        if (ngrokCredential.phase === 'awaiting_user') throw Error('请先完成或关闭本机安全输入框。');
+        if (ngrokCredential.phase === 'awaiting_user') throw new WorkbenchError('NGROK_DIALOG_BUSY');
         const res = forgetNgrokAuthtoken();
-        if (!res.ok) throw Error(res.error || '删除 ngrok Authtoken 失败。');
+        if (!res.ok) {
+          if (res.error) throw Error(res.error);
+          throw new WorkbenchError('NGROK_CREDENTIAL_REMOVE_FAILED');
+        }
         ngrokCredential = { phase: 'idle' };
         return;
       }
       if (action === 'quitWorkbench') {
-        if (!onQuit) throw Error('当前页面不支持退出工作台。');
+        if (!onQuit) throw new WorkbenchError('WORKBENCH_QUIT_UNAVAILABLE');
         onQuit();
         return;
       }
       if (local) {
-        if (run !== local.run || !local.active) throw Error('本机待审已结束。');
+        if (run !== local.run || !local.active) throw new WorkbenchError('REVIEW_ENDED');
         if (action === 'stop') return finishLocal();
         if (action === 'openEditor') return openBrowser(copy.editorUrl);
-        throw Error('本机已有待审方案。');
+        throw new WorkbenchError('REVIEW_ALREADY_PENDING');
       }
       if (action === 'pastePlan') {
-        if (pickerUrl) throw Error('本次工程只接收 Gemini 的 MCP 提交。');
+        if (pickerUrl) throw new WorkbenchError('PLAN_MCP_ONLY');
         const s = inner.snapshot();
         if (s.active || run !== s.run || (s.run && s.phase !== 'closed') || s.reviewStage === 'applied') {
-          throw Error('请先结束公网连接并核对工程。');
+          throw new WorkbenchError('DISCONNECT_AND_VERIFY');
         }
         return pastePlan(value);
       }
@@ -423,10 +425,10 @@ export async function projectController(folderOrId, worker, existing = false, {
         return;
       }
       if (action === 'connect') {
-        if (ngrokCredential.phase === 'awaiting_user') throw Error('请先完成或关闭本机安全输入框。');
+        if (ngrokCredential.phase === 'awaiting_user') throw new WorkbenchError('NGROK_DIALOG_BUSY');
         const state = snapshot();
         if (run !== state.run || (state.run && !state.canReconnect)) {
-          throw Error('本次连接已使用。');
+          throw new WorkbenchError('CONNECTION_ALREADY_USED');
         }
         const wantAutoApply = typeof value?.autoApply === 'boolean' ? value.autoApply : info.autoApply;
         if (state.run || state.forgotten) {
@@ -435,7 +437,7 @@ export async function projectController(folderOrId, worker, existing = false, {
           if (!wantAutoApply) {
             const fresh = await ensureSharedStudio();
             if (fresh.projectId !== copy.projectId || snapshot().run !== run || snapshot().active) {
-              throw Error('工程身份或连接已变化。');
+              throw new WorkbenchError('PROJECT_OR_CONNECTION_CHANGED');
             }
           }
         } else {
@@ -457,7 +459,7 @@ export async function projectController(folderOrId, worker, existing = false, {
         return;
       }
       if (!['stop', 'openEditor', 'openDesktop', 'undoLast', 'redirect', 'approve', 'approvePending'].includes(action)) {
-        throw Error('本页仅用于已选工程。');
+        throw new WorkbenchError('PROJECT_ASSISTANT_ONLY');
       }
       return inner.command({ action, value, run });
     },

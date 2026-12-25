@@ -1,8 +1,11 @@
+import { applyDomI18n, t } from '/i18n.js';
+
 const $=id=>document.getElementById(id);
 const key=document.querySelector('meta[name="local-key"]').content;
 const defaultThreeHtml=document.querySelector('#three p').innerHTML;
 const syncHint='授权已通过，但尚未收到 Gemini 同步工具列表。若是重新连接已有 OpenFilmCut，请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema，确认工具同步变为「已同步」后再到新对话用 @OpenFilmCut 发起剪辑。';
 let state, busy=false, quitting=false, seq=0, userToggledBindBox=false, keyframeUiError='', approvalMode='', approvalScrollPending=false, priorPendingNow=false, ngrokDomainDirty=false, lastSavedNgrokDomain;
+const tr = (key, params) => t(key, params, document.documentElement.lang);
 const approvalStorageKey = 'openfilm.pendingApproval';
 function consumeApprovalHash() {
   const linkedApproval = /^#approve=([a-f0-9]{16})$/.exec(location.hash)?.[1];
@@ -161,10 +164,10 @@ function renderKeyframes(s) {
   if (running || kf.error) keyframeUiError = '';
   $('exportKeyframes').disabled = running || busy;
   $('exportKeyframes').textContent = running
-    ? (kf.total > 0 ? `正在生成 ${kf.done} / ${kf.total}…` : '正在生成…')
+    ? (kf.total > 0 ? tr('keyframes.generatingProgress', { done: kf.done, total: kf.total }) : tr('keyframes.generating'))
     : hasOutput
-      ? '重新生成并打开文件夹'
-      : '生成关键帧并打开文件夹';
+      ? tr('keyframes.regenerate')
+      : tr('keyframes.generateOpen');
   for (const id of ['kfMinFrames', 'kfMaxFrames', 'kfInterval', 'kfAudio']) $(id).disabled = running;
   for (const btn of document.querySelectorAll('[data-kf-preset]')) btn.disabled = running;
   const resBox = $('kfResult');
@@ -436,23 +439,38 @@ function renderConfirmBox(confirmBox, mode, receipt, disabled) {
 function render(s) {
   const first=!state;
   const justForgot = s.forgotten && !state?.forgotten;
+  const localeChanged = document.documentElement.lang !== s.locale;
   state=s;
+  if (localeChanged) {
+    document.documentElement.lang = s.locale;
+    applyDomI18n(document, s.locale);
+  }
+  $('locale').value = s.locale;
+  if (first || localeChanged) {
+    const {name, stage, duration, trackCount, clipCount, videoCount, audioCount, pickerUrl} = s.info;
+    $('title').textContent = tr('project.header', { name });
+    const meta = [tr('project.resolution', { width: stage.w, height: stage.h }), tr('project.duration', { count: duration }),
+      tr('project.tracks', { count: trackCount }), tr('project.clips', { count: clipCount })];
+    if (pickerUrl) {
+      meta.push(tr('project.videos', { count: videoCount }));
+      if (audioCount) meta.push(tr('project.audio', { count: audioCount }));
+    }
+    $('meta').textContent = meta.join('  ·  ');
+    document.querySelector('#three h2').textContent = tr(pickerUrl ? 'steps.editCurrent' : 'steps.edit');
+    $('toggleTutorial').textContent = tr($('tutorialPanel').hidden ? 'help.open' : 'help.close');
+    $('toggleKfOpts').textContent = tr($('kfOpts').hidden ? 'keyframes.adjust' : 'keyframes.collapse');
+  }
   if (first) {
-    const {name,stage,duration,trackCount,clipCount}=s.info;
-    $('title').textContent=name+' · 独立副本';
-    $('meta').textContent=[stage.w+' × '+stage.h,duration+' 秒',trackCount+' 轨',clipCount+' 个片段'].join('  ·  ');
     if (!s.info.pickerUrl) $('prompt').textContent=promptFor(s.info);
     if ($('tutorialPromptText')) $('tutorialPromptText').value = tutorialPromptFor(s.info);
     if (s.info.pickerUrl) {
       $('picker').hidden = false;
       $('back').href = s.info.pickerUrl;
-      $('meta').textContent += ' · ' + s.info.videoCount + ' 段视频' + (s.info.audioCount ? ' · ' + s.info.audioCount + ' 段音频' : '');
       $('autoApplyOption').hidden = true;
       $('autoApply').checked = !!s.info.autoApply;
       $('previewOption').hidden = !s.info.videoCount;
       $('previews').checked = s.info.previews;
       $('copyPrompt').hidden = document.querySelector('#three details').hidden = true;
-      document.querySelector('#three h2').textContent = '在 Gemini 里直接说你想怎么剪';
     }
   }
   const phase=s.phase, ready=phase==='oauth_ready', local=phase==='local_review', waiting=phase==='awaiting_redirect';
@@ -499,8 +517,10 @@ function render(s) {
   else if (needsSync) document.querySelector('#three p').textContent = syncHint;
   else document.querySelector('#three p').innerHTML = defaultThreeHtml;
   $('one').hidden=$('two').hidden=!!s.offline;
-  $('status').textContent=local?'已断开公网 · 本机待审':closed?'连接已结束':ready?(s.token?'已授权':'等待授权'):waiting?'等待回调':s.active?'正在连接':'本机就绪';
-  $('toggle').textContent=retry?'重新连接':closed?'已结束':local?'结束待审':s.active?'断开连接':'开启本次连接';
+  $('status').textContent = tr(local ? 'ui.status.localReview' : closed ? 'ui.status.closed' : ready
+    ? (s.token ? 'ui.status.authorized' : 'ui.status.awaitingAuthorization')
+    : waiting ? 'ui.status.awaitingCallback' : s.active ? 'ui.status.connecting' : 'ui.status.ready');
+  $('toggle').textContent = tr(retry ? 'project.reconnect' : closed ? 'project.ended' : local ? 'project.endReview' : s.active ? 'steps.disconnect' : 'project.connect');
   $('toggle').disabled=(closed&&!retry)||phase==='closing'||busy||
     (!s.active && s.ngrok?.credential?.phase === 'awaiting_user');
   $('toggle').className=s.active?'stop':'';
@@ -514,7 +534,7 @@ function render(s) {
   if (root) $('ngrokRoot').href = root;
   else $('ngrokRoot').removeAttribute('href');
   $('connect').href='https://gemini.google.com/customize/connectors';
-  document.querySelector('#one h2').textContent=s.resumed && s.token?'已连接 OpenFilmCut':s.reused?'重新关联 OpenFilmCut':'连接工程专用的 OpenFilmCut';
+  document.querySelector('#one h2').textContent = tr(s.resumed && s.token ? 'steps.connected' : s.reused ? 'steps.relink' : 'steps.connectProject');
   $('guide').textContent=s.problem || (closed||local?'公网已断开。':needsSync?'授权已通过，但尚未收到 Gemini 同步工具列表。若是重新连接已有 OpenFilmCut，请到 Developer Mode（gemini.google.com/devmode）→ Tool schemas 点 Sync schema。':s.token?'已通过授权。请使用 OpenFilmCut。':ready?
     (s.reused?'在 Gemini 使用已有 OpenFilmCut。若提示 401，请在连接器详情重新关联。':'回调已接受。已有 OpenFilmCut 请回到刚才的授权页，按 Ctrl+R 刷新。首次添加请回 Gemini 点 Next（自动注册会自动弹出核对页）。'):
     waiting?'复制下方 MCP Server URL 粘贴到 Gemini 点「下一个 / Next」即可自动注册回调（未完成授权前读取工程会返回 401；旧手动连接器可展开兼容选项提交 Google 回调地址）。':
@@ -549,17 +569,17 @@ function render(s) {
       : continuous?'已授权。提交后可继续剪辑。':autoApply?'本次授权成功。方案通过预检后将自动应用并推送至桌面版。':'本次授权成功。项目提交后自动断开。';
     if(!s.token&&!s.pending&&!s.approval&&!closed) $('auth').textContent='请在 Gemini 重新关联，等待出现工程授权页。';
   }
-  if (waiting) $('auth').textContent='等待 Gemini 完成连接授权。';
-  if (pendingNow && !s.approval) $('auth').textContent='正在确认工程授权…';
-  if (closed || local) $('auth').textContent='连接已断开。';
+  if (waiting) $('auth').textContent = tr('steps.waitingConnection');
+  if (pendingNow && !s.approval) $('auth').textContent = tr('steps.confirming');
+  if (closed || local) $('auth').textContent = tr('steps.connectionClosed');
   if (s.resumed && s.token && ready && !s.pending && !s.problem) {
     $('guide').textContent='已复用本机 Gemini 全局授权 · 直接在 Gemini 用 @OpenFilmCut 继续剪辑即可，切换工程无需重连';
-    $('auth').textContent='本机授权有效，已连接当前工程。';
+    $('auth').textContent = tr('steps.localAccess');
   }
   if(s.cacheFailed && s.token && !closed && !local) $('guide').textContent='本次授权已通过，未能保存工程连接器的回调地址。';
-  $('token').textContent=local||closed?'已断开':s.token?'已通过':'等待中';
+  $('token').textContent = tr(local || closed ? 'monitor.disconnected' : s.token ? 'monitor.authorized' : 'monitor.waitingLabel');
   const toolsSynced = !!s.authenticatedList || hasAuthenticatedCall;
-  $('toolsReady').textContent=local||closed?'已断开':toolsSynced?'已同步':s.token?'待同步':'等待中';
+  $('toolsReady').textContent = tr(local || closed ? 'monitor.disconnected' : toolsSynced ? 'monitor.synced' : s.token ? 'monitor.syncPending' : 'monitor.waitingLabel');
   $('toolsReady').className=local||closed?'':toolsSynced?'good':s.token?'warn':'';
   $('connectionDetail').textContent=connectionDetail(s);
   $('connectionDetail').hidden=!$('connectionDetail').textContent;
@@ -567,18 +587,18 @@ function render(s) {
   for(const name of ['get_project_summary','get_timeline','validate_plan','submit_plan']){
     const v=s.calls[name];
     if (name === 'submit_plan' && waitingSubmitApproval) {
-      $(name).textContent = '待在 Gemini 点允许';
+      $(name).textContent = tr('monitor.allowInGemini');
       $(name).className = 'warn';
     } else {
-      $(name).textContent=({ok:'成功',error:'失败',rejected:'未通过'})[v]||'等待中';
+      $(name).textContent = tr(({ ok: 'monitor.success', error: 'monitor.failed', rejected: 'monitor.rejected' })[v] ?? 'monitor.waitingLabel');
       $(name).className=v==='ok'?'good':v==='error'||v==='rejected'?'warn':'';
     }
   }
   if ($('submitApprovalAlert')) $('submitApprovalAlert').hidden = !waitingSubmitApproval;
   if ($('submitGuide')) $('submitGuide').hidden = !!s.offline;
-  $('progress').textContent=s.offline?'本机预检通过':Object.values(s.calls).filter(v=>v==='ok').length+' / 4';
+  $('progress').textContent = s.offline ? tr('monitor.validatedLocally') : Object.values(s.calls).filter(v=>v==='ok').length+' / 4';
   document.querySelector('.tools').hidden=document.querySelector('.checks').hidden=!!s.offline;
-  if ($('submit_plan').previousSibling) $('submit_plan').previousSibling.textContent = autoApply ? '应用并推送' : '提交待审';
+  $('submitPlanLabel').textContent = tr(autoApply ? 'monitor.push' : 'monitor.pending');
   const canReview = local || (ready && continuous && ['pending','confirmed','applied'].includes(s.reviewStage));
   const applied = autoApply && s.autoApply && s.autoApply.appliedCount > 0 ? s.autoApply : null;
   $('desktop').hidden = !applied;
@@ -638,8 +658,17 @@ async function sync(action,value) {
     if (action === 'exportKeyframes' || action === 'openKeyframesDir') showKeyframeError(message);
     else showError(message);
   }
-  finally { if(action) busy=false; }
+  finally {
+    if(action) busy=false;
+    if (action === 'setLocale') $('locale').value = state?.locale ?? document.documentElement.lang;
+  }
 }
+applyDomI18n(document, document.documentElement.lang);
+$('locale').value = document.documentElement.lang;
+$('locale').onchange = () => {
+  if (busy || quitting) $('locale').value = document.documentElement.lang;
+  else sync('setLocale', $('locale').value);
+};
 $('toggle').onclick = () => {
   if (state.reviewStage === 'pending' && !confirm('结束后将丢失尚未应用的方案。确定结束？')) return;
   if (state.active) return sync('stop');
@@ -661,11 +690,11 @@ $('editor').onclick=()=>sync('openEditor');
 $('forget').onclick=()=>{if(confirm('清除本机所有工程的 Gemini 授权？下次需要重新授权。'))sync('forget');};
 if ($('quitWorkbench')) $('quitWorkbench').onclick=async()=>{
   if (!state || quitting) return;
-  if(!confirm('关闭隧道并退出本机工作台？当前副本工作台也会停止。')) return;
+  if (!confirm(tr('picker.quitConfirm'))) return;
   quitting = true;
   seq++;
   for(const button of document.querySelectorAll('button')) button.disabled=true;
-  $('status').textContent='正在关闭隧道并退出工作台…';
+  $('status').textContent = tr('ui.quitBusy');
   try {
     const response = await fetch('/control',{
       method:'POST',
@@ -673,7 +702,7 @@ if ($('quitWorkbench')) $('quitWorkbench').onclick=async()=>{
       body:JSON.stringify({action:'quitWorkbench',run:state.run}),
     });
     if (!response.ok) throw Error((await response.json()).error);
-    $('status').textContent='已请求退出，可以关闭此页面。';
+    $('status').textContent = tr('ui.quitRequested');
   } catch (error) {
     quitting = false;
     render(state);
@@ -696,7 +725,7 @@ if ($('toggleTutorial')) {
   const applyTutorialOpen = (open) => {
     $('tutorialPanel').hidden = !open;
     $('toggleTutorial').setAttribute('aria-expanded', String(open));
-    $('toggleTutorial').textContent = open ? '收起完整教程与架构图 ▴' : '展开完整教程与架构图 ▾';
+    $('toggleTutorial').textContent = tr(open ? 'help.close' : 'help.open');
     try { localStorage.setItem('openfilm_wb_tutorial_open', open ? '1' : '0'); } catch {}
   };
   let initialOpen = false;
@@ -716,7 +745,7 @@ if ($('toggleKfOpts')) {
     const panel = $('kfOpts');
     panel.hidden = !panel.hidden;
     $('toggleKfOpts').setAttribute('aria-expanded', String(!panel.hidden));
-    $('toggleKfOpts').textContent = panel.hidden ? '调整抽帧与音频 ▾' : '收起抽帧与音频 ▴';
+    $('toggleKfOpts').textContent = tr(panel.hidden ? 'keyframes.adjust' : 'keyframes.collapse');
   };
   for (const id of ['kfMinFrames', 'kfMaxFrames', 'kfInterval', 'kfAudio']) {
     $(id).addEventListener('input', updateKfSummary);

@@ -2,6 +2,8 @@ import { handleCors } from './mcp-cors.mjs';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { t } from './i18n/index.mjs';
+import { resolveLocale } from './i18n/node.mjs';
 import { bindSyntheticProject, callProjectTool } from './mcp-project.mjs';
 import { startLocalReview } from './mcp-review.mjs';
 import { mcpOAuthFromEnv, mcpReviewScope, projectReviewScope, projectEndpoint, sessionWindowMs } from './mcp-oauth.mjs';
@@ -34,10 +36,11 @@ const submitTool = {
   inputSchema: planInput, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 };
 
-export function replyProjectGatewayReady(res) {
+export function replyProjectGatewayReady(res, req) {
+  const locale = resolveLocale({ acceptLanguage: req?.headers?.['accept-language'] });
   return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(
-    '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>OpenFilm MCP 网关已就绪</title>' +
-    '<main><h1>OpenFilm MCP 网关已就绪！</h1><p>已完成当前浏览器的 ngrok 访问预热，请关闭此标签页并回到 Gemini 连接 @OpenFilmCut。</p></main></html>');
+    `<!doctype html><html lang="${locale}"><meta charset="utf-8"><title>${t('gateway.title', {}, locale)}</title>` +
+    `<main><h1>${t('gateway.heading', {}, locale)}</h1><p>${t('gateway.ready', {}, locale)}</p></main></html>`);
 }
 
 export async function startLocalMcp(readProject, { submitPlan, submitReview, onValidated, previewImages = [], oauth, publicCatalog = false, persistent = false, autoApply = false, ttlMs = sessionWindowMs, record = () => {} } = {}) {
@@ -74,7 +77,7 @@ export async function startLocalMcp(readProject, { submitPlan, submitReview, onV
       if (req.method !== 'GET') { res.setHeader('allow', 'GET'); return end(405); }
       return res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(oauth.metadata));
     }
-    if (endpoint === projectEndpoint && req.method === 'GET' && req.url === '/') return replyProjectGatewayReady(res);
+    if (endpoint === projectEndpoint && req.method === 'GET' && req.url === '/') return replyProjectGatewayReady(res, req);
     if (req.url !== endpoint) {
       if (req.url === '/') return res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('Use /project/mcp as the MCP Server URL.');
       return end(404);

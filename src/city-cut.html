@@ -2,29 +2,29 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="local-key" content="__KEY__"><title>选择工程 · OpenFilmCut</title>
-<link rel="stylesheet" href="/app.css"><script defer src="/app.js"></script>
+<meta name="local-key" content="__KEY__"><title data-i18n="picker.title">选择工程 · OpenFilmCut</title>
+<link rel="stylesheet" href="/app.css"><script type="module" src="/app.js"></script>
 </head>
 <body>
-<header><div class="wrap nav"><div class="brand"><span class="logo">▶</span> OpenFilmCut <span class="slash">/</span> Gemini 剪辑</div><div class="run"><span class="pill">本机工程</span><button type="button" id="quitWorkbench" class="quit-btn">关闭隧道并退出工作台</button></div></div></header>
+<header><div class="wrap nav"><div class="brand"><span class="logo">▶</span> OpenFilmCut <span class="slash">/</span> Gemini 剪辑</div><div class="run"><select id="locale" aria-label="语言" data-i18n-aria-label="ui.language"><option value="en">English</option><option value="zh-CN" selected>简体中文</option><option value="ja">日本語</option><option value="ko">한국어</option><option value="es">Español</option></select><span class="pill" data-i18n="picker.local">本机工程</span><button type="button" id="quitWorkbench" class="quit-btn" data-i18n="ui.quit">关闭隧道并退出工作台</button></div></div></header>
 <main class="wrap">
-  <div class="intro"><div><h1>选择 OpenFilm 工程</h1>
+  <div class="intro"><div><h1 data-i18n="picker.heading">选择 OpenFilm 工程</h1>
   <p>先在 OpenFilm 中把素材复制到工程，保存后选择整个工程文件夹。剪辑会保存在独立副本里。</p></div></div>
   <p id="error" class="wb-alert" role="alert" hidden></p>
   <section id="recent" hidden class="card monitor">
-    <div class="heading"><h2 id="lastName"></h2><button id="continue">继续上次剪辑</button></div>
+    <div class="heading"><h2 id="lastName"></h2><button id="continue" data-i18n="picker.resume">继续上次剪辑</button></div>
     <p id="lastScope"></p>
   </section>
   <section id="projectsBox" hidden class="card monitor">
-    <div class="heading"><h2>本机 OpenFilm 工程</h2><span class="project-hint">点击卡片一键打开（绝不改动原工程）</span></div>
+    <div class="heading"><h2 data-i18n="picker.localProjects">本机 OpenFilm 工程</h2><span class="project-hint">点击卡片一键打开（绝不改动原工程）</span></div>
     <div id="projects" class="project-cards"></div>
   </section>
   <section class="card monitor">
-    <div class="heading"><h2 id="name">尚未选择工程</h2><button id="choose" disabled>浏览文件夹…</button></div>
+    <div class="heading"><h2 id="name">尚未选择工程</h2><button id="choose" data-i18n="picker.browse" disabled>浏览文件夹…</button></div>
     <div id="options">
       <div class="line">
-        <input id="folderInput" placeholder="直接粘贴或输入工程文件夹地址（Windows 如 D:\OpenFilm\Projects\工程，Mac 如 /Users/.../Movies/OpenFilm/Projects/工程）" autocomplete="off" autocapitalize="off" spellcheck="false" translate="no" aria-label="工程文件夹路径">
-        <button id="applyPath" disabled>确认路径</button>
+        <input id="folderInput" data-i18n-placeholder="picker.pathPlaceholder" data-i18n-aria-label="picker.path" placeholder="直接粘贴或输入工程文件夹地址（Windows 如 D:\OpenFilm\Projects\工程，Mac 如 /Users/.../Movies/OpenFilm/Projects/工程）" autocomplete="off" autocapitalize="off" spellcheck="false" translate="no" aria-label="工程文件夹路径">
+        <button id="applyPath" data-i18n="picker.confirmPath" disabled>确认路径</button>
       </div>
       <p>可直接粘贴路径（支持带引号路径或 film.html 路径），也可点击右上角「浏览文件夹…」在带地址栏的窗口中选择。</p>
       <details class="preview-advanced" id="previewAdvanced">
@@ -32,12 +32,12 @@
         <div class="modes actions"><label><input id="previews" type="checkbox">允许 Gemini 读取视频抽帧预览（实验）</label></div>
         <p>开启后，授权的工程摘要可携带前 6 个视频各 3 张缩略图，取自约 10%、50%、90% 处。原视频与音频文件留在本机。</p>
       </details>
-      <div class="actions"><button id="toggle" disabled>准备副本并打开助手</button></div>
+      <div class="actions"><button id="toggle" data-i18n="picker.prepare" disabled>准备副本并打开助手</button></div>
     </div>
     <div id="session" hidden>
       <p>本次副本保存在 <b id="folder"></b></p>
       <p>工作台仅负责项目选择、连接与切换。Gemini 提交的剪辑与动效方案会自动写入独立副本并直推 OpenFilm 桌面版，预览与编辑统一在 OpenFilm 桌面版进行。</p>
-      <div class="actions"><a id="resume">返回连接工作台 ↗</a><button id="switch">切换项目</button><button id="finish">结束当前副本</button></div>
+      <div class="actions"><a id="resume">返回连接工作台 ↗</a><button id="switch" data-i18n="picker.switch">切换项目</button><button id="finish">结束当前副本</button></div>
     </div>
     <p id="message" role="status"></p>
     <div id="progressBox" class="progress-box" hidden>
@@ -46,7 +46,7 @@
     </div>
   </section>
   <section id="cleanupBox" class="card monitor">
-    <div class="heading"><h2>历史副本空间清理</h2><button id="cleanupCopies" type="button">清理旧临时副本</button></div>
+    <div class="heading"><h2 data-i18n="picker.cleanup">历史副本空间清理</h2><button id="cleanupCopies" type="button" data-i18n="picker.cleanupAction">清理旧临时副本</button></div>
     <p>只清理 7 天前且未在运行、未被「记住授权」引用的临时副本；当前副本、正在使用的副本和最近副本会自动保留。</p>
     <p id="cleanupResult" role="status"></p>
   </section>

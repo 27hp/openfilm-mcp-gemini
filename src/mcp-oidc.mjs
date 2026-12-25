@@ -2,6 +2,8 @@ import { handleCors, allowedOrigin } from './mcp-cors.mjs';
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
+import { t } from './i18n/index.mjs';
+import { resolveLocale } from './i18n/node.mjs';
 import { oidcRuntimeEntry } from './config.mjs';
 import { replyProjectGatewayReady, startLocalMcp } from './mcp-local.mjs';
 import { createMcpOAuth, isDynamicClientId, mcpReadScope, mcpReviewScope, projectReviewScope, projectEndpoint, sessionWindowMs } from './mcp-oauth.mjs';
@@ -316,9 +318,11 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
     store?.clear();
   }
 
-  function interactionPage(res, status, message, receipt, poll = false) {
+  function interactionPage(req, res, status, messageKey, receipt, poll = false) {
+    const locale = resolveLocale({ acceptLanguage: req.headers['accept-language'] });
+    const tr = (key) => t(key, {}, locale);
     const returnLink = receipt && /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(localApprovalUrl ?? '')
-      ? `<p><a href="${localApprovalUrl}/#approve=${receipt}" target="_blank" rel="noopener noreferrer">到本机工作台确认工程授权</a></p>`
+      ? `<p><a href="${localApprovalUrl}/#approve=${receipt}" target="_blank" rel="noopener noreferrer">${tr('oauth.localLink')}</a></p>`
       : '';
     const nonce = poll ? randomBytes(16).toString('base64url') : null;
     const script = nonce ? `<script nonce="${nonce}">(() => {
@@ -339,8 +343,8 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
       'content-type': 'text/html; charset=utf-8', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store',
       'content-security-policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
         + (nonce ? `; script-src 'nonce-${nonce}'; connect-src 'self'` : ''),
-    }).end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>OpenFilm 工程授权</title>
-      <p>${message}</p>${returnLink}${receipt ? '<p>请在本机工作台确认工程授权，完成后此页会自动返回 Gemini。</p>' : ''}${script}</html>`);
+    }).end(`<!doctype html><html lang="${locale}"><meta charset="utf-8"><title>${tr('oauth.title')}</title>
+      <p>${tr(messageKey)}</p>${returnLink}${receipt ? `<p>${tr('oauth.return')}</p>` : ''}${script}</html>`);
   }
 
   async function resolveRegisteredClient(candidateId) {
@@ -401,12 +405,12 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
 
   async function interaction(req, res, id) {
     let entry = intake.get(id);
-    const expired = () => interactionPage(res, 410, '这个授权编号已过期。请回到 Gemini，重新发起连接并核对新编号。');
+    const expired = () => interactionPage(req, res, 410, 'oauth.expired');
     if (entry?.exp <= Date.now()) {
       return expired();
     }
     let details;
-    const denied = () => interactionPage(res, 403, '无法恢复此授权请求。请在同一个浏览器窗口回到 Gemini，重新发起连接。');
+    const denied = () => interactionPage(req, res, 403, 'oauth.denied');
     try { details = await provider.interactionDetails(req, res); } catch { return denied(); }
     const clientMeta = await resolveRegisteredClient(details.params.client_id);
     if (details.uid !== id || !clientMeta || !clientMeta.redirect_uris.includes(details.params.redirect_uri)) {
@@ -419,14 +423,14 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
         const now = Date.now();
         for (const [key, saved] of intake) if (saved.exp + interactionLifetime * 1000 <= now) intake.delete(key);
         const pending = [...intake.values()].filter((item) => item.exp > now && item.state !== 'submitted').length;
-        if (pending >= 8) return interactionPage(res, 429, '本机待确认请求过多。请完成已有请求，或稍后从 Gemini 重试。');
+        if (pending >= 8) return interactionPage(req, res, 429, 'oauth.busy');
         const receipt = randomBytes(8).toString('hex');
         entry = { receipt, exp: details.exp * 1000, state: 'pending' };
         intake.set(id, entry);
         notify({ receipt, redirectUri: details.params.redirect_uri, resource, scope: requiredScope, expiresAt: entry.exp });
       }
       if (entry.state === 'submitted') {
-        return interactionPage(res, 409, '此编号已提交。请查看 Gemini 中的授权结果。如果未返回 Gemini，请从 Gemini 重新发起连接。');
+        return interactionPage(req, res, 409, 'oauth.submitted');
       }
       if (entry.state === 'approved') {
         const generation = authorizationGeneration;
@@ -455,7 +459,10 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
           return denied();
         }
       }
-      return interactionPage(res, 200, projectCopy ? (autoApply ? (remember ? '正在授权本机工作台持续剪辑，切换工程后会自动连接当前副本，最长记住 30 天。通过预检的方案将自动应用到独立副本并推送到 OpenFilm 桌面版。' : '正在等待本机确认本次工程副本的剪辑授权。通过预检的方案将自动应用到独立副本并推送到 OpenFilm 桌面版。') : (remember ? '正在授权本机工作台持续剪辑，切换工程后会自动连接当前副本，最长记住 30 天。可读取、预检和提交待审，应用仍需本机确认。' : '正在等待本机确认本次工程副本的读取、预检和待审提交。不会直接应用剪辑。')) : '正在等待工作台所在电脑的操作者确认。', entry.receipt, true);
+      let messageKey = 'oauth.waitOperator';
+      if (projectCopy && autoApply) messageKey = remember ? 'oauth.waitAutoRemember' : 'oauth.waitAuto';
+      if (projectCopy && !autoApply) messageKey = remember ? 'oauth.waitReviewRemember' : 'oauth.waitReview';
+      return interactionPage(req, res, 200, messageKey, entry.receipt, true);
     }
     return denied();
   }
@@ -488,7 +495,7 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
       if (!req.url?.startsWith('/') || req.url.startsWith('//')) return res.writeHead(400).end();
       const target = new URL(req.url, origin);
       const path = req.url.split('?')[0];
-      if (projectCopy && req.method === 'GET' && req.url === '/') return replyProjectGatewayReady(res);
+      if (projectCopy && req.method === 'GET' && req.url === '/') return replyProjectGatewayReady(res, req);
       let authFailure;
       // Log only known stages, fixed labels and status codes. Never record user input,
       // redirect URLs, request bodies, headers, cookies, codes or token responses.
@@ -562,7 +569,7 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
           const params = target.searchParams;
           const refuse = reason => {
             authFailure = reason;
-            return interactionPage(res,400,'此授权请求与本次连接不匹配。请查看本机 OpenFilm 助手的诊断提示，无需复制或分享地址栏内容。');
+            return interactionPage(req, res, 400, 'oauth.mismatch');
           };
           const clientMeta = await resolveRegisteredClient(params.get('client_id'));
           if (!clientMeta) return refuse('client');

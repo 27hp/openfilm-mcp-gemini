@@ -1,3 +1,6 @@
+import { WorkbenchError } from './i18n/errors.mjs';
+import { t } from './i18n/index.mjs';
+import { currentLocale } from './i18n/node.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -49,17 +52,19 @@ function scanProjects(root) {
 }
 
 async function chooseFolder(initialDir = '') {
+  const locale = currentLocale();
   const startAt = (typeof initialDir === 'string' && initialDir && existsSync(initialDir))
     ? initialDir
     : await defaultProjectsDir();
   if (process.platform === 'darwin') {
     const appleScript = [
       'set startAt to system attribute "OPENFILM_PICK_AT"',
+      'set folderPrompt to system attribute "OPENFILM_PICK_PROMPT"',
       'try',
       '  if startAt is not "" then',
-      '    set picked to choose folder with prompt "OpenFilm - 请选择工程文件夹" default location (POSIX file startAt)',
+      '    set picked to choose folder with prompt folderPrompt default location (POSIX file startAt)',
       '  else',
-      '    set picked to choose folder with prompt "OpenFilm - 请选择工程文件夹"',
+      '    set picked to choose folder with prompt folderPrompt',
       '  end if',
       '  return POSIX path of picked',
       'on error number -128',
@@ -69,7 +74,7 @@ async function chooseFolder(initialDir = '') {
     try {
       const { stdout } = await run('/usr/bin/osascript', ['-e', appleScript], {
         encoding: 'utf8',
-        env: { ...process.env, OPENFILM_PICK_AT: startAt },
+        env: { ...process.env, OPENFILM_PICK_AT: startAt, OPENFILM_PICK_PROMPT: t('folder.prompt', {}, locale) },
       });
       const trimmed = stdout.trim();
       return trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed;
@@ -82,12 +87,12 @@ async function chooseFolder(initialDir = '') {
     '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)',
     'Add-Type -AssemblyName System.Windows.Forms',
     '$dialog = New-Object System.Windows.Forms.OpenFileDialog',
-    "$dialog.Title = 'OpenFilm - 选择工程文件夹（可在顶部地址栏直接输入或粘贴路径）'",
+    '$dialog.Title = $env:OPENFILM_PICK_PROMPT',
     '$dialog.ValidateNames = $false',
     '$dialog.CheckFileExists = $false',
     '$dialog.CheckPathExists = $true',
-    "$dialog.Filter = 'OpenFilm 工程文件夹或 film.html|*.*'",
-    "$dialog.FileName = '选择当前文件夹'",
+    '$dialog.Filter = $env:OPENFILM_PICK_FILTER + "|*.*"',
+    '$dialog.FileName = $env:OPENFILM_PICK_SELECT',
     'if ($env:OPENFILM_PICK_AT -and (Test-Path -LiteralPath $env:OPENFILM_PICK_AT -PathType Container)) { $dialog.InitialDirectory = $env:OPENFILM_PICK_AT }',
     '$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }',
     'try {',
@@ -102,27 +107,33 @@ async function chooseFolder(initialDir = '') {
     ['-NoProfile', '-STA', '-Command', script], {
       windowsHide: false,
       encoding: 'utf8',
-      env: { ...process.env, OPENFILM_PICK_AT: startAt },
+      env: {
+        ...process.env,
+        OPENFILM_PICK_AT: startAt,
+        OPENFILM_PICK_PROMPT: t('folder.windowsTitle', {}, locale),
+        OPENFILM_PICK_FILTER: t('folder.filter', {}, locale),
+        OPENFILM_PICK_SELECT: t('folder.select', {}, locale),
+      },
     });
   return stdout.trim();
 }
 
 export function resolveProjectTarget(rawInput) {
-  if (typeof rawInput !== 'string') throw Error('请输入工程文件夹路径。');
+  if (typeof rawInput !== 'string') throw new WorkbenchError('PROJECT_PATH_REQUIRED');
   let cleaned = rawInput.trim();
   if ((cleaned.startsWith('"') && cleaned.endsWith('"')) || (cleaned.startsWith("'") && cleaned.endsWith("'"))) {
     cleaned = cleaned.slice(1, -1).trim();
   }
   if (/^file:\/\//i.test(cleaned)) {
     try { cleaned = fileURLToPath(cleaned); }
-    catch { throw Error('无法解析该 file:// 路径，请直接粘贴本地文件夹路径。'); }
+    catch { throw new WorkbenchError('PROJECT_FILE_URL_INVALID'); }
   }
   if (!cleaned || !isAbsolute(cleaned)) {
-    throw Error('请输入完整的本地工程文件夹绝对路径（例如 D:\\Projects\\我的工程 或 /Users/你的用户名/Movies/OpenFilm/Projects/我的工程）。');
+    throw new WorkbenchError('PROJECT_PATH_ABSOLUTE');
   }
   let target = resolve(cleaned);
   const st = statSync(target, { throwIfNoEntry: false });
-  if (!st) throw Error('未找到该路径，请检查文件夹地址是否正确。');
+  if (!st) throw new WorkbenchError('PROJECT_PATH_NOT_FOUND');
   if (st.isFile()) {
     if (['id', basename(MEDIA_LINKS)].includes(basename(target).toLowerCase()) && basename(dirname(target)).toLowerCase() === '.openfilm') {
       target = dirname(dirname(target));
@@ -130,7 +141,7 @@ export function resolveProjectTarget(rawInput) {
       target = dirname(target);
     }
   } else if (!st.isDirectory()) {
-    throw Error('所填路径不是有效的工程文件夹。');
+    throw new WorkbenchError('PROJECT_FOLDER_INVALID');
   }
   // If the user pasted a legacy workbench copy path (e.g. data/sessions/review-xxxxxx/...),
   // locate its inner project folder containing film.html directly in place.
@@ -147,13 +158,13 @@ export function resolveProjectTarget(rawInput) {
         }
       } catch { /* fall through */ }
     }
-    throw Error('请选择具体的 OpenFilm 工程文件夹。');
+    throw new WorkbenchError('PROJECT_FOLDER_SPECIFIC');
   }
   if (isInside(target, sessionRoot)) {
-    throw Error('请选择具体的一个 OpenFilm 工程文件夹，不能选择工作台外层父目录。');
+    throw new WorkbenchError('PROJECT_PARENT_FORBIDDEN');
   }
   if (!hasProjectMarker(target)) {
-    throw Error('该文件夹不是已保存的 OpenFilm 工程（未找到 film.html、.openfilm/id 或素材外链清单）。');
+    throw new WorkbenchError('PROJECT_MARKERS_MISSING');
   }
   return { kind: 'source', folder: target, name: basename(target) };
 }
@@ -172,7 +183,7 @@ export async function startCityCut(port = 0, {
   onQuit,
   projectsRoot,
 } = {}) {
-  if (project && copyId) throw Error('请选择一个 OpenFilm 工程目录。');
+  if (project && copyId) throw new WorkbenchError('PROJECT_PICK_ONE');
   let source = project ? resolve(project) : undefined;
   let current;
   let picker;
@@ -231,7 +242,7 @@ export async function startCityCut(port = 0, {
       current.assistant = await serve(control, 0, true);
       const reconnect = allowAutoConnect && autoConnect && canResumeWorkbenchGrant();
       if ((resume || reconnect) && control.tunnelReady()) {
-        if (resume && lastProject()?.binding !== resume.binding) throw Error('工程授权已变化，请重新选择工程。');
+        if (resume && lastProject()?.binding !== resume.binding) throw new WorkbenchError('PROJECT_GRANT_CHANGED');
         await control.command({
           action: 'connect',
           run: control.snapshot().run,
@@ -253,9 +264,9 @@ export async function startCityCut(port = 0, {
       requestQuit();
       return;
     }
-    if (closed || preparing || expected !== selection) throw Error('操作进行中或页面已过期，请刷新。');
+    if (closed || preparing || expected !== selection) throw new WorkbenchError('PICKER_BUSY_OR_STALE');
     if (action === 'finish' && current) {
-      if (current.control?.snapshot().active) throw Error('请在连接助手中先断开连接或结束待审。');
+      if (current.control?.snapshot().active) throw new WorkbenchError('PROJECT_DISCONNECT_FIRST');
       preparing = release();
     } else if (action === 'switch' && current) {
       preparing = (async () => {
@@ -267,10 +278,10 @@ export async function startCityCut(port = 0, {
         source = undefined;
       })();
     } else if (current) {
-      throw Error('请先结束当前工程工作台。');
+      throw new WorkbenchError('PROJECT_CLOSE_FIRST');
     } else if (action === 'resume') {
       const last = lastProject();
-      if (!last || (value !== last.id && value !== last.folder)) throw Error('上次授权已变化，请刷新本机选择页。');
+      if (!last || (value !== last.id && value !== last.folder)) throw new WorkbenchError('PROJECT_LAST_GRANT_CHANGED');
       preparing = prepare(last.previews, last, last.folder || last.id);
     } else if (action === 'choose') {
       preparing = selectFolder(source || '').then((folder) => {
@@ -291,16 +302,16 @@ export async function startCityCut(port = 0, {
         const matchedLast = autoConnect && last && (last.folder === source || last.id === source) ? last : undefined;
         preparing = prepare(matchedLast ? matchedLast.previews : previews, matchedLast, source);
       } else {
-        throw Error('请先选择或输入 OpenFilm 工程路径。');
+        throw new WorkbenchError('PROJECT_PICK_OR_PASTE');
       }
     } else {
-      throw Error('请先选择 OpenFilm 工程。');
+      throw new WorkbenchError('PROJECT_SELECT_FIRST');
     }
     try { await preparing; }
     catch (error) {
-      if (error.code === 'ENOSPC') throw Error('磁盘空间不足，无法准备工程。');
-      if (/^[\u4e00-\u9fff]/.test(error.message)) throw error;
-      throw Error('无法准备工程。请核对工程文件、OpenFilm 版本与磁盘权限。');
+      if (error.code === 'ENOSPC') throw new WorkbenchError('PROJECT_DISK_FULL');
+      if (error instanceof WorkbenchError || /^\p{Script=Han}/u.test(error.message)) throw error;
+      throw new WorkbenchError('PROJECT_PREPARE_FAILED');
     } finally { preparing = undefined; }
   }
 

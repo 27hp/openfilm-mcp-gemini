@@ -1,3 +1,6 @@
+import { WorkbenchError, errorDetails } from './i18n/errors.mjs';
+import { normalizeLocale, t } from './i18n/index.mjs';
+import { resolveLocale, setLocale, withLocale } from './i18n/node.mjs';
 import { verifiedCloudflared } from './cloudflared.mjs';
 import { fork } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -20,9 +23,9 @@ const empty = () => ({ phase: 'idle', calls: Object.fromEntries(tools.map(t => [
   token: false, catalog: false, authenticatedList: false, denied: 0 });
 function launch(reviewMode = false, trailerMode = false, creativeMode = false, provider = 'cloudflare', fresh = false, remember = false) {
   if (!SUPPORTED_OPENFILM_VERSIONS.includes(readOpenfilmVersion()) || !runtimes().ffmpegDir)
-    throw new Error('请检查 OpenFilm 0.5.7 或 0.5.8 和随附的 ffmpeg。');
+    throw new WorkbenchError('OPENFILM_FFMPEG_REQUIRED');
   if (!existsSync(oidcRuntimeEntry()))
-    throw new Error('本机缺少联调依赖 oidc-provider，请查看工作台说明。');
+    throw new WorkbenchError('OIDC_PROVIDER_MISSING');
   if (provider === 'ngrok') checkAgent();
   const exe = provider === 'ngrok' ? null : verifiedCloudflared();
   return fork(join(WORKBENCH_ROOT, 'src/mcp-oidc-cli.mjs'),
@@ -146,21 +149,21 @@ export function controller(spawnWorker = launch, save = () => {}, storage = {for
   }
   function command({ action, value, run, provider = 'cloudflare', fresh = false, remember = false }) {
     if (action === 'forget') {
-      if (child || run !== state.run) throw Error('请先断开并刷新页面。');
+      if (child || run !== state.run) throw new WorkbenchError('DISCONNECT_AND_REFRESH');
       storage.forgetGrants();
       state = { ...empty(), forgotten:true };
       persist();
       return;
     }
     if (['start','startReview','startTrailer','startCreative'].includes(action)) {
-      if (child || run !== state.run) throw new Error('本轮仍在运行或页面已过期，请刷新。');
+      if (child || run !== state.run) throw new WorkbenchError('RUN_BUSY_OR_STALE');
       const creativeMode = action === 'startCreative';
       const trailerMode = creativeMode || action === 'startTrailer';
       const reviewMode = action !== 'start';
       if (!['cloudflare','ngrok'].includes(provider) || typeof fresh !== 'boolean' || (fresh && provider !== 'ngrok'))
-        throw new Error('请选择可用的连接方式。');
+        throw new WorkbenchError('CONNECTION_METHOD_REQUIRED');
       if (typeof remember !== 'boolean' || (remember && !(creativeMode && (provider === 'ngrok' || storage.project))))
-        throw Error('仅固定地址的 TrailerVerify 自由剪辑可记住授权。');
+        throw new WorkbenchError('TRAILER_GRANT_FIXED_URL_REQUIRED');
       const worker = spawnWorker(reviewMode, trailerMode, creativeMode, provider, fresh, remember);
       child = worker;
       state = { ...empty(), reviewMode, trailerMode, creativeMode, provider, remember, phase: 'starting', run: randomBytes(8).toString('hex') };
@@ -183,7 +186,7 @@ export function controller(spawnWorker = launch, save = () => {}, storage = {for
       });
       return;
     }
-    if (!child || !run || run !== state.run) throw new Error('联调已结束或已切换，请刷新。');
+    if (!child || !run || run !== state.run) throw new WorkbenchError('RUN_ENDED_OR_CHANGED');
     if (action === 'stop') return stop();
     if (['openEditor','openDesktop','undoLast'].includes(action) && state.reviewMode && ['oauth_ready','local_review'].includes(state.phase)) {
       send({ type: action });
@@ -194,33 +197,36 @@ export function controller(spawnWorker = launch, save = () => {}, storage = {for
       send({ value: 'approve-pending' });
       return;
     }
-    if (typeof value !== 'string') throw new Error('缺少输入。');
+    if (typeof value !== 'string') throw new WorkbenchError('INPUT_REQUIRED');
     if (action === 'redirect' && state.phase === 'awaiting_redirect') {
       let uri;
-      try { uri = geminiRedirect(value.trim()); } catch { throw new Error('请复制 Gemini 的完整 Redirect URI。'); }
+      try { uri = geminiRedirect(value.trim()); } catch { throw new WorkbenchError('GEMINI_REDIRECT_REQUIRED'); }
       state.phase = 'activating';
       send({ value: uri });
       return;
     }
     if (action === 'approve' && state.phase === 'oauth_ready' && state.pending && state.approval !== 'checking') {
       const code = value.trim().match(/^(?:核对编号\s*)?([0-9a-f]{16})$/)?.[1];
-      if (!code) throw new Error('请粘贴授权页上的 16 位核对编号。');
+      if (!code) throw new WorkbenchError('APPROVAL_CODE_REQUIRED');
       state.approval = 'checking';
       send({ value: 'approve ' + code });
       return;
     }
-    throw new Error('此步骤已完成或尚未就绪。');
+    throw new WorkbenchError('STEP_NOT_READY');
   }
   return { command, snapshot: () => ({ ...state, ngrokReady:hasNgrok(), stored:isSupportedHostPlatform() && storage.hasGrants(), active: !!child }), async close() { stop(); await exited; } };
 }
 
-export async function serve(control, listenPort = port, projectPage = false) {
+export async function serve(control, listenPort = port, projectPage = false, { settingsDir } = {}) {
   const key = randomBytes(24).toString('hex');
   const dir = join(WORKBENCH_ROOT, 'src');
   const base = projectPage === 'picker' ? 'city-cut' : projectPage ? 'project-assistant' : 'gemini-assistant';
   const files = new Map([['/', ['text/html', readFileSync(join(dir, base+'.html'), 'utf8').replace('__KEY__', key).replace('__TRAILER_OPS__', JSON.stringify(trailerOps(9)))]],
     ['/app.js', ['text/javascript', readFileSync(join(dir, base+'.js'))]],
-    ['/app.css', ['text/css', readFileSync(join(dir, 'gemini-assistant.css'))]]]);
+    ['/app.css', ['text/css', readFileSync(join(dir, 'gemini-assistant.css'))]],
+    ['/i18n.js', ['text/javascript', readFileSync(join(dir, 'i18n/index.mjs'))]],
+    ['/locales/en.mjs', ['text/javascript', readFileSync(join(dir, 'i18n/locales/en.mjs'))]],
+    ['/locales/zh-CN.mjs', ['text/javascript', readFileSync(join(dir, 'i18n/locales/zh-CN.mjs'))]]]);
   let host;
   const server = createServer({ requestTimeout: 6000, headersTimeout: 4000 }, async (req,res) => {
     res.setHeader('cache-control','no-store');
@@ -229,10 +235,28 @@ export async function serve(control, listenPort = port, projectPage = false) {
     res.setHeader('x-content-type-options','nosniff');
     const reply = (code, obj) => res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' }).end(JSON.stringify(obj));
     if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== 'http://' + host)) return reply(403, {});
+    const locale = resolveLocale({ acceptLanguage: req.headers['accept-language'], settingsDir });
     const file = files.get(req.url);
-    if (file && req.method === 'GET') return res.writeHead(200, { 'content-type': file[0] + '; charset=utf-8' }).end(file[1]);
+    if (file && req.method === 'GET') {
+      if (req.url === '/i18n.js') {
+        res.setHeader('vary', 'Sec-Fetch-Mode');
+        // Plain script tags load the same ESM API asynchronously via a same-origin import.
+        if (req.headers['sec-fetch-mode'] === 'no-cors') {
+          return res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' })
+            .end("globalThis.openfilmI18n = import('/i18n.js');");
+        }
+      }
+      const content = req.url === '/' ? file[1].replace(/<html lang="[^"]+">/, `<html lang="${locale}">`) : file[1];
+      return res.writeHead(200, { 'content-type': file[0] + '; charset=utf-8' }).end(content);
+    }
+    function status(activeLocale) {
+      const state = withLocale(activeLocale, () => control.snapshot());
+      if (state.error instanceof WorkbenchError) return { ...state, ...errorDetails(state.error, activeLocale), locale: activeLocale };
+      if (state.errorCode) return { ...state, error: t(state.errorCode, state.errorParams, activeLocale), locale: activeLocale };
+      return { ...state, locale: activeLocale };
+    }
     if (req.headers['x-local-key'] !== key) return reply(403, {});
-    if (req.method === 'GET' && req.url === '/status') return reply(200, control.snapshot());
+    if (req.method === 'GET' && req.url === '/status') return reply(200, status(locale));
     if (req.method !== 'POST' || req.url !== '/control') return reply(404, {});
     if (req.headers.origin !== 'http://' + host || req.headers['content-type'] !== 'application/json') return reply(403, {});
     try {
@@ -240,15 +264,24 @@ export async function serve(control, listenPort = port, projectPage = false) {
       req.setEncoding('utf8');
       for await (const chunk of req) {
         raw += chunk;
-        if (raw.length > (projectPage ? 256*1024 : 2048)) return reply(413, {error:'请求过大。'});
+        if (raw.length > (projectPage ? 256*1024 : 2048)) return reply(413, errorDetails(new WorkbenchError('REQUEST_TOO_LARGE', {}, locale), locale));
       }
       let command;
       try { command = JSON.parse(raw); } catch { return reply(400, {}); }
       if (!command || typeof command.action !== 'string') return reply(400, {});
       if(raw.length>2048 && command.action!=='pastePlan') return reply(413,{});
-      try { await control.command(command); }
-      catch (err) { return reply(409, { error: /^[\u4e00-\u9fff]/.test(err.message) ? err.message : '操作失败，请检查运行环境。' }); }
-      return reply(200, control.snapshot());
+      try {
+        if (command.action === 'setLocale') {
+          const value = normalizeLocale(command.value);
+          if (!value) throw new WorkbenchError('LOCALE_UNSUPPORTED', {}, locale);
+          let saved;
+          try { saved = setLocale(value, { settingsDir }); }
+          catch { throw new WorkbenchError('LOCALE_SAVE_FAILED', {}, locale); }
+          return reply(200, status(saved));
+        }
+        await withLocale(locale, () => control.command(command));
+      } catch (err) { return reply(409, errorDetails(err, locale)); }
+      return reply(200, status(locale));
     } catch { if (!res.headersSent) return reply(400, {}); }
   });
   await new Promise((resolve,reject) => { server.once('error',reject); server.listen(listenPort,'127.0.0.1',resolve); });
@@ -260,14 +293,14 @@ export async function serve(control, listenPort = port, projectPage = false) {
 
 export async function resumeConnection(url, page) {
   const key = page.match(/name="local-key" content="([a-f0-9]{48})"/)?.[1];
-  if (!key || !/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) throw Error('未找到本机助手。');
+  if (!key || !/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) throw new WorkbenchError('LOCAL_ASSISTANT_NOT_FOUND');
   const request = async command => {
     const res = await fetch(url+(command?'/control':'/status'),{
       method:command?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(4000),
       headers:{'x-local-key':key,origin:url,'content-type':'application/json'},
       body:command && JSON.stringify(command),
     });
-    if (!res.ok) throw Error('未能自动连接。');
+    if (!res.ok) throw new WorkbenchError('AUTO_CONNECT_FAILED');
     return res.json();
   };
   const state = await request();

@@ -7,6 +7,8 @@ import { verifiedCloudflared } from './cloudflared.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { t } from './i18n/index.mjs';
+import { resolveLocale } from './i18n/node.mjs';
 import { assertInsideWorkbench, WORKBENCH_ROOT, dataPaths } from './config.mjs';
 import { inspectStudio } from './studio.mjs';
 import { forgetGrants } from './remember-grant.mjs';
@@ -419,7 +421,7 @@ try {
       if (kind) res.once('finish', () => diagnostic({ at: new Date().toISOString(), stage: kind, status: res.statusCode }));
       if (handleCors(req,res)) return;
       if (Date.now() >= stopAt) return res.writeHead(403).end();
-      if (projectCopy && req.method === 'GET' && req.url === '/') return replyProjectGatewayReady(res);
+      if (projectCopy && req.method === 'GET' && req.url === '/') return replyProjectGatewayReady(res, req);
       if (urlPath === '/reg') {
         if (req.method !== 'POST' || req.url !== '/reg') return res.writeHead(405, { allow: 'POST' }).end();
         const parsed = await readRegistrationRequest(req, baseClientId);
@@ -466,19 +468,21 @@ try {
           return gate.dispatch(req,res);
         }
         const hint = projectCopy && values.existing && projectRedirectHint(params, origin+endpoint);
+        const locale = resolveLocale({ acceptLanguage: req.headers['accept-language'] });
+        const tr = (key) => t(key, {}, locale);
         const guidance = hint
-          ? `<p>仅在你刚刚从 Gemini 的 OpenFilmCut 主动点击连接时继续。请核对后只复制下方 Google 回调地址。</p>
-             <input readonly size="78" aria-label="Google 回调地址" value="${hint}">
-             <p>点输入框，按 Ctrl+A、Ctrl+C。粘贴到本机工程助手第一步，点「提交回调」。回调提交不会自动授权。</p>`
-          : '<p>请保留本页。回到 Gemini 的连接器设置，展开 Other settings → Show more，点 Copy redirect URI。在本机助手第一步粘贴并点「提交回调」。</p>';
+          ? `<p>${tr('callback.verify')}</p>
+             <input readonly size="78" aria-label="${tr('callback.uri')}" value="${hint}">
+             <p>${tr('callback.copy')}</p>`
+          : `<p>${tr('callback.manual')}</p>`;
         return res.writeHead(409, {
           'content-type':'text/html; charset=utf-8', 'referrer-policy':'no-referrer',
           'content-security-policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-        }).end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>请先提交 Gemini 回调</title>
-          <h1>还差一步，先提交 Gemini 回调</h1>
+        }).end(`<!doctype html><html lang="${locale}"><meta charset="utf-8"><title>${tr('callback.title')}</title>
+          <h1>${tr('callback.heading')}</h1>
           ${guidance}
-          <p>看到「回调已接受」后，回到本页按 Ctrl+R 刷新，继续核对编号。</p>
-          <p>如果本次请求已过期，请从 Gemini 重新点 Connect。请勿分享本页完整网址。</p></html>`);
+          <p>${tr('callback.refresh')}</p>
+          <p>${tr('callback.retry')}</p></html>`);
       }
       // Gemini discovers the OAuth server + registration_endpoint as soon as its URL is typed.
       if (['/.well-known/oauth-authorization-server','/.well-known/openid-configuration'].includes(req.url) && req.method === 'GET') {

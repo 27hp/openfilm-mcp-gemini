@@ -5,6 +5,8 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { inflateRawSync } from 'node:zlib';
+import { WorkbenchError, errorDetails } from './i18n/errors.mjs';
+import { currentLocale } from './i18n/node.mjs';
 import { assertInsideWorkbench, WORKBENCH_ROOT, workbenchSettingsDir } from './config.mjs';
 import { geminiRedirect } from './mcp-oidc.mjs';
 import {
@@ -656,10 +658,12 @@ export function openNgrokCredentialDialog({
   root = WORKBENCH_ROOT,
   spawnFn = spawn,
 } = {}) {
+  const locale = currentLocale();
+  const failure = (code, errorCode) => ({ ok: false, code, ...errorDetails(new WorkbenchError(errorCode, {}, locale), locale) });
   const isWindows = platform === 'win32';
   const isMac = platform === 'darwin';
   if (!isWindows && !isMac) {
-    return Promise.resolve({ ok: false, code: 'unsupported_platform', error: '当前系统不支持本机安全凭据配置。' });
+    return Promise.resolve(failure('unsupported_platform', 'NGROK_CREDENTIAL_UNSUPPORTED'));
   }
   const script = join(root, 'scripts', isWindows ? 'configure-ngrok.ps1' : 'configure-ngrok-mac.sh');
   const command = isWindows
@@ -668,7 +672,11 @@ export function openNgrokCredentialDialog({
   const args = isWindows
     ? ['-NoProfile', '-STA', '-File', script]
     : [script, '--dialog-only'];
-  const launchFailed = { ok: false, code: 'launch_failed', error: '无法打开本机安全输入框。' };
+  const launchFailed = failure('launch_failed', 'NGROK_DIALOG_FAILED');
+  const env = { OPENFILM_LOCALE: locale };
+  for (const name of ['SystemRoot', 'WINDIR', 'PATH', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL']) {
+    if (process.env[name] !== undefined) env[name] = process.env[name];
+  }
   return new Promise((resolve) => {
     let child;
     try {
@@ -676,6 +684,7 @@ export function openNgrokCredentialDialog({
         cwd: root,
         windowsHide: true,
         stdio: 'ignore',
+        env,
       });
     } catch {
       resolve(launchFailed);
@@ -685,7 +694,7 @@ export function openNgrokCredentialDialog({
     child.once('exit', (code) => {
       if (code === 0) return resolve({ ok: true });
       if (code === 2) return resolve({ ok: false, code: 'cancelled' });
-      resolve({ ok: false, code: 'setup_failed', error: '未能保存 ngrok Authtoken，请检查本机安全输入与系统安全存储后重试。' });
+      resolve(failure('setup_failed', 'NGROK_CREDENTIAL_SAVE_FAILED'));
     });
     child.unref();
   });
