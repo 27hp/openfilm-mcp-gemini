@@ -192,7 +192,7 @@ export async function startLocalOidcGate(port = 0) {
   };
 }
 
-export async function activateLocalOidc({ gate, readProject, submitReview, onValidated, previewImages, origin, redirectUri, ttlMs = sessionWindowMs, remember = false, projectCopy = false, autoApply = false, dynamicRegistration = false, binding, storeDir, localApprovalUrl, notify = () => {}, record, trace = () => {} }) {
+export async function activateLocalOidc({ gate, readProject, submitReview, onValidated, previewImages, origin, redirectUri, ttlMs = sessionWindowMs, remember = false, projectCopy = false, autoApply = false, dynamicRegistration = false, binding, storeDir, legacyDirs = [], localApprovalUrl, notify = () => {}, record, trace = () => {} }) {
   if (projectCopy && (!submitReview || (remember && (!storeDir || !/^[a-f0-9]{64}$/.test(binding))))) throw Error('工程授权必须绑定独立副本。');
   // Gemini keeps the original scope on reconnect. Never borrow the test registration.
   const clientId = projectCopy ? 'openfilm-project' : 'openfilm-synthetic';
@@ -222,11 +222,22 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
   const cutoff = Date.now() + ttlMs;
   const remaining = max => Math.max(1, Math.min(max, Math.floor((cutoff - Date.now()) / 1000)));
   const grantTarget = projectCopy ? binding : 'TrailerVerify/creative/v1';
+  const resolveClient = (candidateId) => {
+    if (!dynamicRegistration || !isDynamicClientId(clientId, candidateId)) return undefined;
+    for (const redirects of [[redirectUri], []]) {
+      const parsed = parseDynamicRegistration({ redirect_uris: redirects }, clientId);
+      if (parsed.metadata.client_id === candidateId) {
+        return { ...parsed.metadata, redirect_uris: [redirectUri] };
+      }
+    }
+    return undefined;
+  };
   const store = remember
     ? await openGrantStore(
       [origin, dynamicRegistration ? 'dcr-v1' : redirectUri, clientId, requiredScope, grantTarget],
       storeDir,
       dynamicRegistration ? [origin, redirectUri, clientId, requiredScope, grantTarget] : null,
+      { legacyDirs, resolveClient },
     )
     : null;
   const config = {

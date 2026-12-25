@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, join, resolve } from 'node:path';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { assertInsideWorkbench, WORKBENCH_ROOT, workbenchSettingsDir } from './config.mjs';
 import { canResume, forgetGrants, hasGrants } from './remember-grant.mjs';
 import { projectCopyInfo } from './project-copy.mjs';
@@ -21,10 +21,28 @@ export function projectGrantDir(id) {
   return local(id);
 }
 
+export function legacyProjectGrantDirs() {
+  let entries;
+  try { entries = readdirSync(root(), { withFileTypes: true }); }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  const dirs = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !isCopyId(entry.name)) continue;
+    const dir = projectGrantDir(entry.name);
+    if (!hasGrants(dir)) continue;
+    let mtimeMs = 0;
+    try { mtimeMs = statSync(join(dir, 'grants.db'), { throwIfNoEntry: false })?.mtimeMs ?? 0; } catch {}
+    dirs.push({ dir, mtimeMs });
+  }
+  return dirs
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .map((item) => item.dir);
+}
+
 export const workbenchGrantDir = () => local('global-v1');
 export const workbenchBinding = () => hash(['OpenFilmCut/workbench-v1', WORKBENCH_ROOT]);
-export const hasWorkbenchGrant = () => hasGrants(workbenchGrantDir());
-export const canResumeWorkbenchGrant = () => canResume(workbenchGrantDir());
+export const hasWorkbenchGrant = () => hasGrants(workbenchGrantDir()) || legacyProjectGrantDirs().length > 0;
+export const canResumeWorkbenchGrant = () => canResume(workbenchGrantDir()) || legacyProjectGrantDirs().some((dir) => canResume(dir));
 
 export function forgetWorkbenchGrant() {
   forgetGrants(workbenchGrantDir());

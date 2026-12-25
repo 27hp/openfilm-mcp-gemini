@@ -42,7 +42,7 @@ export function canResume(dir = folder()) {
   } catch { return false; } finally { db?.close(); }
 }
 
-export async function openGrantStore(binding, dir = folder(), fallbackBinding = null) {
+export async function openGrantStore(binding, dir = folder(), fallbackBinding = null, { legacyDirs = [], resolveClient = null } = {}) {
   const { createMemoryAdapter } = await import(pathToFileURL(oidcRuntimeEntry('adapters/memory_adapter.js')).href);
   const transient = createMemoryAdapter();
   const namespace = hash(JSON.stringify(binding));
@@ -87,6 +87,56 @@ export async function openGrantStore(binding, dir = folder(), fallbackBinding = 
     db.prepare('DELETE FROM grants WHERE owner=?').run(lookup('Grant',id));
     if (fallbackNamespace) db.prepare('DELETE FROM grants WHERE owner=?').run(lookup('Grant',id,fallbackNamespace));
   };
+  const hasResumable = () => !!db.prepare(`SELECT 1 FROM grants r JOIN grants g ON g.id=r.owner
+    WHERE r.kind='RefreshToken' AND g.kind='Grant' AND min(r.expiry,g.expiry)>? LIMIT 1`).get(Date.now());
+  if (!hasResumable() && Array.isArray(legacyDirs) && legacyDirs.length) {
+    const now = Date.now();
+    for (const legacyDir of legacyDirs) {
+      if (!legacyDir || legacyDir === dir || !canResume(legacyDir)) continue;
+      let legacyKey;
+      let legacyDb;
+      try {
+        legacyKey = ensureGrantMasterKey(legacyDir);
+        if (legacyKey.length !== 32) continue;
+        legacyDb = new DatabaseSync(localFile(legacyDir, 'grants.db'), { readOnly: true });
+        const rows = legacyDb.prepare('SELECT id, expiry, value, kind FROM grants WHERE expiry > ?').all(now);
+        const decoded = [];
+        for (const row of rows) {
+          const b = Buffer.from(row.value);
+          if (b.length < 28) continue;
+          const decipher = createDecipheriv('aes-256-gcm', legacyKey, b.subarray(0, 12));
+          decipher.setAAD(Buffer.from(row.id));
+          decipher.setAuthTag(b.subarray(12, 28));
+          const payload = JSON.parse(Buffer.concat([decipher.update(b.subarray(28)), decipher.final()]).toString('utf8'));
+          const model = row.kind === 'used' ? payload?.kind : row.kind;
+          if (!durable.has(model)) continue;
+          const itemId = model === 'Client' ? payload?.client_id : payload?.jti;
+          if (typeof itemId !== 'string' || !itemId) continue;
+          if (model !== 'Grant' && model !== 'Client' && (typeof payload?.grantId !== 'string' || !payload.grantId)) continue;
+          decoded.push({ model, itemId, payload, expiry: row.expiry });
+        }
+        const grantIds = new Set(decoded.filter((item) => item.model === 'Grant').map((item) => item.itemId));
+        const hasLiveRefresh = decoded.some((item) => item.model === 'RefreshToken' && !item.payload.consumed && grantIds.has(item.payload.grantId));
+        if (!hasLiveRefresh) continue;
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          for (const item of decoded) {
+            put(item.model, item.itemId, item.payload, item.expiry);
+          }
+          db.exec('COMMIT');
+        } catch (err) {
+          db.exec('ROLLBACK');
+          throw err;
+        }
+        if (hasResumable()) break;
+      } catch {
+        // Ignore unreadable legacy grant stores without logging sensitive fields.
+      } finally {
+        legacyDb?.close();
+        legacyKey?.fill(0);
+      }
+    }
+  }
   const adapter = model => {
     const memory = transient(model);
     if (!durable.has(model)) {
@@ -102,7 +152,10 @@ export async function openGrantStore(binding, dir = folder(), fallbackBinding = 
           await memory.upsert(id, payload, grantSeconds);
         },
         async find(id) {
-          return (await memory.find(id)) ?? get('Client', id)?.payload;
+          const found = (await memory.find(id)) ?? get('Client', id)?.payload;
+          if (found) return found;
+          if (resolveClient && hasResumable()) return resolveClient(id);
+          return undefined;
         },
         async destroy(id) {
           await memory.destroy(id);

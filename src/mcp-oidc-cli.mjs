@@ -12,7 +12,7 @@ import { resolveLocale } from './i18n/node.mjs';
 import { assertInsideWorkbench, WORKBENCH_ROOT, dataPaths } from './config.mjs';
 import { inspectStudio } from './studio.mjs';
 import { forgetGrants } from './remember-grant.mjs';
-import { projectBinding, workbenchBinding, workbenchGrantDir, canResumeWorkbenchGrant, saveLastProject } from './project-grant.mjs';
+import { projectBinding, workbenchBinding, workbenchGrantDir, legacyProjectGrantDirs, canResumeWorkbenchGrant, saveLastProject } from './project-grant.mjs';
 import { replyProjectGatewayReady } from './mcp-local.mjs';
 import { activateLocalOidc, geminiRedirect, projectRedirectHint, loadOidcProvider, readRegistrationRequest, replyDynamicRegistration, startLocalOidcGate } from './mcp-oidc.mjs';
 import { mcpReadScope, mcpReviewScope, projectReviewScope, projectEndpoint, sessionWindowMs } from './mcp-oauth.mjs';
@@ -527,7 +527,7 @@ try {
     try {
       session = await activateLocalOidc({ gate, readProject, previewImages, origin, redirectUri, projectCopy, autoApply, dynamicRegistration: true, remember:values.remember, ttlMs: stopAt - Date.now(),
         ...(assistant && { localApprovalUrl: process.env.OPENFILM_LOCAL_APPROVAL_URL || 'http://127.0.0.1:47839' }),
-        ...(continuous && {binding:workbenchBinding(),storeDir:workbenchGrantDir()}),
+        ...(continuous && {binding:workbenchBinding(),storeDir:workbenchGrantDir(),legacyDirs:legacyProjectGrantDirs()}),
         notify: ({ receipt, scope, expiresAt }) => assistant ? report({ type: 'pending', expiresAt }) : terminal.notify(`待确认编号 ${receipt} · ${scope}`),
         record: diagnostic, trace: diagnostic, submitReview: correction?.submit ?? review?.submit,
         onValidated: correction?.onValidated,

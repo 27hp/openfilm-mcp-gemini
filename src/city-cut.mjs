@@ -179,6 +179,7 @@ export async function startCityCut(port = 0, {
   copyId,
   autoApply = !worker,
   autoConnect = !worker,
+  autoStartTunnel = !worker,
   openFolder,
   onQuit,
   projectsRoot,
@@ -240,7 +241,7 @@ export async function startCityCut(port = 0, {
       });
       current.control = control;
       current.assistant = await serve(control, 0, true);
-      const reconnect = allowAutoConnect && autoConnect && canResumeWorkbenchGrant();
+      const reconnect = allowAutoConnect && autoConnect && (canResumeWorkbenchGrant() || autoStartTunnel);
       if ((resume || reconnect) && control.tunnelReady()) {
         if (resume && lastProject()?.binding !== resume.binding) throw new WorkbenchError('PROJECT_GRANT_CHANGED');
         await control.command({

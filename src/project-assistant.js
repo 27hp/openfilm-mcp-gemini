@@ -122,11 +122,14 @@ function renderFirstBindGuide(s) {
   }
   box.hidden = false;
 
+  const tokenRejected = !s.token && (s.http?.token === 400 || s.http?.authenticatedRequest === 401);
+  const needsRelink = !fullyBound && (tokenRejected || (!!s.reused && !s.token));
+  const pendingNow = ready && !!s.pending && s.pending > Date.now();
   const connected = !!s.active && (!!s.url || waiting || ready || !!s.token);
-  const registered = !!s.active && (ready || !!s.token);
+  const registered = !!s.active && (ready || !!s.token) && !needsRelink;
   setBindSub('bindSub1', 1, connected || fullyBound ? 'done' : (!closed ? 'active' : ''));
-  setBindSub('bindSub2', 2, registered || fullyBound ? 'done' : (waiting ? 'active' : ''));
-  setBindSub('bindSub3', 3, fullyBound ? 'done' : (registered ? 'active' : ''));
+  setBindSub('bindSub2', 2, registered || fullyBound ? 'done' : (waiting || needsRelink ? 'active' : ''));
+  setBindSub('bindSub3', 3, fullyBound ? 'done' : (pendingNow || registered ? 'active' : ''));
 
   const badge = $('firstBindBadge');
   const summary = $('firstBindSummary');
@@ -144,8 +147,8 @@ function renderFirstBindGuide(s) {
     summary.textContent = tr('bind.summarySync');
   } else if (ready && !s.token) {
     badge.className = 'bind-badge active';
-    badge.textContent = tr(s.reused ? 'bind.badgeRelink' : 'bind.badgeRegistered');
-    summary.textContent = tr(s.reused ? 'bind.summaryRelink' : 'bind.summaryRegistered');
+    badge.textContent = tr(s.reused || tokenRejected ? 'bind.badgeRelink' : 'bind.badgeRegistered');
+    summary.textContent = tr(tokenRejected ? 'bind.summaryTokenRejected' : s.reused ? 'bind.summaryRelink' : 'bind.summaryRegistered');
   } else if (waiting) {
     badge.className = 'bind-badge active';
     badge.textContent = tr('bind.badgeWaiting');
@@ -157,7 +160,7 @@ function renderFirstBindGuide(s) {
   }
 
   if (!userToggledBindBox) {
-    box.open = !fullyBound && !resumedReady && !s.reused && !closed;
+    box.open = !fullyBound && !resumedReady && !closed;
   }
 }
 
@@ -602,18 +605,21 @@ function render(s) {
   else $('ngrokRoot').removeAttribute('href');
   $('connect').href = 'https://gemini.google.com/customize/connectors';
 
-  document.querySelector('#one h2').textContent = tr(s.resumed && s.token ? 'steps.connected' : s.reused ? 'steps.relink' : 'steps.connectProject');
+  const tokenRejected = !s.token && (s.http?.token === 400 || s.http?.authenticatedRequest === 401);
+  document.querySelector('#one h2').textContent = tr(s.resumed && s.token ? 'steps.connected' : (s.reused || tokenRejected) ? 'steps.relink' : 'steps.connectProject');
   $('guide').textContent = s.problem || (closed || local
     ? tr('steps.guideClosed')
     : needsSync
       ? tr('steps.syncHint')
       : s.token
         ? tr('steps.guideAuthorized')
-        : ready
-          ? tr(s.reused ? 'steps.guideReused' : 'steps.guideReadyCallback')
-          : waiting
-            ? tr('steps.guideWaiting')
-            : tr(continuous ? 'steps.guideIdleContinuous' : autoApply ? 'steps.guideIdleAuto' : 'steps.guideIdleSingle'));
+        : tokenRejected
+          ? tr('steps.guideTokenRejected')
+          : ready
+            ? tr(s.reused ? 'steps.guideReused' : 'steps.guideReadyCallback')
+            : waiting
+              ? tr('steps.guideWaiting')
+              : tr(continuous ? 'steps.guideIdleContinuous' : autoApply ? 'steps.guideIdleAuto' : 'steps.guideIdleSingle'));
 
   const pendingNow = ready && s.pending && s.pending > Date.now();
   const receipt = pendingReceipt();
@@ -656,7 +662,6 @@ function render(s) {
         : tr(approvalKey || 'steps.authPrompt');
 
   if (s.reused) {
-    $('setup').hidden = true;
     if (s.token) {
       $('auth').textContent = needsSync
         ? tr('steps.syncHint')

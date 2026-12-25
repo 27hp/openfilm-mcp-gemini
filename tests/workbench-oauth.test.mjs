@@ -9,7 +9,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { WORKBENCH_ROOT } from '../src/config.mjs';
 import { startCityCut } from '../src/city-cut.mjs';
 import { parseDynamicRegistration } from '../src/mcp-oidc.mjs';
-import { lastProject, workbenchGrantDir, canResumeWorkbenchGrant, projectGrantDir } from '../src/project-grant.mjs';
+import { projectReviewScope } from '../src/mcp-oauth.mjs';
+import { lastProject, workbenchBinding, workbenchGrantDir, legacyProjectGrantDirs, canResumeWorkbenchGrant, projectBinding, projectGrantDir } from '../src/project-grant.mjs';
+import { canResume, grantSeconds, openGrantStore } from '../src/remember-grant.mjs';
 import { verifiedCloudflared } from '../src/cloudflared.mjs';
 import { authorizeLoopback } from './loopback-client.mjs';
 import { launchBrowser, makeMedia } from './helpers.mjs';
@@ -231,6 +233,87 @@ test('workbench OAuth: ngrok collision, empty DCR, local approval, switch, refre
     assert.equal((await fetch(fresh+endpoint,{headers:{authorization:'Bearer '+token}})).status,401);
   const auth=await fetch(fresh+'/auth?'+query,{redirect:'manual'});
   assert.match(auth.headers.get('location'),/\/interaction\//);
+});
+
+test('legacy review-* grants without Client row auto-migrate into global-v1 and refresh with 200', { timeout: 100000 }, async (t) => {
+  const { home, prepare, tunnels } = await setup(t, 'ngrok');
+  const a = await prepare('ProjectA');
+  await a.command('connect', { continuous: true });
+  await a.until((s) => s.phase === 'awaiting_redirect');
+  const loopbackA = tunnels.at(-1).url;
+  const probe = await fetch(loopbackA + '/reg', {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json' },
+    body: '{"redirect_uris":[]}',
+    signal: AbortSignal.timeout(3000),
+  });
+  assert.equal(probe.status, 201);
+  const { client_id: clientId } = await probe.json();
+  const client = await authorizeLoopback({ loopback: loopbackA, canonical, clientId, redirect, endpoint, ...a });
+  await a.until((s) => s.token);
+  await home.command('switch');
+
+  const origStore = await openGrantStore(
+    [canonical, 'dcr-v1', 'openfilm-project', projectReviewScope, workbenchBinding()],
+    workbenchGrantDir(),
+  );
+  let rtPayload;
+  let grantPayload;
+  try {
+    rtPayload = await origStore.adapter('RefreshToken').find(client.refreshToken);
+    assert.ok(rtPayload?.grantId);
+    grantPayload = await origStore.adapter('Grant').find(rtPayload.grantId);
+    assert.ok(grantPayload);
+  } finally {
+    origStore.close();
+  }
+
+  const legacyDir = projectGrantDir('review-v033ok');
+  const legacyStore = await openGrantStore(
+    [canonical, redirect, 'openfilm-project', projectReviewScope, projectBinding('review-v033ok', 'legacy-project', false)],
+    legacyDir,
+  );
+  try {
+    await legacyStore.adapter('Grant').upsert(grantPayload.jti, grantPayload, grantSeconds);
+    await legacyStore.adapter('RefreshToken').upsert(rtPayload.jti, rtPayload, grantSeconds);
+  } finally {
+    legacyStore.close();
+  }
+  const legacyDb = new DatabaseSync(join(legacyDir, 'grants.db'), { readOnly: true });
+  try {
+    assert.equal(legacyDb.prepare("SELECT count(*) AS n FROM grants WHERE kind='Client'").get().n, 0);
+  } finally {
+    legacyDb.close();
+  }
+  rmSync(workbenchGrantDir(), { recursive: true, force: true });
+  assert.equal(existsSync(workbenchGrantDir()), false);
+  assert.deepEqual(legacyProjectGrantDirs(), [legacyDir]);
+  assert.equal(canResumeWorkbenchGrant(), true);
+
+  const b = await prepare('ProjectB');
+  await b.until((s) => s.phase === 'oauth_ready' && s.resumed && s.token);
+  assert.equal(canResume(workbenchGrantDir()), true);
+  assert.equal(existsSync(join(legacyDir, 'grants.db')), true);
+  const loopbackB = tunnels.at(-1).url;
+  const refreshed = await fetch(loopbackB + '/token', {
+    method: 'POST',
+    headers: { origin },
+    body: new URLSearchParams({
+      grant_type: 'refresh_token',
+      client_id: clientId,
+      refresh_token: client.refreshToken,
+    }),
+  });
+  assert.equal(refreshed.status, 200);
+  const next = await refreshed.json();
+  assert.ok(next.access_token && next.refresh_token && next.refresh_token !== client.refreshToken);
+  const summaryRes = await fetch(loopbackB + endpoint, {
+    method: 'POST',
+    headers: { origin, authorization: 'Bearer ' + next.access_token, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_project_summary', arguments: {} } }),
+  });
+  assert.equal(summaryRes.status, 200);
+  assert.equal((await summaryRes.json()).result.structuredContent.name, 'ProjectB');
 });
 
 test('cloudflared project selection, stop and unexpected exit release the quick tunnel', {timeout:60000}, async t=>{
