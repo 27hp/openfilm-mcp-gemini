@@ -12,6 +12,7 @@ import { assertInsideWorkbench, OPENFILM_DIR, runtimes, WORKBENCH_ROOT } from '.
 import { createAutoApplier, prepareAutoApplyProject } from '../src/auto-apply.mjs';
 import { sampleVideos } from '../src/city-draft.mjs';
 import { createDesktopFinder } from '../src/desktop-target.mjs';
+import { bindInPlaceSession } from '../src/in-place-session.mjs';
 import { startLocalMcp } from '../src/mcp-local.mjs';
 import { createMcpOAuth, projectReviewScope } from '../src/mcp-oauth.mjs';
 import { callProjectTool } from '../src/mcp-project.mjs';
@@ -923,10 +924,14 @@ test('normal city-cut UI hides web review controls, auto-applies validated plans
   page.setDefaultTimeout(15000);
 
   await page.goto(picker.url);
-  assert.equal(await page.locator('#pickerTutorial').isVisible(), true);
-  assert.match(await page.locator('#pickerTutorial').textContent(), /全流程操作图/);
-  assert.equal(await page.locator('#pickerFirstBind').isVisible(), true);
-  assert.match(await page.locator('#pickerFirstBind').textContent(), /第一次绑定 @OpenFilmCut 只需 3 步/);
+  assert.equal(await page.locator('#navTutorialBtn').isVisible(), true);
+  assert.equal(await page.locator('#helpDrawer').isVisible(), false);
+  await page.locator('#navTutorialBtn').click();
+  assert.equal(await page.locator('#helpDrawer').isVisible(), true);
+  assert.match(await page.locator('#helpDrawer').textContent(), /双通道协同架构流程图/);
+  assert.match(await page.locator('#helpDrawer').textContent(), /首次连接与 30 天免绑复连/);
+  await page.locator('#closeHelpBtn').click();
+  assert.equal(await page.locator('#helpDrawer').isVisible(), false);
   await page.locator('#choose').click();
   await page.getByText('正常直推工程', { exact: true }).waitFor();
   await page.locator('#toggle').click();
@@ -941,14 +946,14 @@ test('normal city-cut UI hides web review controls, auto-applies validated plans
   assert.equal(await page.locator('#flowBanner').isVisible(), true);
   assert.match(await page.locator('#flowStep1').getAttribute('class'), /\bdone\b/);
   assert.match(await page.locator('#flowStep2').getAttribute('class'), /\bactive\b/);
-  assert.equal(await page.locator('#tutorialPanel').isVisible(), false);
+  assert.equal(await page.locator('#helpDrawer').isVisible(), false);
   await page.locator('#toggleTutorial').click();
-  assert.equal(await page.locator('#tutorialPanel').isVisible(), true);
+  assert.equal(await page.locator('#helpDrawer').isVisible(), true);
   const svgBox = await page.locator('.arch-svg').boundingBox();
   assert.ok(svgBox && svgBox.width > 500 && svgBox.height > 100, 'SVG architecture flowchart must render with real dimensions');
   assert.match(await page.locator('#tutorialPromptText').inputValue(), /正常直推工程/);
-  await page.locator('#toggleTutorial').click();
-  assert.equal(await page.locator('#tutorialPanel').isVisible(), false);
+  await page.locator('#closeHelpBtn').click();
+  assert.equal(await page.locator('#helpDrawer').isVisible(), false);
   assert.equal(await page.locator('#autoApplyOption').isVisible(), false);
   assert.equal(await page.locator('#editor').isVisible(), false);
   assert.equal(await page.locator('#desktop').isVisible(), false);
@@ -1030,7 +1035,7 @@ test('normal city-cut UI hides web review controls, auto-applies validated plans
   assert.equal(res.status, 'applied');
   assert.equal(res.desktopPushed, true);
 
-  await page.locator('#reviewState').filter({ hasText: '已自动应用第 1 轮到副本，已同步推送至 OpenFilm 桌面版' }).waitFor();
+  await page.locator('#reviewState').filter({ hasText: /已自动应用第 1 轮(?:到副本)?，已同步推送至 OpenFilm 桌面版/ }).waitFor();
   assert.match(await page.locator('#flowStep4').getAttribute('class'), /\bdone\b/);
   assert.match(await page.locator('#flowStep5').getAttribute('class'), /\bdone\b/);
   assert.match(await page.locator('#flowHint').textContent(), /全流程已跑通/);
@@ -1497,4 +1502,104 @@ test('Google-allowlisted Dynamic Client Registration (/reg) auto-transitions awa
   void canResume;
   void hasGrants;
   void projectGrantDir;
+});
+
+test('lazyDesktop binds existing .openfilm/id without blocking launch and UI shows reconnecting + Sync schema shortcuts', { timeout: 60000 }, async (t) => {
+  const root = mkdtempSync(join(tempRoot, 'lazy-ux-'));
+  const source = join(root, '秒开测试工程');
+  makeMedia(source);
+  mkdirSync(join(source, '.openfilm'), { recursive: true });
+  writeFileSync(join(source, '.openfilm', 'id'), 'lazy-proj-001');
+  writeFileSync(join(source, 'film.html'), '<!doctype html><html><head><meta name="viewport" content="width=1920, height=1080"></head><body></body></html>');
+
+  const launchCalls = [];
+  const prevDesktopHome = process.env.OPENFILM_DESKTOP_HOME;
+  delete process.env.OPENFILM_DESKTOP_HOME;
+  let app;
+  let context;
+  t.after(async () => {
+    await context?.close();
+    await app?.close();
+    if (prevDesktopHome === undefined) delete process.env.OPENFILM_DESKTOP_HOME;
+    else process.env.OPENFILM_DESKTOP_HOME = prevDesktopHome;
+    rmSync(assertInsideWorkbench({ data: tempRoot }, root), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  });
+
+  const t0 = Date.now();
+  const { fixture } = await bindInPlaceSession(source, {
+    autoApply: true,
+    lazyDesktop: true,
+    findDesktop: async ({ launch = false } = {}) => {
+      launchCalls.push(launch);
+      return null;
+    },
+    inspect: async () => assert.fail('lazyDesktop must not fall back to shared headless Studio when .openfilm/id exists'),
+  });
+  assert.equal(fixture.desktopMode, true);
+  assert.equal(fixture.projectId, 'lazy-proj-001');
+  assert.deepEqual(launchCalls, [false], 'lazyDesktop must only probe non-blocking launch:false');
+  assert.ok(Date.now() - t0 < 3000, 'lazyDesktop bind must return immediately without 20s wait');
+
+  const mockState = {
+    phase: 'starting',
+    active: true,
+    run: 'run-test-1',
+    stored: true,
+    token: false,
+    resumed: false,
+    reused: false,
+    authenticatedList: false,
+    calls: { get_project_summary: 'waiting', get_timeline: 'waiting', validate_plan: 'waiting', submit_plan: 'waiting' },
+    info: {
+      name: '秒开测试工程',
+      stage: { w: 1920, h: 1080 },
+      duration: 0,
+      trackCount: 0,
+      clipCount: 0,
+      videoCount: 1,
+      audioCount: 0,
+      existing: true,
+      pickerUrl: 'http://127.0.0.1:47839',
+      previews: false,
+      autoApply: true,
+      continuous: true,
+    },
+    keyframes: { running: false, done: 0, total: 0, options: { minFrames: 6, maxFrames: 12, intervalSec: 2.5, audioMode: 'waveform' }, files: [] },
+    preview: { running: false },
+    ngrok: { ready: true, binaryReady: true, credentialReady: true, task: { running: false }, credential: { phase: 'idle' } },
+    ngrokDomain: '',
+  };
+  app = await serve({
+    snapshot: () => ({ ...mockState }),
+    command: async () => {},
+    close: async () => {},
+  }, 0, true);
+
+  ({ context } = await launchBrowser(join(root, 'browser')));
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  await page.goto(app.url);
+
+  // 1) During starting + stored: shows auto-reconnecting without flashing relink or unfolding first-bind guide
+  await page.locator('#status').filter({ hasText: '正在自动续连 @OpenFilmCut…' }).waitFor();
+  assert.equal(await page.locator('#one h2').textContent(), '正在自动续连 @OpenFilmCut…');
+  assert.match(await page.locator('#guide').textContent(), /自动续连/);
+  assert.doesNotMatch(await page.locator('#one h2').textContent(), /重新关联/);
+  assert.equal(await page.locator('#firstBindBox').evaluate((el) => el.open), false);
+  assert.equal(await page.locator('#two').isVisible(), false);
+  assert.equal(await page.locator('#devmodeSyncBox').isVisible(), false);
+
+  // 2) Once oauth_ready + resumed + token + !toolsSynced: exposes clickable Sync schema & Connectors links in Step 1
+  Object.assign(mockState, { phase: 'oauth_ready', resumed: true, reused: true, token: true, url: 'https://demo.ngrok-free.dev/project/mcp' });
+  await page.locator('#status').filter({ hasText: '已授权' }).waitFor();
+  assert.equal(await page.locator('#one h2').textContent(), '已连接 @OpenFilmCut');
+  assert.equal(await page.locator('#toolsReady').textContent(), '待同步');
+  assert.equal(await page.locator('#devmodeSyncBox').isVisible(), true);
+  assert.equal(await page.locator('#devmodeSyncBox a[href="https://gemini.google.com/devmode"]').isVisible(), true);
+  assert.equal(await page.locator('#devmodeSyncBox a[href="https://gemini.google.com/customize/connectors"]').isVisible(), true);
+
+  // 3) Once tools synced: #devmodeSyncBox hides cleanly
+  mockState.authenticatedList = true;
+  await page.locator('#toolsReady').filter({ hasText: '已同步' }).waitFor();
+  assert.equal(await page.locator('#devmodeSyncBox').isVisible(), false);
 });

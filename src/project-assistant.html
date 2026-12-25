@@ -82,6 +82,10 @@
           <div>
             <h2 data-i18n="steps.connectProject">连接工程专用的 @OpenFilmCut</h2>
             <p id="guide"></p>
+            <div class="sync-action setup-links" id="devmodeSyncBox" hidden>
+              <a href="https://gemini.google.com/devmode" target="_blank" rel="noreferrer" data-i18n="steps.syncSchemaLink">前往 Developer Mode 点 Sync schema ↗</a>
+              <a href="https://gemini.google.com/customize/connectors" target="_blank" rel="noreferrer" data-i18n="steps.checkConnectorLink">打开 Gemini 连接器检查启用状态 ↗</a>
+            </div>
             <div class="step1-start" id="step1StartBar" hidden>
               <div class="ngrok-precheck" id="ngrokPrecheck" hidden>
                 <b data-i18n="ngrok.title">准备本机 ngrok</b>
@@ -156,9 +160,6 @@
           <div>
             <h2 data-i18n="steps.approve">确认工程授权</h2>
             <p id="auth" data-i18n="steps.waiting">等待 Gemini 完成当前工程授权。</p>
-            <div class="sync-action" id="devmodeSyncBox" hidden>
-              <a href="https://gemini.google.com/devmode" target="_blank" rel="noreferrer" data-i18n="steps.syncSchemaLink">打开 Gemini Developer Mode → Tool schemas 点 Sync schema ↗</a>
-            </div>
             <div class="confirm-box" id="confirm" hidden></div>
           </div>
         </div>

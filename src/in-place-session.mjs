@@ -23,6 +23,7 @@ export async function bindInPlaceSession(folder, {
   projectId: expectedId,
   paths = dataPaths(),
   autoApply = true,
+  lazyDesktop = false,
   findDesktop = desktopStudio,
   openStudio = openInStudio,
   inspect = inspectStudio,
@@ -61,12 +62,30 @@ export async function bindInPlaceSession(folder, {
   let startedStudio = false;
 
   if (autoApply) {
-    const desk = await findDesktop({ launch: true });
+    const desk = await findDesktop({ launch: false });
     if (desk) {
       const opened = await openStudio(desk, { path: root, now: false });
       projectId = verifyOrWriteProjectId(opened?.project);
       desktopMode = true;
       studioOwner = desk;
+    } else if (lazyDesktop && process.env.OPENFILM_DESKTOP_HOME !== 'none' && existsSync(idFile)) {
+      const idStat = lstatSync(idFile, { throwIfNoEntry: false });
+      if (idStat && idStat.isFile() && !idStat.isSymbolicLink()) {
+        const existing = readFileSync(idFile, 'utf8').trim();
+        if (/^[\w-]{6,80}$/.test(existing) && (!expectedId || expectedId === existing)) {
+          projectId = existing;
+          desktopMode = true;
+        }
+      }
+    }
+    if (!desktopMode) {
+      const launched = await findDesktop({ launch: true });
+      if (launched) {
+        const opened = await openStudio(launched, { path: root, now: false });
+        projectId = verifyOrWriteProjectId(opened?.project);
+        desktopMode = true;
+        studioOwner = launched;
+      }
     }
   }
 

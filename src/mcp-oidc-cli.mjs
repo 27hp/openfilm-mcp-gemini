@@ -234,7 +234,7 @@ try {
   let readProject;
   if (projectDir !== undefined) {
     const prepared = autoApply
-      ? await prepareAutoApplyProject(projectDir)
+      ? await prepareAutoApplyProject(projectDir, { lazyDesktop: true })
       : await bindInPlaceSession(projectDir, { autoApply: false });
     fixture = prepared.fixture;
     readProject = prepared.readProject;
@@ -279,7 +279,15 @@ try {
       return result;
     } : bound;
   }
-  const { input: initial } = await readProject({preflight:true});
+  const parallelPreflight = Boolean(values.ngrok && !values.previews && !values.trailer);
+  let initial;
+  let preflightPromise = null;
+  if (parallelPreflight) {
+    preflightPromise = readProject({ preflight: true });
+    preflightPromise.catch(() => {});
+  } else {
+    ({ input: initial } = await readProject({ preflight: true }));
+  }
   let previewImages = [];
   if (values.previews) {
     previewImages = await sampleVideos(fixture, initial, preparation.signal);
@@ -525,6 +533,8 @@ try {
     if (values.remember && !projectCopy && values.fresh) forgetGrants();
     if (values.ngrok && !presetRedirect) rememberRedirect = () => redirectCache(undefined,registration).save(origin,redirectUri);
     try {
+      if (preflightPromise) await preflightPromise;
+      if (cancelled || stopping) throw new Error('cancelled');
       session = await activateLocalOidc({ gate, readProject, previewImages, origin, redirectUri, projectCopy, autoApply, dynamicRegistration: true, remember:values.remember, ttlMs: stopAt - Date.now(),
         ...(assistant && { localApprovalUrl: process.env.OPENFILM_LOCAL_APPROVAL_URL || 'http://127.0.0.1:47839' }),
         ...(continuous && {binding:workbenchBinding(),storeDir:workbenchGrantDir(),legacyDirs:legacyProjectGrantDirs()}),

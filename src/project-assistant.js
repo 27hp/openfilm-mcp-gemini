@@ -94,6 +94,7 @@ function renderFirstBindGuide(s) {
   const ready = phase === 'oauth_ready';
   const waiting = phase === 'awaiting_redirect';
   const local = phase === 'local_review';
+  const reconnecting = phase === 'starting' && !!s.stored;
   const closed = !s.active && !!s.run;
   const retry = !!s.canReconnect;
   const anyToolCalled = Object.values(s.calls || {}).some((v) => v === 'ok');
@@ -114,7 +115,7 @@ function renderFirstBindGuide(s) {
     }
   }
   if ($('devmodeSyncBox')) {
-    $('devmodeSyncBox').hidden = !(ready && s.token && !s.resumed && !s.authenticatedList && !anyToolCalled);
+    $('devmodeSyncBox').hidden = !(ready && s.token && !toolsSynced);
   }
   if (s.offline || local) {
     box.hidden = true;
@@ -133,7 +134,11 @@ function renderFirstBindGuide(s) {
 
   const badge = $('firstBindBadge');
   const summary = $('firstBindSummary');
-  if (resumedReady) {
+  if (reconnecting) {
+    badge.className = 'bind-badge active';
+    badge.textContent = tr('steps.reconnecting');
+    summary.textContent = tr('steps.guideReconnecting');
+  } else if (resumedReady) {
     badge.className = 'bind-badge done';
     badge.textContent = tr('bind.badgeResumed');
     summary.textContent = tr('bind.summaryResumed');
@@ -160,7 +165,7 @@ function renderFirstBindGuide(s) {
   }
 
   if (!userToggledBindBox) {
-    box.open = !fullyBound && !resumedReady && !closed;
+    box.open = !fullyBound && !resumedReady && !reconnecting && !closed;
   }
 }
 
@@ -441,6 +446,7 @@ function renderFlowchart(s) {
   if (!hint) return;
   if (s.awaitingSubmit) hint.textContent = tr('flow.hintSubmit');
   else if (appliedCount > 0) hint.textContent = tr('flow.hintApplied', { count: appliedCount });
+  else if (s.phase === 'starting' && s.stored) hint.textContent = tr('steps.guideReconnecting');
   else if (!s.active) hint.textContent = tr('flow.hintConnect');
   else if (!s.token) hint.textContent = tr('flow.hintAuth');
   else if (!toolsSynced) hint.textContent = tr('flow.hintSync');
@@ -528,6 +534,7 @@ function render(s) {
   }
 
   const phase = s.phase, ready = phase === 'oauth_ready', local = phase === 'local_review', waiting = phase === 'awaiting_redirect';
+  const reconnecting = phase === 'starting' && !!s.stored;
   const closed = !s.active && !!s.run;
   const hasAuthenticatedCall = Object.values(s.calls ?? {}).some((result) => result === 'ok');
   const needsSync = ready && s.token && !s.authenticatedList && !s.reused && !hasAuthenticatedCall;
@@ -580,7 +587,9 @@ function render(s) {
   const statusEl = $('status');
   statusEl.textContent = tr(local ? 'ui.status.localReview' : closed ? 'ui.status.closed' : ready
     ? (s.token ? 'ui.status.authorized' : 'ui.status.awaitingAuthorization')
-    : waiting ? 'ui.status.awaitingCallback' : s.active ? 'ui.status.connecting' : 'ui.status.ready');
+    : waiting ? 'ui.status.awaitingCallback'
+      : reconnecting ? 'steps.reconnecting'
+        : s.active ? 'ui.status.connecting' : 'ui.status.ready');
   statusEl.className = 'pill' + (
     ready && s.token ? ' good'
       : waiting || (ready && !s.token) || local ? ' warn'
@@ -606,20 +615,27 @@ function render(s) {
   $('connect').href = 'https://gemini.google.com/customize/connectors';
 
   const tokenRejected = !s.token && (s.http?.token === 400 || s.http?.authenticatedRequest === 401);
-  document.querySelector('#one h2').textContent = tr(s.resumed && s.token ? 'steps.connected' : (s.reused || tokenRejected) ? 'steps.relink' : 'steps.connectProject');
+  document.querySelector('#one h2').textContent = tr(
+    reconnecting ? 'steps.reconnecting'
+      : s.resumed && s.token ? 'steps.connected'
+        : (s.reused || tokenRejected) ? 'steps.relink'
+          : 'steps.connectProject',
+  );
   $('guide').textContent = s.problem || (closed || local
     ? tr('steps.guideClosed')
-    : needsSync
-      ? tr('steps.syncHint')
-      : s.token
-        ? tr('steps.guideAuthorized')
-        : tokenRejected
-          ? tr('steps.guideTokenRejected')
-          : ready
-            ? tr(s.reused ? 'steps.guideReused' : 'steps.guideReadyCallback')
-            : waiting
-              ? tr('steps.guideWaiting')
-              : tr(continuous ? 'steps.guideIdleContinuous' : autoApply ? 'steps.guideIdleAuto' : 'steps.guideIdleSingle'));
+    : reconnecting
+      ? tr('steps.guideReconnecting')
+      : needsSync
+        ? tr('steps.syncHint')
+        : s.token
+          ? tr('steps.guideAuthorized')
+          : tokenRejected
+            ? tr('steps.guideTokenRejected')
+            : ready
+              ? tr(s.reused ? 'steps.guideReused' : 'steps.guideReadyCallback')
+              : waiting
+                ? tr('steps.guideWaiting')
+                : tr(continuous ? 'steps.guideIdleContinuous' : autoApply ? 'steps.guideIdleAuto' : 'steps.guideIdleSingle'));
 
   const pendingNow = ready && s.pending && s.pending > Date.now();
   const receipt = pendingReceipt();
@@ -679,8 +695,8 @@ function render(s) {
   }
   if (s.cacheFailed && s.token && !closed && !local) $('guide').textContent = tr('steps.guideCacheFailed');
 
-  // Auto-hide step 2 noise once 30-day resumed auth is active & synced (keep #one compact)
-  $('two').hidden = !!s.offline || (!!s.resumed && !!s.token && !s.pending && !needsSync);
+  // Auto-hide step 2 noise while auto-reconnecting or once 30-day resumed auth is active & synced (keep #one compact)
+  $('two').hidden = !!s.offline || (reconnecting && !s.pending) || (!!s.resumed && !!s.token && !s.pending && !needsSync);
 
   // Monitor sidebar
   $('token').textContent = tr(local || closed ? 'monitor.disconnected' : s.token ? 'monitor.authorized' : 'monitor.waitingLabel');

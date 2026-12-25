@@ -54,13 +54,13 @@ export async function projectController(folderOrId, worker, existing = false, {
   // Project sessions apply validated plans locally by default, keeping the
   // manual inbox available for offline and explicit fallback sessions.
   autoApply = autoApply === undefined ? Boolean(pickerUrl) : Boolean(autoApply);
-  let bound = await bindInPlaceSession(folder, { autoApply });
+  let bound = await bindInPlaceSession(folder, { autoApply, lazyDesktop: true });
   let copy = bound.fixture;
   let read = bound.readProject;
   let startedStudio = Boolean(bound.startedStudio);
   if (bound.studioOwner && !copy.desktopMode) onOwnerChange?.(bound.studioOwner);
 
-  const initial = await read({ preflight: true });
+  const initial = await read({ preflight: false });
   const { name, stage, duration, trackCount, clipCount, assets } = await callProjectTool(async () => initial, 'get_project_summary');
   const info = {
     name, stage, duration, trackCount, clipCount, existing, pickerUrl, previews,
