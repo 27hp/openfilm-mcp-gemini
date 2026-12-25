@@ -8,7 +8,7 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { dataPaths, WORKBENCH_ROOT } from '../src/config.mjs';
-import { activateLocalOidc, geminiRedirect, startLocalOidcGate } from '../src/mcp-oidc.mjs';
+import { activateLocalOidc, AUTH_FAILURES, diagnoseProjectRedirectHint, geminiRedirect, MAX_REGISTRATION_BYTES, MAX_REGISTRATION_REDIRECTS, parseDynamicRegistration, readRegistrationRequest, REGISTER_REASONS, startLocalOidcGate } from '../src/mcp-oidc.mjs';
 import { bindOidcProject } from '../src/mcp-oidc-binding.mjs';
 import { mcpReadScope, mcpReviewScope } from '../src/mcp-oauth.mjs';
 import { approvalFeedback, createOperatorConsole } from '../src/mcp-oidc-console.mjs';
@@ -449,6 +449,193 @@ test('real oidc-provider authorization code, operator decision, PKCE and revocat
   await activateLocalOidc({ ...fixture, gate: expiring, ttlMs: 50 });
   await once(expiring.server, 'close');
   await assert.rejects(fetch(expiring.url));
+});
+
+test('dynamic registration and preflight auth diagnostics emit only fixed non-sensitive enums', async () => {
+  const validRedirect = 'https://oauth-redirect.googleusercontent.com/r/openfilm-ok';
+  assert.equal(parseDynamicRegistration({}, '').reason, 'missing_base_client');
+  assert.equal(parseDynamicRegistration('{not-json', 'openfilm-project').reason, 'bad_json');
+  assert.equal(parseDynamicRegistration('[]', 'openfilm-project').reason, 'bad_object');
+  assert.equal(parseDynamicRegistration({ redirect_uris: 'not-array' }, 'openfilm-project').reason, 'redirect_format');
+  assert.equal(MAX_REGISTRATION_BYTES, 8192);
+  assert.equal(MAX_REGISTRATION_REDIRECTS, 16);
+  const emptyProbe = parseDynamicRegistration({ redirect_uris: [] }, 'openfilm-project');
+  assert.equal(emptyProbe.ok, true);
+  assert.equal(emptyProbe.probe, true);
+  const sixRedirects = [1, 2, 3, 4, 5, 6].map((n) => `${validRedirect}-${n}`);
+  const sixParsed = parseDynamicRegistration({
+    redirect_uris: [...sixRedirects, sixRedirects[0]],
+  }, 'openfilm-project');
+  assert.equal(sixParsed.ok, true);
+  assert.deepEqual(sixParsed.metadata.redirect_uris, sixRedirects);
+  assert.equal(sixParsed.primaryRedirectUri, sixRedirects[0]);
+  const sixteenRedirects = Array.from({ length: 16 }, (_, i) => `${validRedirect}-${i + 1}`);
+  assert.equal(parseDynamicRegistration({ redirect_uris: sixteenRedirects }, 'openfilm-project').ok, true);
+  assert.equal(parseDynamicRegistration({
+    redirect_uris: [...sixteenRedirects, `${validRedirect}-17`],
+  }, 'openfilm-project').reason, 'redirect_count');
+  assert.equal(parseDynamicRegistration({
+    redirect_uris: [...sixRedirects.slice(0, 5), 'https://evil.example/r/secret-token'],
+  }, 'openfilm-project').reason, 'redirect_host');
+  assert.equal(parseDynamicRegistration({
+    redirect_uris: ['https://evil.example/r/secret-token'],
+  }, 'openfilm-project').reason, 'redirect_host');
+  assert.equal(parseDynamicRegistration({
+    redirect_uris: ['https://oauth-redirect.googleusercontent.com/wrong/path'],
+  }, 'openfilm-project').reason, 'redirect_path');
+  assert.equal(parseDynamicRegistration({
+    redirect_uris: ['http://oauth-redirect.googleusercontent.com/r/openfilm-ok'],
+  }, 'openfilm-project').reason, 'redirect_format');
+  assert.equal(parseDynamicRegistration({
+    redirect_uris: [validRedirect],
+    response_types: ['token'],
+  }, 'openfilm-project').reason, 'response_types');
+  assert.equal(parseDynamicRegistration({
+    redirect_uris: [validRedirect],
+    grant_types: ['client_credentials'],
+  }, 'openfilm-project').reason, 'grant_types');
+  assert.equal(parseDynamicRegistration({
+    redirect_uris: [validRedirect],
+    token_endpoint_auth_method: 'private_key_jwt',
+  }, 'openfilm-project').reason, 'auth_method');
+
+  const makeReq = (headers, body) => {
+    const stream = new PassThrough();
+    stream.headers = headers;
+    stream.end(body);
+    return stream;
+  };
+  const badOrigin = await readRegistrationRequest(
+    makeReq({ origin: 'https://evil.example', 'content-type': 'application/json' }, '{}'),
+    'openfilm-project',
+  );
+  assert.equal(badOrigin.status, 403);
+  assert.equal(badOrigin.reason, 'origin');
+  const badContentType = await readRegistrationRequest(
+    makeReq({ origin: 'https://gemini.google.com', 'content-type': 'text/plain' }, '{}'),
+    'openfilm-project',
+  );
+  assert.equal(badContentType.status, 400);
+  assert.equal(badContentType.reason, 'content_type');
+  const tooLarge = await readRegistrationRequest(
+    makeReq({ origin: 'https://gemini.google.com', 'content-type': 'application/json' }, 'x'.repeat(MAX_REGISTRATION_BYTES + 1)),
+    'openfilm-project',
+  );
+  assert.equal(tooLarge.status, 413);
+  assert.equal(tooLarge.reason, 'body_too_large');
+  const withCharset = await readRegistrationRequest(
+    makeReq({ origin: 'https://gemini.google.com', 'content-type': 'APPLICATION/JSON; Charset=UTF-8' }, JSON.stringify({ redirect_uris: [validRedirect] })),
+    'openfilm-project',
+  );
+  assert.equal(withCharset.ok, true);
+  assert.equal(withCharset.primaryRedirectUri, validRedirect);
+
+  const resource = 'https://workbench.example.test/project/mcp';
+  const baseParams = () => new URLSearchParams({
+    client_id: 'openfilm-project',
+    response_type: 'code',
+    redirect_uri: validRedirect,
+    state: 'opaque-state',
+    code_challenge_method: 'S256',
+    code_challenge: 'a'.repeat(43),
+    scope: 'openfilm:project:review',
+    resource,
+  });
+  assert.equal(diagnoseProjectRedirectHint(baseParams(), resource, 'openfilm-project', 'openfilm:project:review', true, true), null);
+  for (const [mutate, expected] of [
+    [(p) => p.set('client_id', 'other'), 'client'],
+    [(p) => p.set('prompt', 'none'), 'request'],
+    [(p) => p.set('code_challenge_method', 'plain'), 'pkce'],
+    [(p) => p.set('scope', mcpReviewScope), 'synthetic'],
+    [(p) => p.set('scope', 'unknown:scope'), 'scope'],
+    [(p) => p.set('resource', 'https://other.example/mcp'), 'resource'],
+    [(p) => p.set('redirect_uri', 'https://evil.example/r/bad'), 'redirect'],
+  ]) {
+    const p = baseParams();
+    mutate(p);
+    const code = diagnoseProjectRedirectHint(p, resource, 'openfilm-project', 'openfilm:project:review', true, true);
+    assert.equal(code, expected);
+    assert.ok(AUTH_FAILURES.includes(code));
+  }
+  assert.ok(REGISTER_REASONS.includes('redirect_host'));
+  assert.ok(REGISTER_REASONS.includes('redirect_empty'));
+});
+
+test('DCR accepts 6 Google redirect_uris (deduplicated) and allows /auth on any registered URI while rejecting >16', async (t) => {
+  const temp = join(WORKBENCH_ROOT, 'tests', '.tmp');
+  mkdirSync(temp, { recursive: true });
+  const data = mkdtempSync(join(temp, 'oidc-dcr-multi-'));
+  const paths = dataPaths(data);
+  const folder = join(paths.library, 'DcrMulti');
+  makeMedia(folder);
+  runLauncher(['start', '--no-open'], { data });
+  t.after(() => runLauncher(['stop'], { data }));
+  const { run } = await inspectStudio(paths);
+  await openInStudio(run, { path: folder, now: false });
+  const gate = await startLocalOidcGate();
+  t.after(() => gate.close());
+  const traces = [];
+  const canonical = 'https://dcr-multi.example.test';
+  const sixRedirects = [1, 2, 3, 4, 5, 6].map((n) => `https://oauth-redirect.googleusercontent.com/r/openfilm-multi-${n}`);
+  const active = await activateLocalOidc({
+    gate,
+    readProject: await bindProject(folder, paths),
+    origin: canonical,
+    redirectUri: sixRedirects[0],
+    dynamicRegistration: true,
+    trace: (event) => traces.push(event),
+  });
+  t.after(() => active.close());
+
+  const regRes = await fetch(gate.url + '/reg', {
+    method: 'POST',
+    headers: { origin: 'https://gemini.google.com', 'content-type': 'application/json' },
+    body: JSON.stringify({ redirect_uris: [...sixRedirects, sixRedirects[2]] }),
+  });
+  assert.equal(regRes.status, 201);
+  const regBody = await regRes.json();
+  assert.deepEqual(regBody.redirect_uris, sixRedirects);
+
+  const authWith = (uri) => {
+    const verifier = randomBytes(32).toString('base64url');
+    const query = new URLSearchParams({
+      client_id: regBody.client_id,
+      response_type: 'code',
+      redirect_uri: uri,
+      state: randomBytes(12).toString('base64url'),
+      code_challenge_method: 'S256',
+      code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+    });
+    return fetch(gate.url + '/auth?' + query, { redirect: 'manual' });
+  };
+
+  const authFirst = await authWith(sixRedirects[0]);
+  assert.equal(authFirst.status, 303);
+  assert.match(authFirst.headers.get('location') ?? '', /\/interaction\//);
+
+  const authSixth = await authWith(sixRedirects[5]);
+  assert.equal(authSixth.status, 303);
+  assert.match(authSixth.headers.get('location') ?? '', /\/interaction\//);
+
+  const authUnregistered = await authWith('https://oauth-redirect.googleusercontent.com/r/openfilm-other');
+  assert.equal(authUnregistered.status, 400);
+
+  const seventeenRedirects = Array.from({ length: 17 }, (_, i) => `https://oauth-redirect.googleusercontent.com/r/openfilm-over-${i + 1}`);
+  const tooManyRes = await fetch(gate.url + '/reg', {
+    method: 'POST',
+    headers: { origin: 'https://gemini.google.com', 'content-type': 'application/json' },
+    body: JSON.stringify({ redirect_uris: seventeenRedirects }),
+  });
+  assert.equal(tooManyRes.status, 400);
+  assert.ok(traces.some((e) => e.stage === 'register' && e.status === 400 && e.reason === 'redirect_count'));
+
+  const mixedEvilRes = await fetch(gate.url + '/reg', {
+    method: 'POST',
+    headers: { origin: 'https://gemini.google.com', 'content-type': 'application/json' },
+    body: JSON.stringify({ redirect_uris: [...sixRedirects.slice(0, 5), 'https://evil.example/r/bad'] }),
+  });
+  assert.equal(mixedEvilRes.status, 400);
+  assert.ok(traces.some((e) => e.stage === 'register' && e.status === 400 && e.reason === 'redirect_host'));
 });
 
 test('console keeps notices off a partially pasted approval command', async () => {

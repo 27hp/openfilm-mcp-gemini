@@ -26,3 +26,7 @@ coverage/
 .cloudflared/
 Thumbs.db
 .DS_Store
+
+# 未脱敏教程截图暂不入库
+docs/tutorial-assets/
+

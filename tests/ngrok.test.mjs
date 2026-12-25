@@ -5,6 +5,7 @@ import { PassThrough } from 'node:stream';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { currentLocale } from '../src/i18n/node.mjs';
 import { importSystemNgrokToken, ngrokSetupStatus, isVerifiedNgrokBinary, ngrokBinaryPath, ngrokOrigin, openNgrokCredentialDialog, redirectCache, saveNgrokDomain, savedNgrokDomain, validateNgrokDomain, verifyMacCodesignNgrok, waitForNgrok } from '../src/ngrok.mjs';
 import {
   ensureGrantMasterKey,
@@ -29,15 +30,19 @@ test('fixed ngrok domain is validated and remembered without storing credentials
 
 test('native ngrok setup starts with no credential input and distinguishes save, cancellation and failure', async () => {
   const root = join(tmpdir(), 'native ngrok fixture');
+  const expectedEnv = { OPENFILM_LOCALE: currentLocale() };
+  for (const name of ['SystemRoot', 'WINDIR', 'PATH', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL']) {
+    if (process.env[name] !== undefined) expectedEnv[name] = process.env[name];
+  }
   for (const platform of ['win32', 'darwin']) {
     for (const [exitCode, resultCode] of [[0, undefined], [2, 'cancelled'], [1, 'setup_failed'], [null, 'setup_failed']]) {
       const child = Object.assign(new EventEmitter(), { unref() {} });
       const result = openNgrokCredentialDialog({ platform, root, spawnFn: (file, args, options) => {
         assert.deepEqual(args, platform === 'win32'
-          ? ['-NoProfile', '-STA', '-File', join(root, 'scripts', 'configure-ngrok.ps1')]
+          ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-File', join(root, 'scripts', 'configure-ngrok.ps1')]
           : [join(root, 'scripts', 'configure-ngrok-mac.sh'), '--dialog-only']);
         assert.ok(file.endsWith(platform === 'win32' ? 'powershell.exe' : '/bash'));
-        assert.deepEqual(options, { cwd: root, windowsHide: true, stdio: 'ignore' });
+        assert.deepEqual(options, { cwd: root, windowsHide: true, stdio: 'ignore', env: expectedEnv });
         return child;
       } });
       child.emit('exit', exitCode);

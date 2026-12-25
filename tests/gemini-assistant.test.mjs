@@ -104,8 +104,25 @@ test('only approved HTTP stage codes are kept, and errors cannot count as succes
   assert.equal(s.authFailure,undefined);
   trackEvent(s,{stage:'authorize',status:400,authFailure:'redirect'});
   assert.equal(s.authFailure,'redirect');
+  trackEvent(s,{stage:'authorize',status:409,authFailure:'callback_unpinned'});
+  assert.equal(s.authFailure,'callback_unpinned');
   trackEvent(s,{stage:'authorize',status:303});
   assert.equal(s.authFailure,undefined);
+  trackEvent(s,{stage:'register',status:400,reason:'not-for-display'});
+  assert.equal(s.registerReason,undefined);
+  trackEvent(s,{stage:'register',status:400,reason:'redirect_host'});
+  assert.equal(s.http.register,400);
+  assert.equal(s.registerReason,'redirect_host');
+  trackEvent(s,{stage:'register',status:201});
+  assert.equal(s.http.register,201);
+  assert.equal(s.registerReason,undefined);
+  trackEvent(s,{method:'tools/call',tool:'get_visual_preview',outcome:'ok'});
+  assert.equal(s.calls.get_visual_preview,'ok');
+  assert.equal(s.token,true);
+  trackEvent(s,{method:'tools/call',tool:'get_visual_preview',outcome:'error'});
+  assert.equal(s.calls.get_visual_preview,'error');
+  trackEvent(s,{method:'tools/call',tool:'unknown_tool',outcome:'ok'});
+  assert.equal(Object.hasOwn(s.calls,'unknown_tool'),false);
   assert.equal(controller().snapshot().http,undefined);
 });
 
@@ -337,7 +354,7 @@ for (const modeName of ['read','review','trailer','creative','copy','existing','
       }
     },
   });
-  assert.equal((await rpc('tools/list',{})).tools.length,reviewMode ? 4 : 3);
+  assert.equal((await rpc('tools/list',{})).tools.length,reviewMode ? 5 : 4);
   const call=async(name,args={})=>(await rpc('tools/call',{name,arguments:args})).structuredContent;
   const summary = await rpc('tools/call',{name:'get_project_summary',arguments:{}});
   assert.deepEqual(summary.content.map(item => item.type), ['text']);

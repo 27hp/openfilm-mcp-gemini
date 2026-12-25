@@ -25,11 +25,8 @@
 </header>
 
 <main class="wrap">
-  <div class="intro">
-    <div>
-      <h1 data-i18n="picker.heading">选择 OpenFilm 工程</h1>
-      <p data-i18n="picker.subtitle">零拷贝原地直连真实工程（&lt;0.3 秒秒开），全程由 OpenFilm 桌面版自动版本历史存档与一键撤销双重无损保护。</p>
-    </div>
+  <div class="picker-head">
+    <h1 data-i18n="picker.heading">选择 OpenFilm 工程</h1>
   </div>
 
   <p id="error" class="wb-alert" role="alert" hidden></p>
@@ -37,7 +34,7 @@
   <section id="recent" hidden class="card monitor">
     <div class="heading">
       <h2 id="lastName"></h2>
-      <button type="button" id="continue" data-i18n="picker.resume">继续上次剪辑</button>
+      <button type="button" id="continue" class="btn-primary" data-i18n="picker.resume">继续上次剪辑</button>
     </div>
     <p id="lastScope"></p>
   </section>
@@ -45,7 +42,6 @@
   <section id="projectsBox" hidden class="card monitor">
     <div class="heading">
       <h2 data-i18n="picker.localProjects">本机 OpenFilm 工程</h2>
-      <span class="project-hint" data-i18n="picker.localProjectsHint">点击卡片原地直连打开（零拷贝 · 自动版本历史保护）</span>
     </div>
     <div id="projects" class="project-cards"></div>
   </section>
@@ -53,15 +49,15 @@
   <section class="card monitor">
     <div class="heading">
       <h2 id="name" data-i18n="picker.noSelection">尚未选择工程</h2>
-      <button type="button" id="choose" data-i18n="picker.browse" disabled>浏览文件夹…</button>
+      <button type="button" id="choose" class="btn-subtle" data-i18n="picker.browse" disabled>浏览文件夹…</button>
     </div>
 
     <div id="options">
       <div class="line">
         <input id="folderInput" data-i18n-placeholder="picker.pathPlaceholder" data-i18n-aria-label="picker.path" placeholder="直接粘贴或输入工程文件夹地址" autocomplete="off" autocapitalize="off" spellcheck="false" translate="no" aria-label="工程文件夹路径">
-        <button type="button" id="applyPath" data-i18n="picker.confirmPath" disabled>确认路径</button>
+        <button type="button" id="applyPath" class="btn-subtle" data-i18n="picker.confirmPath" disabled>确认路径</button>
+        <button type="button" id="toggle" class="btn-primary" data-i18n="picker.prepare" disabled>原地直连并打开助手</button>
       </div>
-      <p data-i18n="picker.pathHint">支持粘贴带引号路径或 film.html 路径，也可点击右上角「浏览文件夹…」选择。</p>
 
       <details class="preview-advanced" id="previewAdvanced">
         <summary data-i18n="picker.previewSummary">实验选项：在工程摘要内附带抽帧缩略图（默认关闭）</summary>
@@ -70,19 +66,14 @@
         </div>
         <p data-i18n="picker.previewDesc">开启后，工程摘要可携带前 6 个视频各 3 张缩略图（约 10%、50%、90% 处）。原视频与音频留在本机。</p>
       </details>
-
-      <div class="actions">
-        <button type="button" id="toggle" data-i18n="picker.prepare" disabled>原地直连并打开助手</button>
-      </div>
     </div>
 
     <div id="session" hidden>
       <p><span data-i18n="picker.sessionFolder">当前已直连工程：</span> <b id="folder" class="session-path"></b></p>
-      <p data-i18n="picker.sessionNote">工作台负责工程直连、连接器管理与双通道画面导出。Gemini 提交的方案通过预检后原地写入并实时刷新 OpenFilm 桌面版。</p>
       <div class="actions">
-        <a id="resume" data-i18n="picker.returnWorkbench">返回连接工作台 ↗</a>
-        <button type="button" id="switch" data-i18n="picker.switch">切换工程</button>
-        <button type="button" id="finish" data-i18n="picker.finish">关闭当前工程</button>
+        <a id="resume" class="setup-primary-link" data-i18n="picker.returnWorkbench">返回连接工作台 ↗</a>
+        <button type="button" id="switch" class="btn-subtle" data-i18n="picker.switch">切换工程</button>
+        <button type="button" id="finish" class="btn-subtle" data-i18n="picker.finish">关闭当前工程</button>
       </div>
     </div>
 

@@ -39,52 +39,102 @@ export function geminiRedirect(value) {
   return url.href;
 }
 
-export const MAX_REGISTRATION_BYTES = 4096;
+export const MAX_REGISTRATION_BYTES = 8192;
+export const MAX_REGISTRATION_REDIRECTS = 16;
 const MAX_UNAPPROVED_DYNAMIC_CLIENTS = 64;
+
+export const REGISTER_REASONS = Object.freeze([
+  'origin',
+  'method',
+  'content_type',
+  'body_too_large',
+  'bad_json',
+  'bad_object',
+  'missing_base_client',
+  'redirect_empty',
+  'redirect_count',
+  'redirect_format',
+  'redirect_host',
+  'redirect_path',
+  'response_types',
+  'grant_types',
+  'auth_method',
+]);
+
+export const AUTH_FAILURES = Object.freeze([
+  'client',
+  'redirect',
+  'pkce',
+  'request',
+  'synthetic',
+  'scope',
+  'resource',
+  'callback_unpinned',
+]);
+
+function classifyRedirectFailure(value) {
+  if (typeof value !== 'string' || !value || value.length > 512) return 'redirect_format';
+  let url;
+  try { url = new URL(value); } catch { return 'redirect_format'; }
+  if (url.protocol !== 'https:' || url.username || url.password || url.port || url.search || url.hash || url.href !== value) {
+    return 'redirect_format';
+  }
+  if (!['oauth-redirect.googleusercontent.com', 'oauth-redirect-sandbox.googleusercontent.com',
+    'oauth-redirect-test.googleusercontent.com'].includes(url.hostname)) {
+    return 'redirect_host';
+  }
+  if (!/^\/[ra]\/[A-Za-z0-9_.-]+$/.test(url.pathname)) {
+    return 'redirect_path';
+  }
+  return 'redirect_format';
+}
 
 export function parseDynamicRegistration(rawBody, baseClientId) {
   if (typeof baseClientId !== 'string' || !baseClientId) {
-    return { ok: false, status: 400, error: 'invalid_client_metadata' };
+    return { ok: false, status: 400, error: 'invalid_client_metadata', reason: 'missing_base_client' };
   }
   let body;
   try {
     body = typeof rawBody === 'string' ? JSON.parse(rawBody) : rawBody;
   } catch {
-    return { ok: false, status: 400, error: 'invalid_client_metadata' };
+    return { ok: false, status: 400, error: 'invalid_client_metadata', reason: 'bad_json' };
   }
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    return { ok: false, status: 400, error: 'invalid_client_metadata' };
+    return { ok: false, status: 400, error: 'invalid_client_metadata', reason: 'bad_object' };
   }
   const redirects = body.redirect_uris === undefined ? [] : body.redirect_uris;
-  if (!Array.isArray(redirects) || redirects.length > 4) {
-    return { ok: false, status: 400, error: 'invalid_redirect_uri', description: 'A valid Google HTTPS OAuth redirect URI is required.' };
+  if (!Array.isArray(redirects)) {
+    return { ok: false, status: 400, error: 'invalid_redirect_uri', reason: 'redirect_format', description: 'A valid Google HTTPS OAuth redirect URI is required.' };
+  }
+  if (redirects.length > MAX_REGISTRATION_REDIRECTS) {
+    return { ok: false, status: 400, error: 'invalid_redirect_uri', reason: 'redirect_count', description: `At most ${MAX_REGISTRATION_REDIRECTS} Google HTTPS OAuth redirect URIs are allowed.` };
   }
   const redirectUris = [];
   for (const item of redirects) {
     if (typeof item !== 'string' || item.length > 512) {
-      return { ok: false, status: 400, error: 'invalid_redirect_uri', description: 'Only official Google HTTPS OAuth redirect URIs are allowed.' };
+      return { ok: false, status: 400, error: 'invalid_redirect_uri', reason: 'redirect_format', description: 'Only official Google HTTPS OAuth redirect URIs are allowed.' };
     }
     try {
       const clean = geminiRedirect(item);
       if (!redirectUris.includes(clean)) redirectUris.push(clean);
     } catch {
-      return { ok: false, status: 400, error: 'invalid_redirect_uri', description: 'Only official Google HTTPS OAuth redirect URIs are allowed.' };
+      return { ok: false, status: 400, error: 'invalid_redirect_uri', reason: classifyRedirectFailure(item), description: 'Only official Google HTTPS OAuth redirect URIs are allowed.' };
     }
   }
   if (body.response_types !== undefined) {
     if (!Array.isArray(body.response_types) || body.response_types.length !== 1 || body.response_types[0] !== 'code') {
-      return { ok: false, status: 400, error: 'invalid_client_metadata' };
+      return { ok: false, status: 400, error: 'invalid_client_metadata', reason: 'response_types' };
     }
   }
   if (body.grant_types !== undefined) {
     if (!Array.isArray(body.grant_types) || !body.grant_types.includes('authorization_code')
         || !body.grant_types.every((g) => g === 'authorization_code' || g === 'refresh_token')) {
-      return { ok: false, status: 400, error: 'invalid_client_metadata' };
+      return { ok: false, status: 400, error: 'invalid_client_metadata', reason: 'grant_types' };
     }
   }
   const authMethod = body.token_endpoint_auth_method ?? 'none';
   if (!['none', 'client_secret_post', 'client_secret_basic'].includes(authMethod)) {
-    return { ok: false, status: 400, error: 'invalid_client_metadata' };
+    return { ok: false, status: 400, error: 'invalid_client_metadata', reason: 'auth_method' };
   }
   const clientSecret = authMethod === 'none' ? null : randomBytes(32).toString('base64url');
   const suffix = authMethod === 'none'
@@ -110,10 +160,10 @@ export function parseDynamicRegistration(rawBody, baseClientId) {
 
 export async function readRegistrationRequest(req, baseClientId) {
   if (!allowedOrigin(req.headers.origin)) {
-    return { ok: false, status: 403, error: 'invalid_request' };
+    return { ok: false, status: 403, error: 'invalid_request', reason: 'origin' };
   }
-  if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) {
-    return { ok: false, status: 400, error: 'invalid_client_metadata' };
+  if (!/^application\/json(?:\s*;|$)/i.test((req.headers['content-type'] ?? '').trim())) {
+    return { ok: false, status: 400, error: 'invalid_client_metadata', reason: 'content_type' };
   }
   let raw = '';
   let bytes = 0;
@@ -121,7 +171,7 @@ export async function readRegistrationRequest(req, baseClientId) {
   for await (const chunk of req) {
     bytes += Buffer.byteLength(chunk, 'utf8');
     if (bytes > MAX_REGISTRATION_BYTES) {
-      return { ok: false, status: 413, error: 'invalid_client_metadata' };
+      return { ok: false, status: 413, error: 'invalid_client_metadata', reason: 'body_too_large' };
     }
     raw += chunk;
   }
@@ -137,18 +187,29 @@ export function replyDynamicRegistration(res, status, payload) {
 }
 
 // Validate before using the callback for a manual hint or completing a DCR probe.
-export function projectRedirectHint(params, resource, baseId='openfilm-project', scope=projectReviewScope, dynamic=false) {
+export function diagnoseProjectRedirectHint(params, resource, baseId='openfilm-project', scope=projectReviewScope, dynamic=false, projectCopy=false) {
   const one = key => params.getAll(key).length === 1 ? params.get(key) : null;
   const id = one('client_id');
-  if ((id !== baseId && !(dynamic && isDynamicClientId(baseId,id))) || one('response_type') !== 'code' ||
-      !one('state')?.trim() || one('code_challenge_method') !== 'S256' ||
-      !/^[A-Za-z0-9_-]{43}$/.test(one('code_challenge') ?? '') ||
-      (params.has('scope') && one('scope') !== scope) ||
-      (params.has('resource') && one('resource') !== resource) ||
-      params.getAll('prompt').some(value => value.split(/\s+/).includes('none'))) return null;
+  if (id !== baseId && !(dynamic && isDynamicClientId(baseId,id))) return 'client';
+  if (one('response_type') !== 'code' || !one('state')?.trim() ||
+      params.getAll('prompt').some(value => value.split(/\s+/).includes('none'))) return 'request';
+  if (one('code_challenge_method') !== 'S256' || !/^[A-Za-z0-9_-]{43}$/.test(one('code_challenge') ?? '')) return 'pkce';
+  if (params.has('scope')) {
+    const reqScope = one('scope');
+    if (reqScope !== scope) {
+      return projectCopy && [mcpReadScope, mcpReviewScope].includes(reqScope) ? 'synthetic' : 'scope';
+    }
+  }
+  if (params.has('resource') && one('resource') !== resource) return 'resource';
   const uri = one('redirect_uri');
-  if (!uri || uri.length > 512) return null;
-  try { return geminiRedirect(uri); } catch { return null; }
+  if (!uri || uri.length > 512) return 'redirect';
+  try { geminiRedirect(uri); } catch { return 'redirect'; }
+  return null;
+}
+
+export function projectRedirectHint(params, resource, baseId='openfilm-project', scope=projectReviewScope, dynamic=false) {
+  if (diagnoseProjectRedirectHint(params, resource, baseId, scope, dynamic)) return null;
+  return geminiRedirect(params.get('redirect_uri'));
 }
 
 export async function loadOidcProvider() {
@@ -508,6 +569,7 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
       const path = req.url.split('?')[0];
       if (projectCopy && req.method === 'GET' && req.url === '/') return replyProjectGatewayReady(res, req);
       let authFailure;
+      let registerReason;
       // Log only known stages, fixed labels and status codes. Never record user input,
       // redirect URLs, request bodies, headers, cookies, codes or token responses.
       const stage = path === '/token' ? 'token' : path === '/token/revocation' ? 'revoke' : path === '/reg' ? 'register' : path === '/auth' ? 'authorize'
@@ -519,6 +581,7 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
         res.once('finish', () => trace({ at: new Date().toISOString(), stage, status: res.statusCode,
           ...(stage === 'authorize' && { scopeKind }),
           ...(authFailure && { authFailure }),
+          ...(registerReason && { reason: registerReason }),
           ...(stage === 'mcp' && { bearerPresent: /^Bearer +/i.test(req.headers.authorization ?? ''), originPresent: Boolean(req.headers.origin) }) }));
       }
       const names = mcpRoutes.get(path);
@@ -558,9 +621,13 @@ export async function activateLocalOidc({ gate, readProject, submitReview, onVal
         return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(publicInfo));
       }
       if (dynamicRegistration && path === '/reg') {
-        if (req.method !== 'POST' || target.search) return res.writeHead(405, { allow: 'POST' }).end();
+        if (req.method !== 'POST' || target.search) {
+          registerReason = 'method';
+          return res.writeHead(405, { allow: 'POST' }).end();
+        }
         const parsed = await readRegistrationRequest(req, clientId);
         if (!parsed.ok) {
+          registerReason = parsed.reason;
           return replyDynamicRegistration(res, parsed.status, {
             error: parsed.error,
             ...(parsed.description ? { error_description: parsed.description } : {}),

@@ -11,9 +11,9 @@
 ## v0.4.0 核心亮点
 
 - **零拷贝原地直连（`<0.3s` 秒开）**：彻底告别耗时占空间的副本拷贝！工作台直接绑定本机真实 OpenFilm 工程，每次写入带 `rev` 乐观锁与原子校验，全程由 **OpenFilm 桌面版自动版本历史存档 + `Ctrl+Z` / `Cmd+Z` 一键撤销**双重无损保护。
-- **双通道视觉与节奏感知**：
-  - **MCP 原生看图（`get_visual_preview`）**：AI 可按需直接查看当前合成成片拼图或视频素材抽帧，免去反复手动截图上传。
-  - **高清关键帧与音频导出**：一键生成 1～36 帧标秒 PNG 拼图、鼓点波形与 `.mp3` 配乐/口播文件，按 `Ctrl+A` / `Cmd+A` 拖入 Gemini 精准卡鼓点。
+- **视觉与节奏感知通道（按客户端精准分工）**：
+  - **网页版 Gemini 看图主通道（工作台导出 → 拖入对话框）**：由于**网页版 Gemini 会剥离 MCP `image` 图像块**，网页版看素材与审成片的主通道是在工作台一键导出 1～36 帧标秒 PNG 拼图、鼓点波形与 `.mp3` 配乐/口播（剪前看素材），或导出 6 / 12 / 24 帧合成成片拼图（剪后审片），按 `Ctrl+A` / `Cmd+A` 拖入 Gemini 对话框并粘贴附图说明。
+  - **本地 MCP 原生看图（`get_visual_preview`）**：**Claude Code / Cursor / Codex** 等本地 MCP 客户端保留原生图像块，可直接调用 `get_visual_preview` 按需查看成片拼图或素材雪碧图，无需手动传图。
 - **极简高频 MCP 协议**：`get_project_summary` 单次摘要内联 `tracks`，`submit_plan` 写入后直返最新 `rev` 与成片时长，大幅减少多轮对话的往返耗时。
 - **Web Gemini OAuth 2.1 DCR（30 天免重绑续连）**：支持自动动态注册，绑定一次 `@OpenFilmCut` 后跨工程切换自动续连，无需反复解绑重配。
 - **主流桌面伴侣双主题 UI + 纯 ASCII 启动器**：自适应深浅双主题（`prefers-color-scheme`）、顶部 `🌐 EN / 中文` 无刷新切换与错误实时重译、侧滑帮助抽屉与双语架构图、跨代码页零乱码启动器 `OpenFilmCut.cmd` / `OpenFilmCut.command`。
@@ -26,7 +26,7 @@
 
 1. 已安装 **OpenFilm 0.5.7 或 0.5.8 桌面版**（Windows 默认 `C:\Program Files\OpenFilm`，macOS 默认 `/Applications/OpenFilm.app`，工作台直接复用其自带的 Node 与 FFmpeg 运行时）。
 2. 如使用 **网页版 Gemini**：
-   - 准备免费 **[ngrok](https://dashboard.ngrok.com/) Authtoken**（由 Windows DPAPI 或 macOS 钥匙串加密保存）。
+   - 准备免费 **[ngrok](https://dashboard.ngrok.com/) Authtoken**（由 Windows DPAPI 或 macOS 钥匙串加密保存）。*注意：登录 ngrok 后默认进入 `Quickstart` 页，请点击左侧菜单 **`Getting Started → Your Authtoken`** 复制纯 Token（不要带 `ngrok config add-authtoken` 命令前缀）。*
    - 前往 `https://gemini.google.com/devmode` 开启 **Developer Mode**（解锁 `+ Custom` 连接器入口）。
 3. 如使用 **本地 stdio MCP**（Claude Code / Cursor / Codex）：**无需 ngrok，零隧道直连！**
 
@@ -40,11 +40,13 @@
   npm run onboard
   ```
   （仅做环境自检不启动界面：`npm run onboard -- --check-only`）
+  > **Windows PowerShell 执行策略提示**：若 Windows PowerShell 报错拦截 `npm.ps1`（`PSSecurityException`），请改用 `npm.cmd run onboard`、`node scripts/onboard.mjs`，或直接双击 `OpenFilmCut.cmd`。
 
 随后在打开的本机页面完成 3 步：
 1. **选择工程**：点击本机 OpenFilm 工程卡片，或粘贴工程文件夹 / `film.html` 路径，`<0.3s` 原地秒开。
-2. **首次绑定 `@OpenFilmCut`**：缺少组件时一键下载校验官方 ngrok，在本机安全弹窗加密保存 Authtoken；保持勾选「记住本机 Gemini 授权（30 天）」，点击「开启本次连接」。复制 `MCP Server URL` 到 Gemini 连接器 → `+ Custom` 直接点「下一个 / Next」，在等待页跳转回本机确认授权后保存为 `OpenFilmCut`。
-3. **对话剪辑与直推桌面版**：在 Gemini 输入 `@OpenFilmCut` 提需求；弹出 `submit plan` 提示时点 **「始终允许」**，通过预检的方案会直接写入并实时刷新 OpenFilm 桌面版，同对话即可多轮迭代。
+2. **首次绑定 `@OpenFilmCut`**：缺少组件时一键下载校验官方 ngrok，在本机安全弹窗加密保存从 `Getting Started → Your Authtoken` 复制的纯 Authtoken；保持勾选「记住本机 Gemini 授权（30 天）」，点击「开启本次连接」。复制 `MCP Server URL` 到 Gemini 连接器 → `+ Custom` 直接点「下一个 / Next」，在等待页跳转回本机确认授权后保存为 `OpenFilmCut`。
+   - *手动回调 / 409 / 400 兜底提示*：默认留空 `Client ID` 即可走自动注册；若遇到 **409 回调提示页**或需手动配置，请在 Gemini 连接器弹窗展开 **`Additional settings`**（手动模式请将 `Client ID` 填为固定值 **`openfilm-project`**，`Client secret` 留空，并点 `Copy redirect URI`），再回到本机工作台底部展开 **「高级选项 → 兼容选项」**（遇 409 时工作台也会自动展开）粘贴回调 URI 并点击提交。
+3. **导出拼图看画面、对话剪辑与审片**：由于网页版 Gemini 会剥离 MCP `image` 图像块，剪前请先点「生成关键帧并打开文件夹」→ `Ctrl+A` / `Cmd+A` 全选拖入 Gemini 对话框 → 复制粘贴附图说明并输入 `@OpenFilmCut` 提需求；弹出 `submit plan` 提示时点 **「始终允许」** 直推 OpenFilm 桌面版，剪后可在「剪后成片审片」卡片导出 6 / 12 / 24 帧成片拼图拖回 Gemini 复查微调。
 
 ### 方式 B：本地免隧道 stdio MCP（Claude Code / Cursor / Codex）
 
@@ -55,7 +57,7 @@ node scripts/ofc.mjs mcp --project <OpenFilm工程目录>
 提供 5 项标准 MCP 工具：
 - `get_project_summary`：单次读取工程元信息、素材列表、内联时间线 `tracks`、当前 `rev` 与支持能力。
 - `get_timeline`：按需刷新最新时间线与 `rev`。
-- `get_visual_preview`：只读渲染视觉预览图（`mode: "timeline"` 查看成片拼图，`mode: "assets"` 查看素材雪碧图）。
+- `get_visual_preview`：只读渲染视觉预览图（`mode: "timeline"` 查看成片拼图，`mode: "assets"` 查看素材雪碧图；仅适用于 Claude Code / Cursor / Codex 等本地 MCP 客户端，网页版 Gemini 会剥离 MCP 图像块，请使用工作台拼图导出）。
 - `validate_plan`：用 OpenFilm 原生引擎预检 `openfilm_plan:1` 方案。
 - `submit_plan`：原地写入并推送至 OpenFilm 桌面版，直接返回更新后的 `rev`。
 

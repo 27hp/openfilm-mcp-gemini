@@ -24,7 +24,7 @@ const readTools = [
   ['get_project_summary', '先读取已绑定的 OpenFilm 工程、素材、当前时间线 tracks、剪辑操作格式和可选的抽帧预览。仅在实际收到图像时描述画面。'],
   ['get_timeline', '单独刷新读取已绑定的工程主时间线及其当前版本。'],
   ['validate_plan', '读取摘要或时间线后，试运行当前版本的 openfilm_plan。按 errors 自行修正并重新预检，直到 ok 为 true。'],
-  ['get_visual_preview', '按需获取只读视觉预览图。mode="timeline"（默认）渲染当前合成成片拼图；mode="assets" 生成视频素材抽帧雪碧图。'],
+  ['get_visual_preview', '按需获取只读视觉预览图（供 Claude Code、Cursor、Codex 等支持 MCP 图像块的本地客户端使用；网页版 Gemini 可能剥离 MCP 图像块，若未收到图像内容请以用户手动上传的关键帧或成片拼图为准）。mode="timeline"（默认）渲染当前合成成片拼图；mode="assets" 生成视频素材抽帧雪碧图。'],
 ].map(([name, description]) => ({
   name, description, annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   inputSchema: name === 'validate_plan' ? planInput
@@ -130,8 +130,8 @@ export async function startLocalMcp(readProject, { submitPlan, submitReview, onV
     if (method === 'initialize' || method === 'tools/list') audit(catalogOnly ? 'catalog_only' : 'ok');
     if (method === 'initialize') return reply(id, { result: {
       protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-      capabilities: { tools: {} }, serverInfo: { name: 'openfilm-workbench-local', version: '0.4.0' },
-      instructions: 'Read get_project_summary first (it includes tracks and capabilities; call get_timeline only when refreshing later). Call get_visual_preview on demand for rendered timeline or asset contact sheets. Pass validate_plan a plan string containing JSON with openfilm_plan:1, current project, rev, summary and ops. Fix validation errors before continuing. ' +
+      capabilities: { tools: {} }, serverInfo: { name: 'OpenFilmCut', version: '0.4.0' },
+      instructions: 'Read get_project_summary first (it includes tracks and capabilities; call get_timeline only when refreshing later). Call get_visual_preview on demand for rendered timeline or asset contact sheets in MCP image-capable local clients (such as Claude Code, Cursor, or Codex; 网页版 Gemini 可能剥离 MCP 图像块，若未收到图像内容请以用户手动上传的关键帧或成片拼图为准). Pass validate_plan a plan string containing JSON with openfilm_plan:1, current project, rev, summary and ops. Fix validation errors before continuing. ' +
         (submit && !catalogOnly
           ? (autoApply
             ? 'Call submit_plan with the same validated plan once. applied means the plan was automatically applied and pushed to OpenFilm Desktop, returning the updated rev directly.'

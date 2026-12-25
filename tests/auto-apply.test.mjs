@@ -941,13 +941,16 @@ test('normal city-cut UI hides web review controls, auto-applies validated plans
   const { folder: boundFolder } = await (await fetch(picker.url + '/status', { headers: { 'x-local-key': pickerKey } })).json();
   assert.equal(resolve(boundFolder), resolve(source));
 
-  // Normal flow UI must not expose web review toggle or web editor review button
-  await page.locator('#reviewState').filter({ hasText: 'OpenFilm 桌面版' }).waitFor();
+  // Normal flow UI must hide web review controls & keep MCP diagnostics collapsed out of sight
+  await page.locator('#step1ConnectBtn').waitFor();
   assert.equal(await page.locator('#flowBanner').isVisible(), true);
-  assert.match(await page.locator('#flowStep1').getAttribute('class'), /\bdone\b/);
-  assert.match(await page.locator('#flowStep2').getAttribute('class'), /\bactive\b/);
+  assert.match(await page.locator('#flowStep1').getAttribute('class'), /\bactive\b/);
+  assert.doesNotMatch(await page.locator('#flowStep2').getAttribute('class'), /\b(active|done)\b/);
+  assert.doesNotMatch(await page.locator('#flowStep3').getAttribute('class'), /\b(active|done)\b/);
+  assert.equal(await page.locator('#advancedPanel').evaluate((el) => el.open), false, 'advanced & MCP diagnostics must be collapsed by default');
+  assert.equal(await page.locator('#diagPanel').evaluate((el) => el.open), false);
   assert.equal(await page.locator('#helpDrawer').isVisible(), false);
-  await page.locator('#toggleTutorial').click();
+  await page.locator('#navTutorialBtn').click();
   assert.equal(await page.locator('#helpDrawer').isVisible(), true);
   const svgBox = await page.locator('.arch-svg').boundingBox();
   assert.ok(svgBox && svgBox.width > 500 && svgBox.height > 100, 'SVG architecture flowchart must render with real dimensions');
@@ -959,14 +962,11 @@ test('normal city-cut UI hides web review controls, auto-applies validated plans
   assert.equal(await page.locator('#desktop').isVisible(), false);
   assert.match(await page.locator('.tools').textContent(), /应用并推送/);
   assert.doesNotMatch(await page.locator('.tools').textContent(), /提交待审/);
-  // Inline first-time binding guide and Step 1 start button are visible by default before connecting
+  // Step 1 focus CTA is clean and ready before connecting
   assert.equal(await page.locator('#step1StartBar').isVisible(), true);
   assert.equal(await page.locator('#step1ConnectBtn').isVisible(), true);
   assert.equal(await page.locator('#step1ConnectBtn').isEnabled(), true);
-  assert.equal(await page.locator('#firstBindBox').isVisible(), true);
-  assert.equal(await page.locator('#firstBindBox').evaluate((el) => el.open), true);
-  assert.match(await page.locator('#bindSub1').getAttribute('class'), /\bactive\b/);
-  assert.match(await page.locator('#firstBindBox').textContent(), /无需展开其他设置/);
+  assert.equal(await page.locator('#toggle').isVisible(), false, 'disconnect button must stay hidden before connecting');
 
   const assistantUrl = page.url().replace(/\/$/, '');
   const html = await (await fetch(assistantUrl)).text();
@@ -990,13 +990,14 @@ test('normal city-cut UI hides web review controls, auto-applies validated plans
     assert.fail('timed out in ' + (await snapshot()).phase);
   };
 
-  // Start connection through the inline Step 1 button
+  // Start connection through the Step 1 button
   await page.locator('#step1ConnectBtn').click();
   await until((s) => s.phase === 'oauth_ready');
   assert.ok(spawnedArgs.includes('--auto-apply'));
-  await page.locator('#bindSub1.done').waitFor({ state: 'attached' });
+  await page.locator('#setup').waitFor();
   assert.equal(await page.locator('#step1StartBar').isVisible(), false);
-  assert.equal(await page.locator('#connectorName').inputValue(), 'OpenFilmCut');
+  assert.equal(await page.locator('#toggle').isVisible(), true);
+  assert.match(await page.locator('#url').inputValue(), /\/project\/mcp$/);
 
   const client = await authorizeLoopback({
     loopback,
@@ -1010,8 +1011,10 @@ test('normal city-cut UI hides web review controls, auto-applies validated plans
   });
   const callTool = async (name, args = {}) => (await client.rpc('tools/call', { name, arguments: args })).structuredContent;
   const sum = await callTool('get_project_summary');
-  await page.locator('#firstBindBadge.done').waitFor();
-  assert.equal(await page.locator('#firstBindBox').evaluate((el) => el.open), false, 'first-bind guide auto-folds once authorized & synced');
+  await page.locator('#workspaceTabs').waitFor();
+  assert.match(await page.locator('#flowStep1').getAttribute('class'), /\bdone\b/);
+  assert.match(await page.locator('#flowStep2').getAttribute('class'), /\bdone\b/);
+  assert.match(await page.locator('#flowStep3').getAttribute('class'), /\bactive\b/);
   const clipB = sum.assets.find((a) => a.path === 'assets/clip-b.mp4');
   const plan = JSON.stringify({
     openfilm_plan: 1,
@@ -1020,29 +1023,26 @@ test('normal city-cut UI hides web review controls, auto-applies validated plans
     summary: '浏览器正常流程直推',
     ops: [{ op: 'insert', track: 0, at: 1.5, clip: { id: 'ui-direct', src: clipB.id, time: [0, 2] } }],
   });
-  assert.equal(await page.locator('#submitGuide').isVisible(), true);
-  assert.match(await page.locator('#submitGuide').textContent(), /要允许 Gemini 使用 “submit plan” 吗？/);
-  assert.match(await page.locator('#submitGuide').textContent(), /始终允许（推荐）/);
   assert.equal(await page.locator('#submitApprovalAlert').isVisible(), false);
+  assert.equal(await page.locator('#appliedBanner').isVisible(), false);
 
   assert.equal((await callTool('validate_plan', { plan })).ok, true);
-  await page.locator('#submit_plan').filter({ hasText: '待在 Gemini 点允许' }).waitFor();
-  assert.match(await page.locator('#flowStep4').getAttribute('class'), /\bactive\b/);
-  assert.equal(await page.locator('#submitApprovalAlert').isVisible(), true);
+  await page.locator('#submitApprovalAlert').waitFor();
   assert.match(await page.locator('#submitApprovalAlert').textContent(), /始终允许/);
+  assert.equal(await page.locator('#submit_plan').textContent(), '待在 Gemini 点允许');
 
   const res = await callTool('submit_plan', { plan });
   assert.equal(res.status, 'applied');
   assert.equal(res.desktopPushed, true);
 
-  await page.locator('#reviewState').filter({ hasText: /已自动应用第 1 轮(?:到副本)?，已同步推送至 OpenFilm 桌面版/ }).waitFor();
-  assert.match(await page.locator('#flowStep4').getAttribute('class'), /\bdone\b/);
-  assert.match(await page.locator('#flowStep5').getAttribute('class'), /\bdone\b/);
-  assert.match(await page.locator('#flowHint').textContent(), /全流程已跑通/);
+  await page.locator('#appliedBanner').waitFor();
+  assert.match(await page.locator('#appliedBannerText').textContent(), /已应用第 1 轮修改到 OpenFilm/);
+  assert.match(await page.locator('#flowStep3').getAttribute('class'), /\bdone\b/);
   assert.equal(await page.locator('#submitApprovalAlert').isVisible(), false);
   assert.equal(await page.locator('#submit_plan').textContent(), '成功');
   assert.equal(await page.locator('#desktop').isVisible(), true);
   assert.equal(await page.locator('#desktop').isEnabled(), true);
+  assert.equal(await page.locator('#goPostCutBtn').isVisible(), true);
   assert.equal(await page.locator('#undoAuto').isVisible(), false, 'workbench UI must not expose editing/undo buttons');
   assert.equal(await page.locator('#editor').isVisible(), false);
   assert.match(readFileSync(join(source, 'film.html'), 'utf8'), /ui-direct/, 'in-place edit updates source project film.html directly');
@@ -1427,7 +1427,7 @@ test('Google-allowlisted Dynamic Client Registration (/reg) auto-transitions awa
   assert.equal(evil.status, 400);
   assert.equal((await evil.json()).error, 'invalid_redirect_uri');
   assert.equal((await postReg({ redirect_uris: ['https://oauth-redirect-test.googleusercontent.com/r/assistant-test'] }, { origin: 'https://evil.example' })).status, 403);
-  assert.equal((await postReg('{"redirect_uris":["https://oauth-redirect-test.googleusercontent.com/r/assistant-test"],"pad":"' + 'x'.repeat(4200) + '"}')).status, 413);
+  assert.equal((await postReg('{"redirect_uris":["https://oauth-redirect-test.googleusercontent.com/r/assistant-test"],"pad":"' + 'x'.repeat(8400) + '"}')).status, 413);
   assert.equal((await postReg({ redirect_uris: ['https://oauth-redirect-test.googleusercontent.com/r/assistant-test'], grant_types: ['client_credentials'] })).status, 400);
   assert.equal((await assistant.snapshot()).phase, 'awaiting_redirect');
 
@@ -1580,26 +1580,25 @@ test('lazyDesktop binds existing .openfilm/id without blocking launch and UI sho
   page.setDefaultTimeout(15000);
   await page.goto(app.url);
 
-  // 1) During starting + stored: shows auto-reconnecting without flashing relink or unfolding first-bind guide
-  await page.locator('#status').filter({ hasText: '正在自动续连 @OpenFilmCut…' }).waitFor();
-  assert.equal(await page.locator('#one h2').textContent(), '正在自动续连 @OpenFilmCut…');
-  assert.match(await page.locator('#guide').textContent(), /自动续连/);
+  // 1) During starting + stored: shows auto-reconnecting without flashing relink
+  await page.locator('#status').filter({ hasText: /正在自动续连/ }).waitFor();
+  assert.match(await page.locator('#one h2').textContent(), /正在自动续连/);
+  assert.match(await page.locator('#guide').textContent(), /后台恢复连接/);
   assert.doesNotMatch(await page.locator('#one h2').textContent(), /重新关联/);
-  assert.equal(await page.locator('#firstBindBox').evaluate((el) => el.open), false);
   assert.equal(await page.locator('#two').isVisible(), false);
   assert.equal(await page.locator('#devmodeSyncBox').isVisible(), false);
 
   // 2) Once oauth_ready + resumed + token + !toolsSynced: exposes clickable Sync schema & Connectors links in Step 1
   Object.assign(mockState, { phase: 'oauth_ready', resumed: true, reused: true, token: true, url: 'https://demo.ngrok-free.dev/project/mcp' });
   await page.locator('#status').filter({ hasText: '已授权' }).waitFor();
-  assert.equal(await page.locator('#one h2').textContent(), '已连接 @OpenFilmCut');
   assert.equal(await page.locator('#toolsReady').textContent(), '待同步');
   assert.equal(await page.locator('#devmodeSyncBox').isVisible(), true);
   assert.equal(await page.locator('#devmodeSyncBox a[href="https://gemini.google.com/devmode"]').isVisible(), true);
   assert.equal(await page.locator('#devmodeSyncBox a[href="https://gemini.google.com/customize/connectors"]').isVisible(), true);
 
-  // 3) Once tools synced: #devmodeSyncBox hides cleanly
+  // 3) Once tools synced: #devmodeSyncBox hides cleanly and Stage 3 workspace tabs appear
   mockState.authenticatedList = true;
-  await page.locator('#toolsReady').filter({ hasText: '已同步' }).waitFor();
+  await page.locator('#workspaceTabs').waitFor();
+  assert.equal(await page.locator('#toolsReady').textContent(), '已同步');
   assert.equal(await page.locator('#devmodeSyncBox').isVisible(), false);
 });

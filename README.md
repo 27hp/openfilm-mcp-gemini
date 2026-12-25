@@ -13,9 +13,9 @@ OpenFilmCut connects **Gemini on the web** (no API key required) or **local MCP 
 ## What's New in v0.4.0
 
 - **In-Place Direct Editing (Zero-Copy `<0.3s` Instant Open)**: No more copying gigabytes of media into temporary session folders. OpenFilmCut binds directly to your real OpenFilm project with optimistic `rev` locking, atomic writes, and **OpenFilm Desktop's automatic Version History + `Ctrl+Z` / `Cmd+Z` undo** protection.
-- **Dual-Channel Visual Preview**:
-  - **MCP Native Vision (`get_visual_preview`)**: AI can inspect your rendered timeline contact sheet or video asset grids on demand without manual file uploads.
-  - **HD Keyframes & Audio Export**: One-click export of timestamped 1–36 frame PNG contact sheets, beat waveforms, and `.mp3` music/dialogue tracks (`Ctrl+A` / `Cmd+A` drag into Gemini for frame-accurate beat syncing).
+- **Visual & Audio Channels (Calibrated for Web Gemini vs. Local MCP)**:
+  - **Web Gemini Primary Visual Channel (Export → Drag into Chat)**: Because **Web Gemini strips MCP `image` blocks**, its primary way to see your media and review cuts is exporting timestamped 1–36 frame PNG contact sheets, beat waveforms, and `.mp3` audio (pre-cut) or 6/12/24-frame rendered timeline contact sheets (post-cut) in the workbench, then selecting all (`Ctrl+A` / `Cmd+A`) and dragging them into the Gemini chat box.
+  - **Local MCP Native Vision (`get_visual_preview`)**: Local MCP clients (**Claude Code / Cursor / Codex**) retain MCP `image` blocks and can call `get_visual_preview` directly without manual uploads.
 - **Lean, Fast MCP Protocol**: `get_project_summary` now inlines current `tracks` (cutting round-trips), and `submit_plan` returns the updated `rev`, `trackCount`, `clipCount`, and `duration` directly for rapid multi-round iteration.
 - **Web Gemini OAuth 2.1 DCR with 30-Day Auto-Reconnect**: Bind `@OpenFilmCut` once using automatic Dynamic Client Registration. Switching projects in the workbench automatically reconnects the active project without re-linking in Gemini.
 - **Adaptive Dark/Light Desktop Companion UI + Bilingual i18n**: Refined dark & light themes (`prefers-color-scheme`), instant `EN / 中文` switcher with live error re-translation, slide-over Help Drawer with bilingual architecture diagram, and pure-ASCII cross-codepage launchers (`OpenFilmCut.cmd` / `OpenFilmCut.command`).
@@ -28,7 +28,7 @@ OpenFilmCut connects **Gemini on the web** (no API key required) or **local MCP 
 
 1. **OpenFilm Desktop `0.5.7` or `0.5.8`** installed (`C:\Program Files\OpenFilm` on Windows, `/Applications/OpenFilm.app` on macOS). OpenFilmCut automatically reuses OpenFilm's bundled Node.js and FFmpeg runtimes.
 2. For **Web Gemini** (`@OpenFilmCut`):
-   - A free **[ngrok](https://dashboard.ngrok.com/)** account & Authtoken (encrypted locally via Windows DPAPI or macOS Keychain).
+   - A free **[ngrok](https://dashboard.ngrok.com/)** account & Authtoken (encrypted locally via Windows DPAPI or macOS Keychain). *Tip: Signing in to ngrok opens the `Quickstart` page by default — click **`Getting Started → Your Authtoken`** in the left sidebar and copy only the raw token (do **not** include the `ngrok config add-authtoken` prefix).*
    - **Gemini Developer Mode** enabled at `https://gemini.google.com/devmode` (unlocks `+ Custom` connectors).
 3. For **Local Stdio MCP** (Claude Code, Cursor, Codex, etc.): **no ngrok or tunnel required!**
 
@@ -42,11 +42,13 @@ OpenFilmCut connects **Gemini on the web** (no API key required) or **local MCP 
   npm run onboard
   ```
   *(Environment check only without launching: `npm run onboard -- --check-only`)*
+  > **Windows PowerShell Note**: If PowerShell blocks `npm.ps1` with `PSSecurityException` (execution policy restriction), run `npm.cmd run onboard`, `node scripts/onboard.mjs`, or simply double-click `OpenFilmCut.cmd`.
 
 Then follow 3 quick steps in the browser UI:
 1. **Pick a project**: Click a local OpenFilm project card or paste its folder / `film.html` path—opens in place in `<0.3s`.
-2. **Connect once**: Download/verify ngrok in 1 click (if needed), save your Authtoken in the OS-native secure dialog, keep **Remember authorization (30 days)** checked, and click **Connect**. Copy the `MCP Server URL` into Gemini Connectors → `+ Custom`, click **Next**, confirm authorization locally, and save as `OpenFilmCut`.
-3. **Edit & iterate**: Mention `@OpenFilmCut` in Gemini. Approve `submit_plan` with **Always allow** to apply validated edits straight to OpenFilm Desktop.
+2. **Connect once**: Download/verify ngrok in 1 click (if needed), save your raw Authtoken from `Getting Started → Your Authtoken` in the OS-native secure dialog, keep **Remember authorization (30 days)** checked, and click **Connect**. Copy the `MCP Server URL` into Gemini Connectors → `+ Custom`, click **Next**, confirm authorization locally, and save as `OpenFilmCut`.
+   - *Manual OAuth / Fallback Notes*: Leave `Client ID` blank in Gemini for automatic registration. If you encounter an **HTTP 409** callback page or need manual setup, expand **`Additional settings`** in the Gemini connector dialog (set `Client ID` to the exact value **`openfilm-project`** with `Client secret` blank if filling manually, and click `Copy redirect URI`), then scroll to the bottom of the local workbench, expand **Advanced options → Compatibility options** (auto-expanded on 409), paste the Redirect URI, and click **Submit callback**.
+3. **Export visuals, edit & review**: Because Web Gemini strips MCP `image` blocks, export **HD Keyframes & Audio** first, press `Ctrl+A` / `Cmd+A` in the opened folder to drag them into Gemini chat, paste the copied attachment note, and mention `@OpenFilmCut`. Approve `submit_plan` with **Always allow** to apply validated edits straight to OpenFilm Desktop, and use **Post-Cut Visual Review** (6 / 12 / 24 frames) to drag rendered contact sheets back into Gemini for visual verification.
 
 ### Option B: Local Tunnel-Free Stdio MCP (Claude Code / Cursor / Codex)
 
@@ -59,7 +61,7 @@ node scripts/ofc.mjs mcp --project /path/to/your/openfilm-project
 Available MCP tools:
 - `get_project_summary` — Read project metadata, assets, inline `tracks`, `rev`, and editing capabilities.
 - `get_timeline` — Refresh timeline tracks and `rev`.
-- `get_visual_preview` — Render read-only visual preview (`mode: "timeline"` or `mode: "assets"`).
+- `get_visual_preview` — Render read-only visual preview (`mode: "timeline"` or `mode: "assets"`). *Note: Native MCP image blocks work directly in local MCP clients (Claude Code / Cursor / Codex); Web Gemini strips MCP `image` blocks, so use the workbench's keyframe & contact-sheet export for Web Gemini.*
 - `validate_plan` — Preflight an `openfilm_plan:1` JSON string against OpenFilm's real compiler & current `rev`.
 - `submit_plan` — Apply the validated plan in place, push to OpenFilm Desktop, and return the new `rev`.
 

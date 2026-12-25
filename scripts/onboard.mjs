@@ -35,9 +35,17 @@ async function onboard() {
   if (!openfilmReady) throw Error('未找到完整的 OpenFilm 0.5.7 / 0.5.8 本机运行时。');
   if (!oidcReady()) {
     if (!npmAvailable) throw Error('缺少 OAuth 运行时，请安装 npm 或使用带依赖的发布包。');
-    const result = spawnQuietly(npm, ['ci', '--prefix', 'runtime/oidc', '--ignore-scripts', '--no-audit', '--no-fund'], {
-      shell: windows, timeout: 180_000,
-    });
+    const result = windows
+      ? spawnQuietly(
+        process.env.ComSpec || 'cmd.exe',
+        ['/d', '/s', '/c', 'npm.cmd ci --prefix runtime/oidc --ignore-scripts --no-audit --no-fund'],
+        { timeout: 180_000 },
+      )
+      : spawnQuietly(
+        'npm',
+        ['ci', '--prefix', 'runtime/oidc', '--ignore-scripts', '--no-audit', '--no-fund'],
+        { timeout: 180_000 },
+      );
     if (result.status !== 0 || !oidcReady()) throw Error('OAuth 运行时安装失败。');
   }
   const ngrok = ngrokSetupStatus();

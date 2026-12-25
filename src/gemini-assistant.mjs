@@ -9,7 +9,7 @@ import { readFileSync, existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WORKBENCH_ROOT, isSupportedHostPlatform, oidcRuntimeEntry, readOpenfilmVersion, SUPPORTED_OPENFILM_VERSIONS, runtimes } from './config.mjs';
-import { geminiRedirect } from './mcp-oidc.mjs';
+import { AUTH_FAILURES, REGISTER_REASONS, geminiRedirect } from './mcp-oidc.mjs';
 import { createRunStatus } from './mcp-oidc-console.mjs';
 import { trailerOps } from './trailer-check.mjs';
 import { openBrowser } from './browser.mjs';
@@ -18,6 +18,7 @@ import { canResume, forgetGrants, hasGrants } from './remember-grant.mjs';
 
 const temp = join(WORKBENCH_ROOT, 'tests', '.tmp');
 const tools = ['get_project_summary', 'get_timeline', 'validate_plan'];
+const optionalTools = ['get_visual_preview'];
 const port = 47839;
 const empty = () => ({ phase: 'idle', calls: Object.fromEntries(tools.map(t => [t, 'waiting'])),
   token: false, catalog: false, authenticatedList: false, denied: 0 });
@@ -41,9 +42,15 @@ export function trackEvent(s, e) {
       Number.isInteger(e.status) && e.status >= 100 && e.status <= 599) {
     const http = s.http ??= {};
     http[e.stage] = e.status;
+    if (e.stage === 'register') {
+      delete s.registerReason;
+      if (e.status >= 400 && REGISTER_REASONS.includes(e.reason)) {
+        s.registerReason = e.reason;
+      }
+    }
     if (e.stage === 'authorize') {
       delete s.authFailure;
-      if (e.status === 400 && ['client','redirect','pkce','request','synthetic','scope','resource'].includes(e.authFailure)) {
+      if ((e.status === 400 || e.status === 409) && AUTH_FAILURES.includes(e.authFailure)) {
         s.authFailure = e.authFailure;
       }
     }
@@ -59,7 +66,7 @@ export function trackEvent(s, e) {
   }
   if (e.method !== 'tools/call') return;
   if (e.outcome === 'authorization_required') s.denied++;
-  if (Object.hasOwn(s.calls, e.tool) && ['ok','rejected','error'].includes(e.outcome)) {
+  if ((Object.hasOwn(s.calls, e.tool) || optionalTools.includes(e.tool)) && ['ok','rejected','error'].includes(e.outcome)) {
     s.calls[e.tool] = e.outcome;
     if (Object.hasOwn(s.calls, 'submit_plan')) {
       if (e.tool === 'validate_plan' && e.outcome === 'ok') s.awaitingSubmit = true;

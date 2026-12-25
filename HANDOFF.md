@@ -1,6 +1,25 @@
 # HANDOFF — OpenFilm AI 剪辑工作台
 
-## 当前交接 · 2026-12-22 北京时间
+## 当前交接 · 2026-12-25 · `v0.4.0` 接力进度快照
+
+- **当前 Git 基线**：`main` 与 `origin/main` 在 `ba9d728` 基础上完成本轮「极简线性工作台重构 + DCR 多回调自动注册 201 修复 + 13 项真机 QA 打磨」收口提交并同步推送（`https://github.com/27hp/openfilm-mcp-gemini`）。
+- **已完成交付**：
+  - `990570a`：原地直连剪辑（`src/in-place-session.mjs`）、放行 NTFS 硬链接、单 Studio 绑定、MCP 单次摘要内联 `tracks`、`submit_plan` 直返最新 `rev`、新增 `get_visual_preview` 原生看图；
+  - `aa893a2`：零依赖五语种 `src/i18n/`、`WorkbenchError` 结构化错误码与 `tests/i18n.test.mjs`；
+  - `957f13c`：深浅双主题桌面伴侣 UI（严格 CSP 零内联 `style=` + `? Help` 侧滑双语 SVG 抽屉）、纯 ASCII 启动器 `OpenFilmCut.cmd/.command`、中英双语文档门面并升级版本至 `0.4.0`；
+  - `c0289a1`：旧版 `review-*` 30 天 OAuth 授权自动迁入 `global-v1` + 确定性 DCR 客户端兜底 + 令牌失效重连入口修复；
+  - `ba9d728`：`lazyDesktop` 零阻塞秒开工程 + `ngrok`/preflight 并行 + 自动续连与 `Sync schema` 直达入口；
+  - **本轮收口提交（DCR 多回调修复 + 13 项真机实测打磨 + 线性极简 UI 重构）**：
+    - 新用户真机实测 13 项体验与容错修复（`onboard` 引导、ngrok 纯 Token 指引与一键直达 `Your Authtoken`、手动 `Client ID: openfilm-project` 显式诊断与 400/409 自动展开兼容面板等，同步中英双语 README / QUICKSTART / i18n）；
+    - RFC 7591 DCR `redirect_uris` 白名单校验上限放宽至 16（适配 Google 连接器一次注册 6 条区域回调地址），真机实测 Gemini `+ Custom` 全留空 `自动注册 201` 一次全绿通关；
+    - 「峨眉峰」风格居中单栏线性极简工作台重构（选择页与工作台双页统一 700px 单栏流式卡片、顶部状态胶囊 + 单行进度条、高级/兼容设置默认折叠），通过 **41/41** 核心单元/集成回归与深浅双主题 **5 视图**零报错视觉验收；
+    - `.gitignore` 已新增屏蔽 `docs/tutorial-assets/`，防止未脱敏截图入库。
+- **下一步候选**：
+  1. 讨论并编写面向新用户的精简 4 步图文安装教程（使用完全脱敏截图）；
+  2. 可选升版打 tag（如 `v0.4.0` / `v0.4.1`）并执行 `npm run package` 产出发行压缩包；
+  3. 所有后续开发继续严格遵循用户 5 条总指挥运作铁律（主对话纯指挥、Antigravity 按需分档派单、务实止损、只用成熟轮子、子代理最小喂料一事一弃）。
+
+## 历史交接 · 2026-12-22 北京时间
 
 **核心目标** 用户在网页版 Gemini 提出剪辑要求，Gemini 经 OpenFilmCut MCP 读工程、读时间线、预检并提交，用户在本机确认后才应用到隔离副本。不要代剪、复制 JSON 或补交。此前的测试与工程时限以本节为准。
 

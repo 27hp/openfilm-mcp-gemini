@@ -40,7 +40,7 @@ function verifyAuthenticodeNgrok(binaryPath) {
   try {
     const out = execFileSync(
       join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-      ['-NoProfile', '-NonInteractive', '-Command', command],
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-NonInteractive', '-Command', command],
       {
         windowsHide: true,
         timeout: 8000,
@@ -670,7 +670,7 @@ export function openNgrokCredentialDialog({
     ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     : '/bin/bash';
   const args = isWindows
-    ? ['-NoProfile', '-STA', '-File', script]
+    ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-File', script]
     : [script, '--dialog-only'];
   const launchFailed = failure('launch_failed', 'NGROK_DIALOG_FAILED');
   const env = { OPENFILM_LOCALE: locale };

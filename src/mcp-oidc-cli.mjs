@@ -14,7 +14,7 @@ import { inspectStudio } from './studio.mjs';
 import { forgetGrants } from './remember-grant.mjs';
 import { projectBinding, workbenchBinding, workbenchGrantDir, legacyProjectGrantDirs, canResumeWorkbenchGrant, saveLastProject } from './project-grant.mjs';
 import { replyProjectGatewayReady } from './mcp-local.mjs';
-import { activateLocalOidc, geminiRedirect, projectRedirectHint, loadOidcProvider, readRegistrationRequest, replyDynamicRegistration, startLocalOidcGate } from './mcp-oidc.mjs';
+import { activateLocalOidc, diagnoseProjectRedirectHint, geminiRedirect, projectRedirectHint, loadOidcProvider, readRegistrationRequest, replyDynamicRegistration, startLocalOidcGate } from './mcp-oidc.mjs';
 import { mcpReadScope, mcpReviewScope, projectReviewScope, projectEndpoint, sessionWindowMs } from './mcp-oauth.mjs';
 import { sampleVideos } from './city-draft.mjs';
 import { bindInPlaceSession } from './in-place-session.mjs';
@@ -425,15 +425,35 @@ try {
       const urlPath = req.url?.split('?')[0] ?? '';
       const kind = req.url === endpoint ? 'preflight_mcp'
         : urlPath === '/reg' ? 'register'
+        : urlPath === '/auth' && req.method === 'GET' ? 'authorize'
         : [path, '/.well-known/oauth-protected-resource'].includes(req.url) ? 'preflight_discovery' : null;
-      if (kind) res.once('finish', () => diagnostic({ at: new Date().toISOString(), stage: kind, status: res.statusCode }));
-      if (handleCors(req,res)) return;
+      let registerReason;
+      let authFailure;
+      let dispatched = false;
+      if (kind) res.once('finish', () => {
+        if (dispatched) return;
+        diagnostic({
+          at: new Date().toISOString(),
+          stage: kind,
+          status: res.statusCode,
+          ...(registerReason && { reason: registerReason }),
+          ...(authFailure && { authFailure }),
+        });
+      });
+      if (handleCors(req,res)) {
+        if (urlPath === '/reg' && res.statusCode === 403) registerReason = 'origin';
+        return;
+      }
       if (Date.now() >= stopAt) return res.writeHead(403).end();
       if (projectCopy && req.method === 'GET' && req.url === '/') return replyProjectGatewayReady(res, req);
       if (urlPath === '/reg') {
-        if (req.method !== 'POST' || req.url !== '/reg') return res.writeHead(405, { allow: 'POST' }).end();
+        if (req.method !== 'POST' || req.url !== '/reg') {
+          registerReason = 'method';
+          return res.writeHead(405, { allow: 'POST' }).end();
+        }
         const parsed = await readRegistrationRequest(req, baseClientId);
         if (!parsed.ok) {
+          registerReason = parsed.reason;
           return replyDynamicRegistration(res, parsed.status, {
             error: parsed.error,
             ...(parsed.description ? { error_description: parsed.description } : {}),
@@ -466,15 +486,23 @@ try {
         const probe = probes.get(cid);
         if (probes.size) {
           const verified = projectRedirectHint(params,origin+endpoint,baseClientId,requestedScope,true);
-          if (!verified || (!probe && cid !== baseClientId) || (autoRegisteredRedirect && autoRegisteredRedirect !== verified))
+          if (!verified || (!probe && cid !== baseClientId) || (autoRegisteredRedirect && autoRegisteredRedirect !== verified)) {
+            authFailure = !probe && cid !== baseClientId
+              ? 'client'
+              : autoRegisteredRedirect && verified && autoRegisteredRedirect !== verified
+                ? 'redirect'
+                : (diagnoseProjectRedirectHint(params, origin + endpoint, baseClientId, requestedScope, true, projectCopy) ?? 'request');
             return res.writeHead(400).end();
+          }
           autoRegisteredRedirect = verified;
           resolveAutoRedirect(verified);
           const live = await sessionReadyPromise.catch(() => null);
           if (!live) return res.writeHead(503).end();
           if (probe) await live.registerDynamicClient({ok:true,metadata:{...probe,redirect_uris:[verified]}});
+          dispatched = true;
           return gate.dispatch(req,res);
         }
+        authFailure = 'callback_unpinned';
         const hint = projectCopy && values.existing && projectRedirectHint(params, origin+endpoint);
         const locale = resolveLocale({ acceptLanguage: req.headers['accept-language'] });
         const tr = (key) => t(key, {}, locale);
