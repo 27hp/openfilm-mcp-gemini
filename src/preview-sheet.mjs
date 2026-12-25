@@ -3,11 +3,11 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, lstatSync, mkdirSync, renameSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertInsideWorkbench, buildEnv, OPENFILM_DIR, runtimes } from './config.mjs';
+import { assertInsideWorkbench, buildEnv, dataPaths, OPENFILM_DIR, runtimes } from './config.mjs';
 import { syncProjectMedia } from './media-links.mjs';
-import { projectCopyInfo } from './project-copy.mjs';
+import { sessionRoot } from './project-copy.mjs';
 
 const WORKER = fileURLToPath(new URL('./preview-sheet-worker.mjs', import.meta.url));
 const MARKER = '__PREVIEW_SHEET__';
@@ -27,21 +27,25 @@ export async function generatePreviewSheet(folder, {
   timeoutMs = 120000,
   openfilmDir = OPENFILM_DIR,
 } = {}) {
-  if (typeof data !== 'string' || !data) throw Error('Project data path is required.');
-  const copyId = data.replace(/[\\/]data[\\/]$/, '').split(/[\\/]/).pop();
-  const copy = projectCopyInfo(copyId);
-  if (copy.paths.data !== data || copy.folder !== folder) throw Error('Preview output must stay inside the active isolated project.');
-  if (typeof folder !== 'string' || !folder) throw Error('缺少工程副本路径。');
+  if (typeof folder !== 'string' || !folder) throw Error('Project folder is required.');
   if (signal?.aborted) throw Error('已取消导出。');
-  const safeFolder = assertInsideWorkbench({ data: folder }, folder, '工程副本');
+  const safeFolder = assertInsideWorkbench({ data: folder }, folder, '工程目录');
+  const paths = typeof data === 'string'
+    ? dataPaths(data)
+    : (data && typeof data === 'object' && data.data ? data : null);
+  const isIsolatedCopy = Boolean(
+    paths?.home && paths?.library
+    && dirname(resolve(paths.data)) === sessionRoot
+    && dirname(resolve(safeFolder)) === resolve(paths.library),
+  );
   // `look` resolves virtual assets through the native manifest and scoped Studio permissions.
-  syncProjectMedia(safeFolder, copy.paths);
+  if (isIsolatedCopy) syncProjectMedia(safeFolder, paths);
   const rt = runtimes(openfilmDir);
   const node = rt.node ?? process.execPath;
-  const env = buildEnv({ data: copy.paths, openfilmDir });
+  const env = buildEnv(isIsolatedCopy ? { data: paths, openfilmDir } : { openfilmDir });
   const frames = Math.min(24, Math.max(1, Math.round(Number(count) || 12)));
 
-  const stdout = await new Promise((resolve, reject) => {
+  const stdout = await new Promise((resolveOut, reject) => {
     const child = spawn(node, [WORKER, safeFolder, String(frames)], {
       cwd: safeFolder,
       env: { ...env, OPENFILM_DIR: openfilmDir },
@@ -69,7 +73,7 @@ export async function generatePreviewSheet(folder, {
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => { output += chunk; });
     child.once('error', () => finish(reject, Error('无法启动成片画面拼图渲染。')));
-    child.once('close', () => finish(resolve, output));
+    child.once('close', () => finish(resolveOut, output));
   });
 
   if (signal?.aborted) throw Error('已取消导出。');
@@ -81,7 +85,7 @@ export async function generatePreviewSheet(folder, {
   const cacheDir = assertInsideWorkbench({ data: safeFolder }, join(safeFolder, '.openfilm', 'cache', 'look'));
   const source = assertInsideWorkbench({ data: cacheDir }, result.files[0]);
   const sourceStat = lstatSync(source);
-  if (!source.endsWith('.png') || !sourceStat.isFile() || sourceStat.nlink !== 1) {
+  if (!source.endsWith('.png') || !sourceStat.isFile() || sourceStat.isSymbolicLink()) {
     throw Error('OpenFilm 没有生成可用的成片拼图。');
   }
   const outDir = assertInsideWorkbench({ data: safeFolder }, join(safeFolder, '.openfilm', 'preview'));

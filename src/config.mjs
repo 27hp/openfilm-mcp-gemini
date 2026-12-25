@@ -219,24 +219,25 @@ export function runtimes(openfilmDir = OPENFILM_DIR, {
  * nothing of a daily OpenFilm (or another workbench data folder) can leak in through inherited variables.
  */
 export function buildEnv({ data, port, openfilmDir = OPENFILM_DIR, base = process.env } = {}) {
-  if (!data) throw new Error('buildEnv needs the workbench data paths');
   /** @type {Record<string, string | undefined>} */
   const env = {};
   for (const [k, v] of Object.entries(base)) {
     if (v === undefined) continue;
-    if (/^(OPENFILM_|WEB_AI_WORKBENCH_ROOT$)/i.test(k)) continue;
+    if (data && /^(OPENFILM_|WEB_AI_WORKBENCH_ROOT$)/i.test(k)) continue;
     env[k] = v;
   }
-  const p = typeof data === 'string' ? dataPaths(data) : data;
-  env.WEB_AI_WORKBENCH_ROOT = WORKBENCH_ROOT;
-  env.OPENFILM_HOME = p.home;
-  env.OPENFILM_SHARED_HOME = p.home;
-  env.OPENFILM_LIBRARY = p.library;
-  env.OPENFILM_SKILLS = p.skills;
-  env.OPENFILM_SAVED = p.saved;
-  env.OPENFILM_EXPORTS = p.exports;
-  env.OPENFILM_TRASH_DIR = p.trash;
-  env.OPENFILM_STUDIO_PORT = String(port ?? DEFAULT_PORT);
+  if (data) {
+    const p = typeof data === 'string' ? dataPaths(data) : data;
+    env.WEB_AI_WORKBENCH_ROOT = WORKBENCH_ROOT;
+    env.OPENFILM_HOME = p.home;
+    env.OPENFILM_SHARED_HOME = p.home;
+    env.OPENFILM_LIBRARY = p.library;
+    env.OPENFILM_SKILLS = p.skills;
+    env.OPENFILM_SAVED = p.saved;
+    env.OPENFILM_EXPORTS = p.exports;
+    env.OPENFILM_TRASH_DIR = p.trash;
+    env.OPENFILM_STUDIO_PORT = String(port ?? DEFAULT_PORT);
+  }
   env.OPENFILM_NO_BROWSER = '1';
   env.OPENFILM_NO_STATS = '1';
   env.OPENFILM_NO_UPDATE_CHECK = '1';

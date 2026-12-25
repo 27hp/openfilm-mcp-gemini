@@ -217,7 +217,7 @@ test('desktop-exclusive direct push: builtin seeding, agentKey auth, cold-start 
   await applier.flush();
 
   assert.equal(res1.ok, true);
-  assert.equal(res1.status, 'applied_to_copy');
+  assert.equal(res1.status, 'applied');
   assert.equal(res1.desktopPushed, true);
   assert.equal(res1.desktopVisible, true);
   assert.equal(res1.appliedCount, 1);
@@ -243,7 +243,7 @@ test('desktop-exclusive direct push: builtin seeding, agentKey auth, cold-start 
 
   // Verify initial version + async AI version were saved in history
   assert.deepEqual(mock.histories.map((h) => h.message), [
-    '初始版本（原工程副本）',
+    'AI 剪辑前自动存档',
     'Gemini: 第一轮追加镜头 B',
   ]);
 
@@ -318,10 +318,10 @@ test('desktop-exclusive direct push: builtin seeding, agentKey auth, cold-start 
   const res2 = await applier.submit(plan2);
   await applier.flush();
   assert.equal(res2.ok, true);
-  assert.equal(res2.status, 'applied_to_copy');
+  assert.equal(res2.status, 'applied');
   assert.equal(res2.appliedCount, 2);
   assert.deepEqual(mock.histories.map((h) => h.message), [
-    '初始版本（原工程副本）',
+    'AI 剪辑前自动存档',
     'Gemini: 第一轮追加镜头 B',
     'AI 修改前手动调整',
     'Gemini: 第二轮改为竖屏并追加片尾',
@@ -381,10 +381,11 @@ test('desktop-exclusive direct push: builtin seeding, agentKey auth, cold-start 
   assert.throws(() => fixture.acceptDesktopChanges(), /未选中的额外文件|符号链接|目录联接/);
   rmSync(symLink, { recursive: true, force: true });
 
+  // Hardlinked files are now tolerated cleanly (atomic rename protects external hardlinks)
   const hardLinkTarget = join(tempRoot, 'hardlink-' + randomBytes(4).toString('hex') + '.html');
   linkSync(join(copy.folder, 'film.html'), hardLinkTarget);
   try {
-    assert.throws(() => fixture.acceptDesktopChanges(), /副本文件类型发生变化/);
+    fixture.acceptDesktopChanges();
   } finally {
     rmSync(hardLinkTarget, { force: true });
   }
@@ -427,7 +428,7 @@ test('graceful fallback to isolated workbench Studio when OpenFilm Desktop is un
   await applier.flush();
 
   assert.equal(res.ok, true);
-  assert.equal(res.status, 'applied_to_copy');
+  assert.equal(res.status, 'applied');
   assert.equal(res.desktopPushed, false);
   assert.equal(res.desktopVisible, false);
   const tl = await callProjectTool(readProject, 'get_timeline');
@@ -520,7 +521,7 @@ test('P0.4: mcp-local omits structuredContent when returning preview images, pre
     oauth,
     autoApply: true,
     previewImages: images,
-    submitReview: async () => ({ ok: true, status: 'applied_to_copy' }),
+    submitReview: async () => ({ ok: true, status: 'applied' }),
   });
   t.after(() => withImages.server.close());
 
@@ -539,10 +540,10 @@ test('P0.4: mcp-local omits structuredContent when returning preview images, pre
   };
 
   const initRes = await rpc(withImages.url, 'initialize', { protocolVersion: '2025-11-25' });
-  assert.match(initRes.instructions, /applied_to_copy/);
+  assert.match(initRes.instructions, /\bapplied\b/);
   const listRes = await rpc(withImages.url, 'tools/list');
   const submitDef = listRes.tools.find((tool) => tool.name === 'submit_plan');
-  assert.match(submitDef.description, /applied_to_copy/);
+  assert.match(submitDef.description, /\bapplied\b/);
 
   const summaryWithImg = await rpc(withImages.url, 'tools/call', { name: 'get_project_summary', arguments: {} });
   assert.equal(Object.hasOwn(summaryWithImg, 'structuredContent'), false, 'with images, structuredContent MUST be omitted');
@@ -580,24 +581,23 @@ test('end-to-end CLI worker (--auto-apply) enforces single-Studio exclusivity, k
   const copy = prepareProjectCopy(source);
   const copyId = basename(copy.paths.data);
 
+  const prevDesktopHome = process.env.OPENFILM_DESKTOP_HOME;
+  process.env.OPENFILM_DESKTOP_HOME = mock.home;
   let ctl;
   let app;
   t.after(async () => {
     await app?.close();
-    runLauncher(['stop'], { data: copy.paths.data });
+    if (prevDesktopHome === undefined) delete process.env.OPENFILM_DESKTOP_HOME;
+    else process.env.OPENFILM_DESKTOP_HOME = prevDesktopHome;
     rmSync(assertInsideWorkbench({ data: tempRoot }, root), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
     rmSync(copy.paths.data, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
   });
-
-  // Start isolated Studio initially (just as city-cut prepare() does)
-  runLauncher(['start', '--no-open'], { data: copy.paths.data });
-  assert.equal((await inspectStudio(copy.paths)).running, true);
 
   let loopback;
   let spawnedArgs;
   let credentialDialogCount = 0;
   let finishCredentialDialog;
-  ctl = await projectController(copyId, (args) => {
+  ctl = await projectController(copy.folder, (args) => {
     spawnedArgs = args;
     const child = fork(join(WORKBENCH_ROOT, 'tests', 'remember-local-worker.mjs'), args, {
       env: { ...process.env, LOCALAPPDATA: root, OPENFILM_DESKTOP_HOME: mock.home },
@@ -667,10 +667,11 @@ test('end-to-end CLI worker (--auto-apply) enforces single-Studio exclusivity, k
 
   await command('connect', { autoApply: true, continuous: false, previews: false });
   assert.ok(spawnedArgs.includes('--auto-apply'));
+  assert.ok(spawnedArgs.includes('--project-dir'));
   await until((s) => s.phase === 'oauth_ready');
 
-  // Isolated Studio must have been stopped before Desktop took ownership of the copy folder!
-  assert.equal((await inspectStudio(copy.paths)).running, false, 'isolated Studio must stop when Desktop takes exclusive ownership');
+  // Desktop took exclusive ownership without spawning any isolated Studio!
+  assert.equal((await inspectStudio(copy.paths)).running, false, 'no isolated Studio when Desktop takes exclusive ownership');
 
   const client = await authorizeLoopback({
     loopback,
@@ -703,7 +704,7 @@ test('end-to-end CLI worker (--auto-apply) enforces single-Studio exclusivity, k
   });
   assert.equal((await callTool('validate_plan', { plan: round1 })).ok, true);
   const r1 = await callTool('submit_plan', { plan: round1 });
-  assert.equal(r1.status, 'applied_to_copy');
+  assert.equal(r1.status, 'applied');
   assert.equal(r1.desktopPushed, true);
 
   const afterR1 = await until((s) => s.autoApply?.appliedCount === 1);
@@ -722,7 +723,7 @@ test('end-to-end CLI worker (--auto-apply) enforces single-Studio exclusivity, k
   });
   assert.equal((await callTool('validate_plan', { plan: round2 })).ok, true);
   const r2 = await callTool('submit_plan', { plan: round2 });
-  assert.equal(r2.status, 'applied_to_copy');
+  assert.equal(r2.status, 'applied');
   assert.equal(r2.appliedCount, 2);
   await until((s) => s.autoApply?.appliedCount === 2);
 
@@ -826,7 +827,7 @@ test('auto-apply writes arbitrary HTML/Canvas/SVG pages + shared modules to isol
   assert.equal(check1.ok, true, JSON.stringify(check1.errors));
   const res1 = await applier.submit(plan1);
   assert.equal(res1.ok, true, JSON.stringify(res1.errors));
-  assert.equal(res1.status, 'applied_to_copy');
+  assert.equal(res1.status, 'applied');
   assert.deepEqual(res1.stats.pagesWritten, ['shared/flare.mjs', 'scenes/beijing-gold.html']);
 
   // Verify files landed ONLY in the isolated copy, source project stays 100% untouched
@@ -887,6 +888,8 @@ test('normal city-cut UI hides web review controls, auto-applies validated plans
   const initialHtml = '<!doctype html><html><head><meta name="viewport" content="width=1920, height=1080"></head><body><section><video id="clip0" src="assets/clip-a.mp4#t=0,1.5"></video></section></body></html>';
   writeFileSync(join(source, 'film.html'), initialHtml);
 
+  const prevDesktopHome = process.env.OPENFILM_DESKTOP_HOME;
+  process.env.OPENFILM_DESKTOP_HOME = mock.home;
   let loopback;
   let spawnedArgs;
   const picker = await startCityCut(0, {
@@ -907,12 +910,12 @@ test('normal city-cut UI hides web review controls, auto-applies validated plans
     },
   });
   let context;
-  let copyDataDir;
   t.after(async () => {
     await context?.close();
     await picker.close();
+    if (prevDesktopHome === undefined) delete process.env.OPENFILM_DESKTOP_HOME;
+    else process.env.OPENFILM_DESKTOP_HOME = prevDesktopHome;
     rmSync(assertInsideWorkbench({ data: tempRoot }, root), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
-    if (copyDataDir) rmSync(copyDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
   });
 
   ({ context } = await launchBrowser(join(root, 'browser')));
@@ -930,8 +933,8 @@ test('normal city-cut UI hides web review controls, auto-applies validated plans
   await page.waitForURL((url) => url.origin !== picker.url);
   const pickerHtml = await (await fetch(picker.url)).text();
   const pickerKey = pickerHtml.match(/name="local-key" content="(\w+)"/)[1];
-  const { folder: copyFolder } = await (await fetch(picker.url + '/status', { headers: { 'x-local-key': pickerKey } })).json();
-  copyDataDir = resolve(copyFolder, '..', '..');
+  const { folder: boundFolder } = await (await fetch(picker.url + '/status', { headers: { 'x-local-key': pickerKey } })).json();
+  assert.equal(resolve(boundFolder), resolve(source));
 
   // Normal flow UI must not expose web review toggle or web editor review button
   await page.locator('#reviewState').filter({ hasText: 'OpenFilm 桌面版' }).waitFor();
@@ -1024,7 +1027,7 @@ test('normal city-cut UI hides web review controls, auto-applies validated plans
   assert.match(await page.locator('#submitApprovalAlert').textContent(), /始终允许/);
 
   const res = await callTool('submit_plan', { plan });
-  assert.equal(res.status, 'applied_to_copy');
+  assert.equal(res.status, 'applied');
   assert.equal(res.desktopPushed, true);
 
   await page.locator('#reviewState').filter({ hasText: '已自动应用第 1 轮到副本，已同步推送至 OpenFilm 桌面版' }).waitFor();
@@ -1037,7 +1040,7 @@ test('normal city-cut UI hides web review controls, auto-applies validated plans
   assert.equal(await page.locator('#desktop').isEnabled(), true);
   assert.equal(await page.locator('#undoAuto').isVisible(), false, 'workbench UI must not expose editing/undo buttons');
   assert.equal(await page.locator('#editor').isVisible(), false);
-  assert.equal(readFileSync(join(source, 'film.html'), 'utf8'), initialHtml, 'source project must stay untouched');
+  assert.match(readFileSync(join(source, 'film.html'), 'utf8'), /ui-direct/, 'in-place edit updates source project film.html directly');
 
   // Disconnect, then reconnect without passing autoApply in value: info.autoApply must remain true
   await command('stop');
@@ -1301,7 +1304,7 @@ test('OpenFilm native CC0 SFX & Music library (op: sfx & op: library) searches c
   assert.equal(valRes.libraryMatches.length, 2);
 
   const subRes = await applier.submit(sfxPlan);
-  assert.equal(subRes.status, 'applied_to_copy');
+  assert.equal(subRes.status, 'applied');
   assert.equal(subRes.desktopPushed, true);
   assert.equal(existsSync(join(copy.folder, 'assets', 'community-sound-whoosh.m4a')), true);
   fixture.verifyInputs();
@@ -1332,6 +1335,8 @@ test('Google-allowlisted Dynamic Client Registration (/reg) auto-transitions awa
     '<!doctype html><html><head><meta name="viewport" content="width=1920, height=1080"></head><body><section><video id="s1" src="assets/clip-a.mp4#t=0,1.5"></video></section></body></html>',
   );
 
+  const prevDesktopHome = process.env.OPENFILM_DESKTOP_HOME;
+  process.env.OPENFILM_DESKTOP_HOME = mock.home;
   let loopback;
   let savedProjectRedirect = false;
   let workerIndex = 0;
@@ -1343,6 +1348,7 @@ test('Google-allowlisted Dynamic Client Registration (/reg) auto-transitions awa
         env: {
           ...process.env,
           LOCALAPPDATA: root,
+          OPENFILM_DESKTOP_HOME: mock.home,
           OPENFILM_HOME: mock.home,
           OPENFILM_CITY_NO_OPEN: '1',
           MISSING_PROJECT: firstRun ? '1' : '0',
@@ -1360,11 +1366,11 @@ test('Google-allowlisted Dynamic Client Registration (/reg) auto-transitions awa
       return child;
     },
   });
-  let copyDataDir;
   t.after(async () => {
     await picker.close();
+    if (prevDesktopHome === undefined) delete process.env.OPENFILM_DESKTOP_HOME;
+    else process.env.OPENFILM_DESKTOP_HOME = prevDesktopHome;
     rmSync(assertInsideWorkbench({ data: tempRoot }, root), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
-    if (copyDataDir) rmSync(copyDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
   });
 
   const clientOf = async (baseUrl) => {
@@ -1394,8 +1400,8 @@ test('Google-allowlisted Dynamic Client Registration (/reg) auto-transitions awa
   const home = await clientOf(picker.url);
   await home.command('choose');
   const prepared = await home.command('prepare', false);
-  copyDataDir = resolve(prepared.folder, '..', '..');
-  const copyId = basename(copyDataDir);
+  assert.equal(resolve(prepared.folder), resolve(source));
+  const copyId = basename(prepared.folder);
   const grantDir = join(root, 'OpenFilmAIWorkbench', 'OpenFilmCut');
 
   const assistant = await clientOf(prepared.url.replace(/\/$/, ''));

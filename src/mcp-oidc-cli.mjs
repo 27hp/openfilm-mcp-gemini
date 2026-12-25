@@ -15,6 +15,7 @@ import { replyProjectGatewayReady } from './mcp-local.mjs';
 import { activateLocalOidc, geminiRedirect, projectRedirectHint, loadOidcProvider, readRegistrationRequest, replyDynamicRegistration, startLocalOidcGate } from './mcp-oidc.mjs';
 import { mcpReadScope, mcpReviewScope, projectReviewScope, projectEndpoint, sessionWindowMs } from './mcp-oauth.mjs';
 import { sampleVideos } from './city-draft.mjs';
+import { bindInPlaceSession } from './in-place-session.mjs';
 import { bindProjectSession } from './project-copy.mjs';
 import { createAutoApplier, prepareAutoApplyProject } from './auto-apply.mjs';
 import { bindProject } from './mcp-project.mjs';
@@ -198,18 +199,20 @@ try {
     terminal?.notify(JSON.stringify(event));
   }
   const { values } = parseArgs({ options: {
-    copy: { type:'string' }, previews: {type:'boolean'}, existing: { type:'boolean' }, extended: { type:'boolean' },
-    remember: { type:'boolean' }, 'auto-apply': { type:'boolean' },
+    'project-dir': { type: 'string' },
+    copy: { type: 'string' }, previews: { type: 'boolean' }, existing: { type: 'boolean' }, extended: { type: 'boolean' },
+    remember: { type: 'boolean' }, 'auto-apply': { type: 'boolean' },
     assistant: { type: 'boolean' }, trailer: { type: 'boolean' }, creative: { type: 'boolean' }, review: { type: 'boolean' }, project: { type: 'string' }, redirect: { type: 'string' },
-    origin: { type: 'string' }, cloudflared: { type: 'string' }, ngrok: { type:'boolean' }, fresh: { type:'boolean' }, fixture: { type: 'boolean' }, status: { type: 'string' },
+    origin: { type: 'string' }, cloudflared: { type: 'string' }, ngrok: { type: 'boolean' }, fresh: { type: 'boolean' }, fixture: { type: 'boolean' }, status: { type: 'string' },
   } });
-  const projectCopy = values.copy !== undefined;
+  const projectDir = values['project-dir'];
+  const projectCopy = projectDir !== undefined || values.copy !== undefined;
   const autoApply = Boolean(values['auto-apply']);
-  if ((values.previews || values.existing || values.extended || autoApply) && !projectCopy) throw Error('缺少工程副本。');
+  if ((values.previews || values.existing || values.extended || autoApply) && !projectCopy) throw Error('缺少工程目录。');
   if (projectCopy) {
-    if (!assistant || Boolean(values.ngrok)===(values.cloudflared !== undefined) || Boolean(values.fresh)===Boolean(values.existing) || !values.creative || !values.review ||
-        (values.remember && !values.existing) || values.trailer || values.fixture || values.project || values.redirect || values.origin || values.status)
-      throw Error('仅支持单次工程副本。');
+    if ((projectDir !== undefined && values.copy !== undefined) || !assistant || Boolean(values.ngrok) === (values.cloudflared !== undefined) || Boolean(values.fresh) === Boolean(values.existing) || !values.creative || !values.review
+        || (values.remember && !values.existing) || values.trailer || values.fixture || values.project || values.redirect || values.origin || values.status)
+      throw Error('仅支持单次工程绑定。');
   } else if (Boolean(values.project) === Boolean(values.fixture) || [values.origin,values.cloudflared,values.ngrok].filter(Boolean).length !== 1 || (!assistant && !process.stdin.isTTY)
       || (values.ngrok && (!values.fixture || values.redirect)) || (values.fresh && !values.ngrok)
       || (values.review && !values.fixture)
@@ -227,7 +230,13 @@ try {
   status({ phase: 'starting' });
   let owner;
   let readProject;
-  if (projectCopy && autoApply) {
+  if (projectDir !== undefined) {
+    const prepared = autoApply
+      ? await prepareAutoApplyProject(projectDir)
+      : await bindInPlaceSession(projectDir, { autoApply: false });
+    fixture = prepared.fixture;
+    readProject = prepared.readProject;
+  } else if (projectCopy && autoApply) {
     const prepared = await prepareAutoApplyProject(values.copy);
     fixture = prepared.fixture;
     readProject = prepared.readProject;
@@ -248,11 +257,18 @@ try {
   }
   await loadOidcProvider();
   if (values.fixture) fixture = await (values.trailer ? startTrailerFixture : startLiveFixture)(temp);
-  const continuous=projectCopy && values.remember;
-  if (continuous) rememberProject={id:values.copy, previews:!!values.previews,
-    ...(autoApply ? {autoApply:true} : {}),
-    binding:projectBinding(values.copy,fixture.projectId,!!values.previews)};
-  if (!(projectCopy && autoApply)) {
+  const continuous = projectCopy && values.remember;
+  if (continuous) {
+    const targetKey = projectDir !== undefined ? fixture.folder : values.copy;
+    rememberProject = {
+      id: targetKey,
+      ...(projectDir !== undefined ? { folder: fixture.folder, projectId: fixture.projectId } : {}),
+      previews: !!values.previews,
+      ...(autoApply ? { autoApply: true } : {}),
+      binding: projectBinding(targetKey, fixture.projectId, !!values.previews),
+    };
+  }
+  if (!readProject) {
     const bound = projectCopy ? await bindProject(fixture.folder,fixture.paths) : await bindOidcProject({ fixture, project: values.project });
     readProject = projectCopy ? async options => {
       fixture.verifyInputs();
@@ -269,7 +285,7 @@ try {
   }
   if (cancelled) throw Error('cancelled');
   let correction;
-  const readTimeline = () => readFileSync(assertInsideWorkbench(fixture.paths, join(fixture.folder, 'film.html')));
+  const readTimeline = () => readFileSync(assertInsideWorkbench({ data: fixture.folder }, join(fixture.folder, 'film.html')));
   const baseline = values.trailer ? readTimeline() : null;
   const requestedScope = projectCopy ? projectReviewScope : values.review ? mcpReviewScope : mcpReadScope;
   const endpoint = projectCopy ? projectEndpoint : '/mcp';

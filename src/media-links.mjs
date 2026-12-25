@@ -41,7 +41,7 @@ function filmSources(folder, importing = false) {
   const film = assertInsideWorkbench({ data: folder }, join(folder, 'film.html'));
   const stat = lstatSync(film, { throwIfNoEntry: false });
   if (!stat) return [];
-  if (!stat.isFile() || (!importing && stat.nlink !== 1)) throw Error('工程中的「film.html」必须是普通文件，请恢复工程文件后重试。');
+  if (!stat.isFile() || stat.isSymbolicLink()) throw Error('工程中的「film.html」必须是普通文件，请恢复工程文件后重试。');
   const text = readFileSync(film, 'utf8');
   const { value } = native('plugins/film/lib/film-doc.mjs').readFilmFile(text);
   if (value) return value.tracks.flatMap(t => [...(t.clips ?? []), t.captions].map(c => c?.src).filter(Boolean));
@@ -107,7 +107,7 @@ export function sourceMediaLinks(folder) {
 export function projectMedia(folder, { forListing = false } = {}) {
   const manifest = assertInsideWorkbench({ data: folder }, join(folder, MEDIA_LINKS));
   const stat = lstatSync(manifest, { throwIfNoEntry: false });
-  if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Error('素材外链清单必须为独立文件。');
+  if (stat && (!stat.isFile() || stat.isSymbolicLink())) throw Error('素材外链清单必须为独立文件。');
   const refs = stat && native('src/media-links.mjs');
   const raw = refs ? refs.mediaReferences(folder) : [];
   const entries = [];
@@ -115,7 +115,7 @@ export function projectMedia(folder, { forListing = false } = {}) {
   function local(name) {
     const file = assertInsideWorkbench({ data: folder }, join(folder, name));
     const st = lstatSync(file, { throwIfNoEntry: false });
-    return st?.isFile() && st.nlink === 1 ? file : null;
+    return st?.isFile() && !st.isSymbolicLink() ? file : null;
   }
   function add(entry, name, source, directory) {
     if (byName.has(key(name)) || !localPath(join(folder, name)) || (!directory && !ASSET_PATTERN.test(name))) return;
@@ -176,7 +176,7 @@ export function projectMedia(folder, { forListing = false } = {}) {
 function writeChanged(path, value) {
   const text = JSON.stringify(value, null, 2) + '\n';
   const stat = lstatSync(path, { throwIfNoEntry: false });
-  if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Error('外链配置文件类型异常。');
+  if (stat && (!stat.isFile() || stat.isSymbolicLink())) throw Error('外链配置文件类型异常。');
   if (stat && readFileSync(path, 'utf8') === text) return;
   mkdirSync(dirname(path), { recursive: true });
   const temp = path + '.' + randomUUID();

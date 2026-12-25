@@ -20,7 +20,7 @@ const replace = new Map([
   ['./studio.mjs', `
     import {inspectStudio as inspect} from '${studio}';
     import {dataPaths} from '${config}';
-    export const inspectStudio=paths=>inspect(process.argv.includes('--copy')?paths:dataPaths(process.env.LOCALAPPDATA));
+    export const inspectStudio=paths=>inspect((process.argv.includes('--copy')||process.argv.includes('--project-dir'))?paths:dataPaths(process.env.LOCALAPPDATA));
   `],
   ['./ngrok.mjs', `
     import { spawn } from 'node:child_process';

@@ -9,13 +9,25 @@ import { mcpOAuthFromEnv, mcpReviewScope, projectReviewScope, projectEndpoint, s
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const planInput = { type: 'object', properties: { plan: { type: 'string', description: '序列化 JSON 字符串，包含 openfilm_plan:1、project、rev、summary、ops。操作格式见 get_project_summary 返回的 opExamples。' } },
   required: ['plan'], additionalProperties: false };
+const visualInput = {
+  type: 'object',
+  properties: {
+    mode: { type: 'string', enum: ['timeline', 'assets'], description: 'timeline 查看当前合成成片拼图（默认）；assets 查看视频素材 3x2 抽帧雪碧图。' },
+    asset: { type: 'string', description: '仅 mode 为 assets 时可选：指定单个视频素材 id。' },
+    frames: { type: 'integer', minimum: 1, maximum: 24, description: '仅 mode 为 timeline 时可选：采样帧数（1~24，默认 12）。' },
+  },
+  additionalProperties: false,
+};
 const readTools = [
-  ['get_project_summary', '先读取已绑定的 OpenFilm 工程、素材、剪辑操作格式和可选的抽帧预览。仅在实际收到图像时描述画面。'],
-  ['get_timeline', '读取已绑定的工程主时间线及其当前版本。'],
-  ['validate_plan', '读取摘要与时间线后，试运行当前版本的 openfilm_plan。按 errors 自行修正并重新预检，直到 ok 为 true。'],
+  ['get_project_summary', '先读取已绑定的 OpenFilm 工程、素材、当前时间线 tracks、剪辑操作格式和可选的抽帧预览。仅在实际收到图像时描述画面。'],
+  ['get_timeline', '单独刷新读取已绑定的工程主时间线及其当前版本。'],
+  ['validate_plan', '读取摘要或时间线后，试运行当前版本的 openfilm_plan。按 errors 自行修正并重新预检，直到 ok 为 true。'],
+  ['get_visual_preview', '按需获取只读视觉预览图。mode="timeline"（默认）渲染当前合成成片拼图；mode="assets" 生成视频素材抽帧雪碧图。'],
 ].map(([name, description]) => ({
   name, description, annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  inputSchema: name === 'validate_plan' ? planInput : { type: 'object', properties: {}, additionalProperties: false },
+  inputSchema: name === 'validate_plan' ? planInput
+    : name === 'get_visual_preview' ? visualInput
+    : { type: 'object', properties: {}, additionalProperties: false },
 }));
 const submitTool = {
   name: 'submit_plan', description: '剪辑请求预检成功后，原样提交同一 plan 一次。仅预检的请求请勿提交。pending_local_review 表示等待用户在本机确认，尚未应用。',
@@ -44,7 +56,7 @@ export async function startLocalMcp(readProject, { submitPlan, submitReview, onV
   const reviewTool = autoApply
     ? {
       ...submitTool,
-      description: '剪辑请求预检成功后，原样提交同一 plan 一次。仅预检的请求请勿提交。applied_to_copy 表示已自动应用到独立工程副本并同步直推本机 OpenFilm 桌面版（原工程不受影响）。用户继续提出修改时，请先重新调用 get_timeline 读取最新 rev，再预检并提交下一轮方案。',
+      description: '剪辑请求预检成功后，原样提交同一 plan 一次。仅预检的请求请勿提交。applied 表示已自动应用到工程并同步直推本机 OpenFilm 桌面版，同时直接返回最新 rev、trackCount、clipCount 与 duration。用户继续提出修改时，可直接用返回的最新 rev（或调用 get_timeline 刷新）预检并提交下一轮方案。',
     }
     : persistent && oauth?.scope === projectReviewScope
       ? {...submitTool, description:submitTool.description + '用户修改要求时，重新读取工程和时间线，预检并提交完整新方案。同一版本的新提交会替换尚未确认的待审方案。'}
@@ -116,10 +128,10 @@ export async function startLocalMcp(readProject, { submitPlan, submitReview, onV
     if (method === 'initialize') return reply(id, { result: {
       protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
       capabilities: { tools: {} }, serverInfo: { name: 'openfilm-workbench-local', version: '0.2.0' },
-      instructions: 'Read get_project_summary and get_timeline first. Pass validate_plan a plan string containing JSON with openfilm_plan:1, current project, rev, summary and ops. Fix validation errors before continuing. ' +
+      instructions: 'Read get_project_summary first (it includes tracks and capabilities; call get_timeline only when refreshing later). Call get_visual_preview on demand for rendered timeline or asset contact sheets. Pass validate_plan a plan string containing JSON with openfilm_plan:1, current project, rev, summary and ops. Fix validation errors before continuing. ' +
         (submit && !catalogOnly
           ? (autoApply
-            ? 'Call submit_plan with the same validated plan once. applied_to_copy means the plan was automatically applied to the isolated project copy and pushed to OpenFilm Desktop. For follow-up edits, call get_timeline again first to read the updated rev.'
+            ? 'Call submit_plan with the same validated plan once. applied means the plan was automatically applied and pushed to OpenFilm Desktop, returning the updated rev directly.'
             : 'Call submit_plan with the same validated plan once for local review. Only the local editor can apply it.')
           : 'No changes are applied.'),
     } });
@@ -129,19 +141,32 @@ export async function startLocalMcp(readProject, { submitPlan, submitReview, onV
     const tool = tools.find((entry) => entry.name === params?.name);
     if (!tool) return fail(id, -32602, 'Unknown tool');
     const args = params.arguments ?? {};
-    const needsPlan = tool.inputSchema === planInput;
-    if (typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length !== (needsPlan ? 1 : 0)
-        || (needsPlan && typeof args.plan !== 'string')) return fail(id, -32602, 'Invalid tool arguments');
+    if (typeof args !== 'object' || Array.isArray(args)) return fail(id, -32602, 'Invalid tool arguments');
+    const keys = Object.keys(args);
+    if (tool.inputSchema === planInput) {
+      if (keys.length !== 1 || typeof args.plan !== 'string') return fail(id, -32602, 'Invalid tool arguments');
+    } else if (tool.inputSchema === visualInput) {
+      const allowedKeys = new Set(['mode', 'asset', 'frames']);
+      if (keys.some((k) => !allowedKeys.has(k))) return fail(id, -32602, 'Invalid tool arguments');
+      if (args.mode !== undefined && !['timeline', 'assets'].includes(args.mode)) return fail(id, -32602, 'Invalid tool arguments');
+      if (args.asset !== undefined && typeof args.asset !== 'string') return fail(id, -32602, 'Invalid tool arguments');
+      if (args.frames !== undefined && (!Number.isInteger(args.frames) || args.frames < 1 || args.frames > 24)) return fail(id, -32602, 'Invalid tool arguments');
+    } else if (keys.length !== 0) {
+      return fail(id, -32602, 'Invalid tool arguments');
+    }
     if (Date.now() >= deadline) return end(410);
     try {
-      const data = tool === reviewTool ? await submit(args.plan) : await callProjectTool(readProject, tool.name, args);
+      const rawData = tool === reviewTool ? await submit(args.plan) : await callProjectTool(readProject, tool.name, args);
       if (res.destroyed) return;
       if (Date.now() >= deadline) return end(410);
-      if (tool.name === 'validate_plan') onValidated?.(args.plan, data);
-      audit(data.ok === false ? 'rejected' : 'ok', tool.name);
-      const images = tool.name === 'get_project_summary' ? previewImages : [];
-      if (images.length) {
-        data.preview = images.map(({asset, seconds}, index) => ({
+      if (tool.name === 'validate_plan') onValidated?.(args.plan, rawData);
+      audit(rawData.ok === false ? 'rejected' : 'ok', tool.name);
+      const data = { ...rawData };
+      const toolImages = Array.isArray(data._images) ? data._images : [];
+      delete data._images;
+      const summaryImages = tool.name === 'get_project_summary' ? previewImages : [];
+      if (summaryImages.length) {
+        data.preview = summaryImages.map(({ asset, seconds }, index) => ({
           image: index + 1,
           asset,
           grid: '3x2',
@@ -150,8 +175,12 @@ export async function startLocalMcp(readProject, { submitPlan, submitReview, onV
           leftToRightSeconds: seconds,
         }));
       }
-      const content = [{type:'text', text:JSON.stringify(data)}];
-      for (const image of images) content.push({type:'image', mimeType:'image/jpeg', data:image.data});
+      const images = [
+        ...toolImages.map((img) => ({ mimeType: img.mimeType || 'image/jpeg', data: img.data })),
+        ...summaryImages.map((img) => ({ mimeType: 'image/jpeg', data: img.data })),
+      ];
+      const content = [{ type: 'text', text: JSON.stringify(data) }];
+      for (const image of images) content.push({ type: 'image', mimeType: image.mimeType, data: image.data });
       return reply(id, { result: {
         content,
         ...(images.length === 0 ? { structuredContent: data } : {}),

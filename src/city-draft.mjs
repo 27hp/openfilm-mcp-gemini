@@ -43,27 +43,32 @@ function buildContactSheetFilter(seconds, size, fontFile) {
 
 // Prepare a bounded set of silent 3x2 contact-sheet strips before opening the gateway.
 // Only the bound project's verified, listed videos can become FFmpeg inputs.
-export async function sampleVideos(fixture, input, signal) {
+export async function sampleVideos(fixture, input, signal, { assetId, maxVideos = 6 } = {}) {
   const { ffmpegDir } = runtimes();
   if (!ffmpegDir) return [];
   const binary = join(ffmpegDir, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
-  const videos = assetsOf(input.files).slice(0, 400).filter((asset) => asset.kind === 'video');
+  let videos = assetsOf(input.files).slice(0, 400).filter((asset) => asset.kind === 'video');
+  if (typeof assetId === 'string' && assetId.trim()) {
+    const wanted = assetId.trim();
+    videos = videos.filter((asset) => asset.id === wanted || asset.path === wanted);
+  }
   const images = [];
   const started = Date.now();
   let overlayFont = findOverlayFont();
-  fixture.verifyInputs();
+  fixture.verifyInputs?.();
   const media = projectMedia(fixture.folder);
 
   const encodeSheet = (sources, filterComplex, quality = 6) => run(binary, [
     '-nostdin', '-v', 'error', ...sources, '-filter_complex', filterComplex,
     '-map', '[out]', '-frames:v', '1', '-an', '-map_metadata', '-1',
     '-c:v', 'mjpeg', '-q:v', String(quality), '-f', 'image2pipe', 'pipe:1',
-  ], { signal, windowsHide: true, timeout: 8000, maxBuffer: 512 * 1024, encoding: 'buffer' });
+  ], { ...(signal ? { signal } : {}), windowsHide: true, timeout: 8000, maxBuffer: 512 * 1024, encoding: 'buffer' });
 
-  for (const asset of videos.slice(0, 6)) {
-    if (signal.aborted || Date.now() - started >= 20000) break;
+  const limit = Math.max(1, Math.min(12, Number(maxVideos) || 6));
+  for (const asset of videos.slice(0, limit)) {
+    if (signal?.aborted || Date.now() - started >= 20000) break;
     if (!asset.dur) continue;
-    fixture.verifyInputs();
+    fixture.verifyInputs?.();
     const path = media.resolve(asset.path);
     if (!path) continue;
     const seconds = fractions.map((fraction) => Math.floor(asset.dur * fraction * 1000) / 1000);
@@ -79,7 +84,7 @@ export async function sampleVideos(fixture, input, signal) {
           usedFilter = buildContactSheetFilter(seconds, size, overlayFont);
           ({ stdout } = await encodeSheet(sources, usedFilter, 6));
         } catch {
-          signal.throwIfAborted();
+          signal?.throwIfAborted?.();
           overlayFont = null;
           usedFilter = buildContactSheetFilter(seconds, size, null);
           ({ stdout } = await encodeSheet(sources, usedFilter, 6));
@@ -101,9 +106,9 @@ export async function sampleVideos(fixture, input, signal) {
       }
     } catch {
       // An undecodable asset has no image. Its label must never shift to another strip.
-      signal.throwIfAborted();
+      signal?.throwIfAborted?.();
     }
   }
-  fixture.verifyInputs();
+  fixture.verifyInputs?.();
   return images;
 }

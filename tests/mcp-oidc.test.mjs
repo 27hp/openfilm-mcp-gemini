@@ -89,7 +89,7 @@ test('real oidc-provider authorization code, operator decision, PKCE and revocat
   const init = await rpc('initialize', { protocolVersion: '2025-11-25' });
   assert.equal(init.status, 200);
   const catalog = await (await rpc('tools/list')).json();
-  assert.deepEqual(catalog.result.tools.map(t => t.name), ['get_project_summary','get_timeline','validate_plan']);
+  assert.deepEqual(catalog.result.tools.map(t => t.name), ['get_project_summary','get_timeline','validate_plan','get_visual_preview']);
   assert.ok(!JSON.stringify(catalog).includes(project.id));
   assert.ok(!JSON.stringify(catalog).includes('clip-a.mp4'));
   for (const {name} of catalog.result.tools) {
@@ -286,13 +286,13 @@ test('real oidc-provider authorization code, operator decision, PKCE and revocat
   const initialize = await rpc('initialize', { protocolVersion: '2025-11-25' }, token);
   assert.equal(initialize.status, 200);
   const tools = (await (await rpc('tools/list', {}, token)).json()).result.tools.map(({ name }) => name);
-  assert.deepEqual(tools, ['get_project_summary', 'get_timeline', 'validate_plan']);
+  assert.deepEqual(tools, ['get_project_summary', 'get_timeline', 'validate_plan', 'get_visual_preview']);
   const plan = JSON.stringify({ openfilm_plan: 1, project: project.id, rev: first.rev,
     ops: [{ op: 'insert', clip: { id: 'next', src: 'assets/clip-b.mp4', time: [0, 1] }, at: 1, track: 0 }] });
   for (const name of tools) {
-    const result = (await (await rpc('tools/call', { name, arguments: name === 'validate_plan' ? { plan } : {} }, token)).json()).result;
+    const result = (await (await rpc('tools/call', { name, arguments: name === 'validate_plan' ? { plan } : name === 'get_visual_preview' ? { mode: 'assets' } : {} }, token)).json()).result;
     assert.equal(Boolean(result.isError), false);
-    assert.equal(result.structuredContent.project, project.id);
+    if (name === 'get_visual_preview') { assert.equal(result.structuredContent, undefined); assert.equal(JSON.parse(result.content[0].text).ok, true); } else assert.equal(result.structuredContent.project, project.id);
     assert.doesNotMatch(JSON.stringify(result), /[a-z]:\\|127\.0\.0\.1/i);
   }
   assert.equal((await (await rpc('tools/call', { name: 'submit_plan' }, token)).json()).error.code, -32602);

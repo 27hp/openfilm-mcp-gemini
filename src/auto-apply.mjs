@@ -6,9 +6,11 @@ import {
   assertInsideWorkbench, dataPaths, isInside, readOpenfilmVersion, SUPPORTED_OPENFILM_VERSIONS,
 } from './config.mjs';
 import { desktopStudio } from './desktop-target.mjs';
+import { bindInPlaceSession } from './in-place-session.mjs';
 import { bindProject, createBoundProjectReader, previewPlan } from './mcp-project.mjs';
 import { bindProjectSession, projectCopyInfo } from './project-copy.mjs';
 import { inspectStudio, openInStudio, stopStudio, studioApi } from './studio.mjs';
+import { snapshotOf } from '../plugin/web-ai-bridge/core/context.mjs';
 import { stable } from '../plugin/web-ai-bridge/core/media.mjs';
 import { PlanError, readPlan } from '../plugin/web-ai-bridge/core/plan.mjs';
 import { restoreOps } from '../plugin/web-ai-bridge/core/restore.mjs';
@@ -22,16 +24,13 @@ const keyOf = (run) => run?.agentKey ?? run?.key;
  * requiring or starting an isolated workbench Studio on the same folder.
  */
 export async function bindDesktopProject(folder, { paths = dataPaths(), projectId: expectedId } = {}) {
-  const project = assertInsideWorkbench(paths, resolve(folder), 'MCP 工程');
-  if (dirname(project).toLowerCase() !== paths.library.toLowerCase() || !isInside(paths.library, project)) {
-    throw new Error('请选择工作台 Projects 下的一个工程文件夹。');
-  }
+  const project = assertInsideWorkbench({ data: resolve(folder) }, resolve(folder), 'MCP project');
   if (!SUPPORTED_OPENFILM_VERSIONS.includes(readOpenfilmVersion())) {
     throw new Error('请确认本机 OpenFilm 为受支持的 0.5.7 或 0.5.8 版本。');
   }
   const identityFile = join(project, '.openfilm', 'id');
   const identify = () => {
-    assertInsideWorkbench(paths, identityFile, 'MCP 工程 ID');
+    assertInsideWorkbench({ data: project }, identityFile, 'MCP 工程 ID');
     return readFileSync(identityFile, 'utf8').trim();
   };
   const id = identify();
@@ -76,14 +75,39 @@ export async function openCopyInDesktop(fixture, { findDesktop = desktopStudio, 
  * first so only Desktop manages the folder; otherwise gracefully fall back to
  * the copy's isolated Studio.
  */
-export async function prepareAutoApplyProject(copyId, {
-  findDesktop = desktopStudio,
-  openStudio = openInStudio,
-  callApi = studioApi,
-  inspect = inspectStudio,
-  stopIsolated = stopStudio,
-} = {}) {
-  const info = projectCopyInfo(copyId);
+export async function prepareAutoApplyProject(target, opts = {}) {
+  const {
+    findDesktop = desktopStudio,
+    openStudio = openInStudio,
+    callApi = studioApi,
+    inspect = inspectStudio,
+    stopIsolated = stopStudio,
+  } = opts;
+  const isLegacyCopyId = typeof target === 'string' && /^review-[a-zA-Z0-9_-]{6}$/.test(target)
+    && !lstatSync(target, { throwIfNoEntry: false })?.isDirectory();
+  if (!isLegacyCopyId) {
+    const { fixture, readProject: boundInPlace, studioOwner, startedStudio } = await bindInPlaceSession(target, {
+      ...opts,
+      autoApply: true,
+      findDesktop,
+      openStudio,
+      inspect,
+    });
+    const readProject = async (options) => {
+      const liveDesk = await findDesktop({ launch: false });
+      if (liveDesk) {
+        await callApi(liveDesk, '/api/projects/' + encodeURIComponent(fixture.projectId), {
+          method: 'GET', key: keyOf(liveDesk),
+        }).catch(() => {});
+      }
+      fixture.acceptDesktopChanges?.();
+      const result = await boundInPlace(options);
+      fixture.verifyInputs?.();
+      return result;
+    };
+    return { fixture, readProject, studioOwner, startedStudio };
+  }
+  const info = projectCopyInfo(target);
   const desk = await findDesktop({ launch: true });
   let fixture;
   let bound;
@@ -91,12 +115,12 @@ export async function prepareAutoApplyProject(copyId, {
     if ((await inspect(info.paths)).running) {
       await stopIsolated(info.paths);
     }
-    fixture = await bindProjectSession(copyId, {
+    fixture = await bindProjectSession(target, {
       desktop: true, launchDesktop: false, findDesktop: async () => desk, openStudio,
     });
     bound = await bindDesktopProject(fixture.folder, { paths: fixture.paths, projectId: fixture.projectId });
   } else {
-    fixture = await bindProjectSession(copyId, {
+    fixture = await bindProjectSession(target, {
       desktop: true, launchDesktop: false, fallbackToIsolated: true, findDesktop: async () => null, openStudio,
     });
     bound = await bindProject(fixture.folder, fixture.paths);
@@ -191,7 +215,7 @@ export function createAutoApplier({
         if (expected !== null) return false;
         continue;
       }
-      if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1n) return false;
+      if (!st.isFile() || st.isSymbolicLink()) return false;
       const actual = createHash('sha256').update(readFileSync(full)).digest('hex');
       if (actual !== expected) return false;
     }
@@ -269,7 +293,7 @@ export function createAutoApplier({
       }
 
       if (!initialHistorySaved) {
-        await saveHistory(writer, '初始版本（原工程副本）');
+        await saveHistory(writer, 'AI 剪辑前自动存档');
         initialHistorySaved = true;
       } else if (appliedCount > 0 && lastAppliedRev && live.input.rev !== lastAppliedRev) {
         appliedByFingerprint.clear();
@@ -394,6 +418,17 @@ export function createAutoApplier({
         desktopVisible = wake.visible;
       }
 
+      const trackCount = Array.isArray(nowFilm?.tracks) ? nowFilm.tracks.length : 0;
+      const clipCount = Array.isArray(nowFilm?.tracks) ? nowFilm.tracks.reduce((n, t) => n + (t.clips?.length ?? 0), 0) : 0;
+      const duration = snapshotOf({ ...live.input, film: nowFilm, rev }).duration;
+      const appliedResult = {
+        ...result,
+        rev,
+        trackCount,
+        clipCount,
+        duration,
+      };
+
       const summary = typeof plan.summary === 'string' ? plan.summary : '';
       lastUndo = {
         beforeFilm,
@@ -407,7 +442,7 @@ export function createAutoApplier({
       lastAppliedRev = rev;
       appliedCount += 1;
       appliedByFingerprint.set(fp, {
-        result,
+        result: appliedResult,
         fingerprint: fp,
         appliedRev: rev,
         afterCodeHashes: codeWriteReceipt.afterHashes,
@@ -436,9 +471,9 @@ export function createAutoApplier({
       });
 
       return {
-        ...result,
+        ...appliedResult,
         fingerprint: fp,
-        status: 'applied_to_copy',
+        status: 'applied',
         appliedRev: rev,
         desktopPushed,
         desktopVisible,

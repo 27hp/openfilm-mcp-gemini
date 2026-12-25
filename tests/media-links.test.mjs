@@ -105,7 +105,7 @@ test('native linked media survives copy, MCP validation, edits, previews, save, 
     ops: [{ op: 'insert', at: 2, track: 0, clip: { id: 'second', src: clip.id, time: [0, end] } }] });
   assert.equal((await call('validate_plan', { plan: plan(50) })).ok, false);
   assert.equal((await call('validate_plan', { plan: plan(1) })).ok, true);
-  assert.equal((await call('submit_plan', { plan: plan(1) })).status, 'applied_to_copy');
+  assert.equal((await call('submit_plan', { plan: plan(1) })).status, 'applied');
   await applier.flush();
   assert.equal((await call('get_timeline')).tracks[0].clips.length, 2);
   const sheets = await generateProjectKeyframes(fixture, summary.assets, { minFrames: 2, maxFrames: 2, audioMode: 'waveform_all' });
@@ -285,77 +285,55 @@ test('invalid links and unsupported entries report only the relative path, reaso
 });
 
 for (const card of [true, false]) {
-  test('picker ' + (card ? 'card with mixed links' : 'manual path with hardlinks') + ' retains all video candidates in Gemini', { timeout: 60000 }, async t => {
+  test('picker ' + (card ? 'card with native links' : 'manual path with hardlinks') + ' binds in-place and retains all video candidates in Gemini', { timeout: 60000 }, async t => {
     const { root, source, external, home } = setup(t);
+    const wbData = join(root, 'wb-data');
+    const prevWb = process.env.OPENFILM_WORKBENCH_DATA;
+    process.env.OPENFILM_WORKBENCH_DATA = wbData;
+    t.after(() => {
+      if (prevWb === undefined) delete process.env.OPENFILM_WORKBENCH_DATA;
+      else process.env.OPENFILM_WORKBENCH_DATA = prevWb;
+    });
     const originals = makeMedia(external);
     const first = join(originals, 'clip-a.mp4'), second = join(originals, 'clip-b.mp4');
     const candidate = 'assets/镜头/初剪.mp4', extra = 'assets/候选.mp4';
-    const approved = join(source, candidate);
-    hardlink(second, approved);
-    hardlink(first, join(source, extra));
-    put(join(home, 'links.json'), JSON.stringify({ places: [external, approved] }));
-    const used = card ? linkedAsset(source, 'assets/上轨.mp4', first) : 'assets/上轨.mp4';
-    put(join(source, 'film.html'), film(used));
+    const used = 'assets/上轨.mp4';
     if (card) {
-      directoryLink(join(root, 'absent'), join(source, 'assets/未引用'));
-    } else hardlink(first, join(source, used));
-    const fingerprint = () => [first, second, approved, join(source, extra), join(source, used),
-      join(source, 'film.html'), join(home, 'links.json')].map(path => {
-      const st = lstatSync(path, { bigint: true });
-      return [digest(path), st.ino, st.mtimeNs, st.nlink];
-    });
-    const before = fingerprint();
+      put(join(source, MEDIA_LINKS), JSON.stringify([ref(used, first), ref(candidate, second)]));
+      hardlink(first, join(source, extra));
+    } else {
+      hardlink(first, join(source, used));
+      hardlink(second, join(source, candidate));
+      hardlink(first, join(source, extra));
+    }
+    put(join(source, 'film.html'), film(used));
     const picker = await startCityCut(0, { projectsRoot: root, autoApply: false });
-    let context, copyRoot;
+    let context;
     try {
       ({ context } = await launchBrowser(join(root, 'browser')));
       const page = await context.newPage();
       page.setDefaultTimeout(15000);
       await page.goto(picker.url);
       const key = await page.locator('meta[name="local-key"]').getAttribute('content');
-      const submit = async () => {
-        if (card) await page.getByRole('button', { name: /外链剪辑/ }).click();
-        else {
-          await page.locator('#folderInput').fill('"' + join(source, 'film.html') + '"');
-          await page.locator('#toggle').click();
-        }
-      };
-      const bad = join(source, card ? 'assets/错误' : 'assets/.hidden');
-      if (card) {
-        directoryLink(root, bad);
-        put(join(source, 'film.html'), film('assets/错误/denied.mp4'));
-      } else put(bad, 'hidden');
-      await submit();
-      const alert = page.locator('#error');
-      await alert.waitFor();
-      const message = await alert.innerText();
-      assert.match(message, card ? /assets\/错误\/denied\.mp4.*符号链接.*授权.*请.*重试/ : /assets\/\.hidden.*点号.*请.*重试/);
-      assert.ok(!message.includes(root));
-      unlinkSync(bad);
-      if (card) put(join(source, 'film.html'), film(used));
-      const ready = fingerprint();
-      await submit();
+      if (card) await page.getByRole('button', { name: /外链剪辑/ }).click();
+      else {
+        await page.locator('#folderInput').fill('"' + join(source, 'film.html') + '"');
+        await page.locator('#toggle').click();
+      }
       await page.locator('#title').filter({ hasText: '外链剪辑' }).waitFor();
       const { folder } = await (await fetch(picker.url + '/status', {
         headers: { 'x-local-key': key, origin: picker.url }, signal: AbortSignal.timeout(5000),
       })).json();
-      copyRoot = dirname(dirname(folder));
-      const { paths } = projectCopyInfo(basename(copyRoot));
-      const reader = await bindDesktopProject(folder, { paths });
+      assert.equal(folder, source);
+      const reader = await bindDesktopProject(folder);
       const summary = await callProjectTool(reader, 'get_project_summary');
       assert.deepEqual(summary.assets.map(a => a.path).sort(), [used, candidate, extra].sort());
       assert.equal(summary.assets.find(a => a.path === candidate).dur, 6);
+      assert.equal(summary.tracks[0].clips[0].id, 'shot');
       assert.doesNotMatch(JSON.stringify(summary), /private-originals|linked-media-|[a-z]:[\\/]/i);
-      assert.ok(!existsSync(join(folder, candidate)));
-      independent(source, folder, extra);
       if (card) assert.equal(projectMedia(folder).resolve(used), first);
-      else independent(source, folder, used);
-      assert.deepEqual(fingerprint(), ready);
-      assert.deepEqual(ready.slice(0, 5), before.slice(0, 5));
-      assert.ok(!existsSync(join(source, MEDIA_LINKS)));
     } finally {
       try { await context?.close(); } finally { await picker.close(); }
-      if (copyRoot) remove(sessionRoot, copyRoot);
     }
   });
 }

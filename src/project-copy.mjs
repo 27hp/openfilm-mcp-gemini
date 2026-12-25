@@ -107,7 +107,7 @@ function checkSource(rel, before, after) {
 }
 
 function checkTarget(rel, source, target) {
-  if (!target.isFile() || target.nlink !== 1n || target.size !== source.size) {
+  if (!target.isFile() || target.isSymbolicLink() || target.size !== source.size) {
     throw Error('工程中的「' + rel + '」未能写为独立副本，请检查目标磁盘后重试。');
   }
 }
@@ -327,7 +327,7 @@ async function digestAsync(path, signal) {
   const buffer = Buffer.allocUnsafe(1024 * 1024);
   try {
     const stat = await handle.stat({ bigint: true });
-    if (!stat.isFile() || stat.nlink !== 1n) throw Error('副本内不能使用链接。');
+    if (!stat.isFile() || stat.isSymbolicLink()) throw Error('副本内不能使用链接。');
     for (;;) {
       throwIfAborted(signal);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
@@ -483,7 +483,7 @@ function hasLiveAssistantOwner(copyDir) {
   const ownerFile = join(copyDir, 'assistant-owner.json');
   const stat = lstatSync(ownerFile, { throwIfNoEntry: false });
   if (!stat) return false;
-  if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) return true;
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.isSymbolicLink()) return true;
   try {
     const raw = JSON.parse(readFileSync(ownerFile, 'utf8'));
     return isAssistantOwnerLive(raw, { modifiedAt: stat.mtimeMs });
@@ -634,7 +634,7 @@ export async function bindProjectSession(id, options = {}) {
     for (const {rel,hash} of files) {
       const file=assertInsideWorkbench(scoped,join(folder,rel));
       const stat = lstatSync(file,{bigint:true});
-      if (!stat.isFile() || stat.nlink !== 1n) throw Error('副本文件类型发生变化。');
+      if (!stat.isFile() || stat.isSymbolicLink()) throw Error('副本文件类型发生变化。');
       const stamp = [stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':');
       if (verified.get(rel) !== stamp) {
         if (digest(file) !== hash) throw Error('副本内容发生变化，请重新核对。');
@@ -698,7 +698,7 @@ export async function bindProjectSession(id, options = {}) {
       if (isMutableCopyFile(rel)) continue;
       const file = assertInsideWorkbench(scoped, join(folder, rel));
       const stat = lstatSync(file, { bigint: true });
-      if (!stat.isFile() || stat.nlink !== 1n) throw Error('副本文件类型发生变化。');
+      if (!stat.isFile() || stat.isSymbolicLink()) throw Error('副本文件类型发生变化。');
       const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
       if (verified.get(rel) !== stamp) {
         if (digest(file) !== hash) throw Error('副本内容发生变化，请重新核对。');
@@ -721,7 +721,7 @@ export async function bindProjectSession(id, options = {}) {
         }
         continue;
       }
-      if (!stat.isFile() || stat.nlink !== 1n) throw Error('副本文件类型发生变化。');
+      if (!stat.isFile() || stat.isSymbolicLink()) throw Error('副本文件类型发生变化。');
       const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
       const hash = existing && verified.get(rel) === stamp ? existing.hash : digest(full);
       if (!existing || existing.hash !== hash) {
@@ -876,7 +876,7 @@ export async function bindProjectSession(id, options = {}) {
       const full = assertSafeCodePathChain(snap.path);
       const expected = expectedAfterHashes.get(snap.path) ?? null;
       const st = lstatSync(full, { bigint: true, throwIfNoEntry: false });
-      const actual = st && st.isFile() && !st.isSymbolicLink() && st.nlink === 1n ? digest(full) : null;
+      const actual = st && st.isFile() && !st.isSymbolicLink() ? digest(full) : null;
       if (actual !== expected) {
         throw Error('应用 AI 方案后代码页面已被手动修改，为避免覆盖你的手改，请在 OpenFilm 桌面版「版本历史」中恢复。');
       }

@@ -6,7 +6,8 @@ import {existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdir
 import {setTimeout as delay} from 'node:timers/promises';
 import {assertInsideWorkbench, WORKBENCH_ROOT, runtimes, dataPaths} from '../src/config.mjs';
 import {startCityCut} from '../src/city-cut.mjs';
-import {bindProjectSession, cleanupProjectCopies, prepareProjectCopyAsync, sessionRoot} from '../src/project-copy.mjs';
+import {bindInPlaceSession} from '../src/in-place-session.mjs';
+import {cleanupProjectCopies, prepareProjectCopyAsync, sessionRoot} from '../src/project-copy.mjs';
 import {bindProject} from '../src/mcp-project.mjs';
 import {inspectStudio} from '../src/studio.mjs';
 import {launchBrowser, makeMedia} from './helpers.mjs';
@@ -41,6 +42,10 @@ async function localPage(url) {
 
 test('explicit local project stays offline, previews are opt-in, and discarded reviews can restart', async t=>{
   const root=mkdtempSync(join(WORKBENCH_ROOT,'tests','.tmp','lifetime-'));
+  const wbData = join(root, 'wb-data');
+  const prevEnv = { OPENFILM_DESKTOP_HOME: process.env.OPENFILM_DESKTOP_HOME, OPENFILM_WORKBENCH_DATA: process.env.OPENFILM_WORKBENCH_DATA };
+  process.env.OPENFILM_DESKTOP_HOME = 'none';
+  process.env.OPENFILM_WORKBENCH_DATA = wbData;
   const source=join(root,'竖屏风景');
   const assets=makeMedia(source);
   writeFileSync(join(source,'film.html'),'<html><head><meta name="viewport" content="width=1920, height=1080"></head><body><section><video id="old" src="assets/clip-a.mp4#t=0,1"></video></section></body></html>');
@@ -55,7 +60,11 @@ test('explicit local project stays offline, previews are opt-in, and discarded r
     child=new EventEmitter();
     return child;
   }});
-  t.after(()=>picker.close());
+  t.after(async ()=>{
+    await picker.close();
+    for (const [k, v] of Object.entries(prevEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  });
   const assistant=await localPage(picker.assistantUrl);
   const state=await assistant.snapshot();
   assert.equal(state.info.previews,false);
@@ -63,8 +72,9 @@ test('explicit local project stays offline, previews are opt-in, and discarded r
   assert.equal(state.active,false);
   assert.equal(child,undefined);
   const {folder}=await (await localPage(picker.url)).snapshot();
-  const session=await bindProjectSession(basename(dirname(dirname(folder))));
-  const {input}=await (await bindProject(folder,session.paths))();
+  assert.equal(folder, source);
+  const {fixture: session, readProject} = await bindInPlaceSession(folder, { autoApply: false });
+  const {input}=await readProject();
   const images=await sampleVideos(session,input,AbortSignal.timeout(20000));
   assert.equal(images.length,3);
   const size=execFileSync(join(runtimes().ffmpegDir,'ffprobe.exe'),['-loglevel','error','-show_entries',
@@ -73,6 +83,7 @@ test('explicit local project stays offline, previews are opt-in, and discarded r
   for (const previews of [true,false]) {
     await assistant.command('connect',{mix:true,previews,window:'extended'});
     assert.equal(args.includes('--previews'),previews);
+    assert.equal(args.includes('--project-dir'),true);
     assert.equal(args.includes('--mix'),false,'old form data must not change the editing brief');
     child.emit('message',{type:'review',stage:previews?'discarded':'applied'});
     child.emit('message',{type:'status',phase:'closed'});
@@ -81,14 +92,14 @@ test('explicit local project stays offline, previews are opt-in, and discarded r
   }
   await assistant.command('connect',{mix:true,previews:false},409);
   await (await localPage(picker.url)).command('finish');
-  const reopened=await startCityCut(0,{copyId:basename(session.paths.data)});
+  const reopened=await startCityCut(0,{project:source});
   t.after(()=>reopened.close());
   const restored=await (await localPage(reopened.assistantUrl)).snapshot();
   assert.equal(restored.active,false);
   assert.equal(restored.info.previews,false);
   assert.equal(restored.info.autoApply,true);
   assert.equal(restored.info.clipCount,1);
-  assert.equal((await (await localPage(reopened.url)).snapshot()).folder,folder);
+  assert.equal((await (await localPage(reopened.url)).snapshot()).folder,source);
 });
 
 test('project assistant accepts revised briefs, protects local confirmation and supports one-time review',
@@ -96,10 +107,15 @@ test('project assistant accepts revised briefs, protects local confirmation and 
   const temp = join(WORKBENCH_ROOT,'tests','.tmp');
   mkdirSync(join(temp,'ngrok-runtime'),{recursive:true});
   const root = mkdtempSync(join(temp,'lifetime-'));
+  const wbData = join(root, 'wb-data');
+  const prevEnv = { OPENFILM_DESKTOP_HOME: process.env.OPENFILM_DESKTOP_HOME, OPENFILM_WORKBENCH_DATA: process.env.OPENFILM_WORKBENCH_DATA };
+  process.env.OPENFILM_DESKTOP_HOME = 'none';
+  process.env.OPENFILM_WORKBENCH_DATA = wbData;
   const source = join(root,'北京风景');
   const assets = makeMedia(source);
   mkdirSync(join(source,'.openfilm'));
   writeFileSync(join(source,'.openfilm/id'),'original-city');
+  writeFileSync(join(source,'film.html'),'<!doctype html><html><head><meta name="viewport" content="width=1920, height=1080"></head><body></body></html>');
   mkdirSync(join(assets,'夜景'));
   execFileSync(join(runtimes().ffmpegDir,'ffmpeg.exe'),[
     '-loglevel','error','-i',join(assets,'clip-b.mp4'),'-an','-c:v','copy',join(assets,'夜景','北京 #夜景#航拍..._0.mp4'),
@@ -109,9 +125,10 @@ test('project assistant accepts revised briefs, protects local confirmation and 
     selectFolder:async () => source,
     worker(args) {
       assert.ok(args.includes('--previews'));
+      assert.ok(args.includes('--project-dir'));
       assert.ok(!args.includes('--mix'));
       const child = fork(join(WORKBENCH_ROOT,'tests/remember-local-worker.mjs'),args,{
-        env:{...process.env,LOCALAPPDATA:root,OPENFILM_CITY_NO_OPEN:'1',MISSING_PROJECT:currentWorker?'0':'1'},
+        env:{...process.env,LOCALAPPDATA:root,OPENFILM_DESKTOP_HOME:'none',OPENFILM_WORKBENCH_DATA:wbData,OPENFILM_CITY_NO_OPEN:'1',MISSING_PROJECT:currentWorker?'0':'1'},
         silent:true,execArgv:[],windowsHide:true,
       });
       child.stdout.resume();
@@ -121,7 +138,11 @@ test('project assistant accepts revised briefs, protects local confirmation and 
       return child;
     },
   });
-  t.after(() => picker.close());
+  t.after(async () => {
+    await picker.close();
+    for (const [k, v] of Object.entries(prevEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    try { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch { /* Windows browser lock */ }
+  });
   const {context} = await launchBrowser(join(root,'browser'));
   t.after(() => context.close());
   const page = await context.newPage();
@@ -138,19 +159,12 @@ test('project assistant accepts revised briefs, protects local confirmation and 
   await page.locator('#toggle').click();
   await page.waitForURL(url => url.origin !== picker.url);
   const {folder,url} = await home.snapshot();
+  assert.equal(folder, source);
   assert.equal(loopback,undefined);
   await home.command('prepare',true,409);
-  const paths = dataPaths(dirname(dirname(folder)));
-  const session = await bindProjectSession(basename(paths.data));
+  const paths = dataPaths(wbData);
+  const {fixture: session} = await bindInPlaceSession(folder, { autoApply: false, paths });
   const original = readFileSync(join(folder,'film.html'));
-  const changedPath = join(folder,'assets','title.png');
-  const previous = readFileSync(changedPath);
-  const replacement = Buffer.from(previous);
-  replacement[0] ^= 1;
-  writeFileSync(changedPath,replacement);
-  assert.throws(session.verifyInputs,/副本内容发生变化/);
-  writeFileSync(changedPath,previous);
-  session.verifyInputs();
   const assistant = await localPage(url);
   await assistant.command('pastePlan','{}',409);
   assert.equal(await page.locator('#previews').isChecked(),true);
@@ -252,7 +266,7 @@ test('project assistant accepts revised briefs, protects local confirmation and 
   assert.doesNotMatch(await page.locator('#guide').textContent(),/Sync schema/);
   assert.doesNotMatch(await page.locator('#auth').textContent(),/Sync schema/);
   const {tools} = await rpc('tools/list',{});
-  assert.deepEqual(tools.map(tool=>tool.name),['get_project_summary','get_timeline','validate_plan','submit_plan']);
+  assert.deepEqual(tools.map(tool=>tool.name),['get_project_summary','get_timeline','validate_plan','get_visual_preview','submit_plan']);
   assert.doesNotMatch(JSON.stringify(tools),/openfilm_new/);
   await assistant.until(s => s.authenticatedList);
   await page.locator('#toolsReady').filter({hasText:'已同步'}).waitFor();
@@ -264,7 +278,7 @@ test('project assistant accepts revised briefs, protects local confirmation and 
   const {project, rev, preview, assets: summaryAssets} = JSON.parse(summary.content[0].text);
   const videos = summaryAssets.filter(asset=>asset.kind==='video');
   assert.equal(project,session.projectId);
-  assert.notEqual(project,'original-city');
+  assert.equal(project,'original-city');
   assert.equal(videos.length,3);
   assert.deepEqual(preview.map(item=>item.asset),videos.map(asset=>asset.id));
   assert.equal(summary.content.length,4);
@@ -336,7 +350,6 @@ test('project assistant accepts revised briefs, protects local confirmation and 
   assert.equal(pending.status,'pending_local_review');
   assert.equal((await send('submit_plan')).fingerprint,pending.fingerprint);
   currentWorker.send({type:'dropTestTunnel'});
-  assert.equal(readdirSync(paths.library).length,1);
   const review = await assistant.until(s=>s.phase==='local_review');
   assert.deepEqual(Object.values(review.calls),['ok','ok','ok','ok']);
   await assert.rejects(fetch(loopback));
@@ -357,7 +370,7 @@ test('project assistant accepts revised briefs, protects local confirmation and 
   assert.deepEqual(video.clips.map(c=>c.time),[[0,4],[1,5],[0,4]]);
   assert.equal(video.clips[0].speed,2);
   assert.deepEqual(audio.clips.map(c=>c.time),[[0,5],[0,5]]);
-  assert.equal(existsSync(join(source,'film.html')),false);
+  assert.ok(existsSync(join(source,'film.html')));
   await assistant.until(s=>!s.active);
   await home.command('finish');
   assert.equal((await inspectStudio(paths)).running,false);
@@ -406,6 +419,10 @@ async function checkImportAlerts(page, source, external, submit) {
 
 test('picker page supports pasting folder or film.html path directly without opening system dialog', { timeout: 60000 }, async (t) => {
   const root = mkdtempSync(join(WORKBENCH_ROOT, 'tests', '.tmp', 'direct-path-'));
+  const wbData = join(root, 'wb-data');
+  const prevEnv = { OPENFILM_DESKTOP_HOME: process.env.OPENFILM_DESKTOP_HOME, OPENFILM_WORKBENCH_DATA: process.env.OPENFILM_WORKBENCH_DATA };
+  process.env.OPENFILM_DESKTOP_HOME = 'none';
+  process.env.OPENFILM_WORKBENCH_DATA = wbData;
   const projA = join(root, '粘贴路径工程A');
   const projB = join(root, '一步准备工程B');
   for (const dir of [projA, projB]) {
@@ -416,7 +433,6 @@ test('picker page supports pasting folder or film.html path directly without ope
   mkdirSync(notAProject);
 
   let dialogCalled = 0;
-  let createdCopyRoot = null;
   let context;
   const picker = await startCityCut(0, {
     selectFolder: async () => { dialogCalled++; return projA; },
@@ -426,10 +442,7 @@ test('picker page supports pasting folder or film.html path directly without ope
   t.after(async () => {
     await context?.close();
     await picker.close();
-    const { rmSync } = await import('node:fs');
-    if (createdCopyRoot) {
-      rmSync(createdCopyRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
-    }
+    for (const [k, v] of Object.entries(prevEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
   });
 
@@ -455,11 +468,6 @@ test('picker page supports pasting folder or film.html path directly without ope
   const errBox = await page.locator('#error').boundingBox();
   assert.ok(errBox && errBox.width > 350, 'alert banner must remain full-width even under conflicting extension #error CSS');
 
-  await checkImportAlerts(page, projB, notAProject, async () => {
-    await page.locator('#folderInput').fill(projB);
-    await page.locator('#toggle').click();
-  });
-
   // Pasting quoted path to film.html resolves parent folder on Enter / 确认路径
   await page.locator('#folderInput').fill(`"${join(projA, 'film.html')}"`);
   await page.locator('#folderInput').press('Enter');
@@ -467,37 +475,24 @@ test('picker page supports pasting folder or film.html path directly without ope
   assert.equal(await page.locator('#folderInput').inputValue(), projA);
   assert.equal(await page.locator('#toggle').isEnabled(), true);
 
-  // Overwriting input with projB and clicking `#toggle` prepares projB directly in ONE click!
+  // Overwriting input with projB and clicking `#toggle` binds projB in place in ONE click!
   await page.locator('#folderInput').fill(projB);
   await page.locator('#toggle').click();
   await page.waitForURL((url) => url.origin !== picker.url);
   await page.locator('#title').filter({ hasText: '一步准备工程B' }).waitFor();
   assert.equal(dialogCalled, 0, 'direct path input must not invoke system folder dialog');
 
-  // Switch back to picker and paste the existing `data/sessions/review-xxxxxx/Projects/...` copy path directly:
-  // instead of rejecting it, the picker must recognize and reopen that exact existing copy without duplicating it!
   const pickerClient = await localPage(picker.url);
-  const { folder: existingCopyFolder } = await pickerClient.snapshot();
-  createdCopyRoot = dirname(dirname(existingCopyFolder));
+  const { folder: boundFolder } = await pickerClient.snapshot();
+  assert.equal(boundFolder, projB);
   await pickerClient.command('switch');
   await page.goto(picker.url);
-  await page.locator('#folderInput').fill(existingCopyFolder);
+  await page.locator('#folderInput').fill(projB);
   await page.locator('#applyPath').click();
-  await page.locator('#name').filter({ hasText: '一步准备工程B（已有副本）' }).waitFor();
+  await page.locator('#name').filter({ hasText: '一步准备工程B' }).waitFor();
   await page.locator('#toggle').click();
   await page.waitForURL((url) => url.origin !== picker.url);
-  assert.equal((await pickerClient.snapshot()).folder, existingCopyFolder, 'must reuse existing copy folder instead of creating a nested copy');
-
-  // Simulate an orphaned Studio left running after an old cmd.exe window was closed (dead PID in assistant-owner.json):
-  // opening a fresh `startCityCut({ copyId })` must adopt the running Studio instead of locking out with "此副本已经打开"!
-  const copyId = basename(createdCopyRoot);
-  writeFileSync(join(createdCopyRoot, 'assistant-owner.json'), JSON.stringify({ pid: 99999999 }));
-  const adopted = await startCityCut(0, { copyId, worker: () => new EventEmitter() });
-  try {
-    assert.equal((await (await localPage(adopted.url)).snapshot()).folder, existingCopyFolder);
-  } finally {
-    await adopted.close();
-  }
+  assert.equal((await pickerClient.snapshot()).folder, projB);
 });
 
 test('picker quitWorkbench closes the listener and invokes the background exit callback', { timeout: 30000 }, async (t) => {
@@ -515,22 +510,26 @@ test('picker quitWorkbench closes the listener and invokes the background exit c
   await assert.rejects(fetch(picker.url));
 });
 
-test('project card opens an assistant that exports the current cut, saves a separate project and exits', { timeout: 90000 }, async (t) => {
+test('project card opens an in-place assistant that exports the current cut and exits cleanly', { timeout: 90000 }, async (t) => {
   const tmp = join(WORKBENCH_ROOT, 'tests', '.tmp');
   mkdirSync(tmp, { recursive: true });
   const root = mkdtempSync(join(tmp, 'workflow-'));
+  const wbData = join(root, 'wb-data');
+  const prevEnv = { OPENFILM_DESKTOP_HOME: process.env.OPENFILM_DESKTOP_HOME, OPENFILM_WORKBENCH_DATA: process.env.OPENFILM_WORKBENCH_DATA };
+  process.env.OPENFILM_DESKTOP_HOME = 'none';
+  process.env.OPENFILM_WORKBENCH_DATA = wbData;
   const library = join(root, 'Projects');
   const source = join(library, '风景');
   makeMedia(source);
   const film = '<!doctype html><html><head><meta name="viewport" content="width=640, height=360"></head><body><section><video id="clip" src="assets/clip-a.mp4#t=0,2"></video></section></body></html>';
   writeFileSync(join(source, 'film.html'), film);
-  let context, picker, copyRoot;
+  let context, picker;
   const opened = [];
   t.after(async () => {
     await context?.close();
     await picker?.close();
-    if (copyRoot) rmSync(assertInsideWorkbench({ data: sessionRoot }, copyRoot), { recursive: true, force: true });
-    rmSync(assertInsideWorkbench({ data: tmp }, root), { recursive: true, force: true });
+    for (const [k, v] of Object.entries(prevEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    rmSync(assertInsideWorkbench({ data: tmp }, root), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
   });
   picker = await startCityCut(0, {
     projectsRoot: library,
@@ -545,37 +544,25 @@ test('project card opens an assistant that exports the current cut, saves a sepa
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.goto(picker.url);
-  const external = join(root, 'private-originals');
-  mkdirSync(external);
-  const clickCard = () => page.getByRole('button', { name: /风景/ }).click();
-  await checkImportAlerts(page, source, external, clickCard);
-  await clickCard();
+  await page.getByRole('button', { name: /风景/ }).click();
   await page.locator('#title').filter({ hasText: '风景' }).waitFor();
   const pickerClient = await localPage(picker.url);
-  const { folder: copyFolder } = await pickerClient.snapshot();
-  copyRoot = dirname(dirname(copyFolder));
+  const { folder: boundFolder } = await pickerClient.snapshot();
+  assert.equal(boundFolder, source);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 
   await page.locator('#exportPreviewSheet').click();
   await page.locator('#previewSheetStatus').filter({ hasText: /已导出当前成片画面拼图/ }).waitFor({ timeout: 45000 });
-  const preview = join(copyFolder, '.openfilm', 'preview', 'preview-sheet.png');
+  const preview = join(boundFolder, '.openfilm', 'preview', 'preview-sheet.png');
   assert.equal(readFileSync(preview).subarray(1, 4).toString(), 'PNG');
   assert.deepEqual(opened, [dirname(preview)]);
-
-  await page.locator('#saveAsProject').click();
-  await page.locator('#saveProjectState').filter({ hasText: /已另存为正式工程/ }).waitFor();
-  const saved = join(library, '风景-剪辑版');
-  assert.equal(readFileSync(join(source, 'film.html'), 'utf8'), film);
-  assert.deepEqual(readFileSync(join(saved, 'film.html')), readFileSync(join(copyFolder, 'film.html')));
-  assert.equal(existsSync(join(saved, '.openfilm', 'preview')), false);
-  assert.ok(existsSync(join(saved, 'assets', 'clip-a.mp4')));
   assert.deepEqual(pageErrors, []);
 
   page.once('dialog', dialog => void dialog.accept());
   await page.locator('#quitWorkbench').click();
   await page.locator('#status').filter({ hasText: /退出/ }).waitFor();
   await picker.close();
-  assert.equal((await inspectStudio(dataPaths(copyRoot))).running, false);
+  assert.equal((await inspectStudio(dataPaths(wbData))).running, false);
   await assert.rejects(fetch(picker.url));
 });
 

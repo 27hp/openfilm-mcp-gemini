@@ -4,7 +4,9 @@ import { promisify } from 'node:util';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { dataPaths, assertInsideWorkbench, isInside, runtimes, WORKBENCH_ROOT, OPENFILM_DIR, SUPPORTED_OPENFILM_VERSIONS, readOpenfilmVersion } from './config.mjs';
+import { sampleVideos } from './city-draft.mjs';
 import { listProjectFiles } from './media-links.mjs';
+import { generatePreviewSheet } from './preview-sheet.mjs';
 import { inspectStudio } from './studio.mjs';
 import { assetsOf, snapshotOf } from '../plugin/web-ai-bridge/core/context.mjs';
 import { readPlan, PlanError } from '../plugin/web-ai-bridge/core/plan.mjs';
@@ -242,7 +244,7 @@ export async function createBoundProjectReader(project, id) {
       if (file.content !== undefined) file.content = publicText(file.content);
     }
     const input = {
-      projectId: id, name: basename(project), rev: film.rev, film: film.value,
+      projectId: id, projectFolder: project, name: basename(project), rev: film.rev, film: film.value,
       files, codeFiles, fps: settings.fps, hasTextAsset, hasWhiteTransition,
       hasAudioLibrary: Boolean(audioAdapter?.supported),
       audioCatalogCounts: audioAdapter?.counts ?? null,
@@ -253,13 +255,10 @@ export async function createBoundProjectReader(project, id) {
 }
 
 export async function bindProject(folder, paths = dataPaths()) {
-  const project = assertInsideWorkbench(paths, resolve(folder), 'MCP 工程');
-  if (dirname(project).toLowerCase() !== paths.library.toLowerCase() || !isInside(paths.library, project)) {
-    throw new Error('请选择工作台 Projects 下的一个工程文件夹。');
-  }
+  const project = assertInsideWorkbench({ data: resolve(folder) }, resolve(folder), 'MCP project');
   const identityFile = join(project, '.openfilm', 'id');
   const identify = () => {
-    assertInsideWorkbench(paths, identityFile, 'MCP 工程 ID');
+    assertInsideWorkbench({ data: project }, identityFile, 'MCP 工程 ID');
     return readFileSync(identityFile, 'utf8').trim();
   };
   const id = identify();
@@ -485,13 +484,98 @@ export function previewPlan({ input, applyOps, publicText = (text) => text }, te
   };
 }
 
+function sanitizePreviewNote(text) {
+  if (typeof text !== 'string') return '';
+  return text
+    .replace(/[A-Za-z]:\\[^\s"'<>]+/g, '[本机路径]')
+    .replace(/\/(?:Users|home|var|tmp|opt|mnt)\/[^\s"'<>]+/g, '[本机路径]');
+}
+
+async function encodePreviewPngToJpegBase64(pngFile) {
+  const { ffmpegDir } = runtimes();
+  if (!ffmpegDir) throw new Error('ffmpeg unavailable');
+  const ffmpeg = join(ffmpegDir, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+  const encode = async (quality) => {
+    const { stdout } = await runFile(ffmpeg, [
+      '-nostdin', '-v', 'error', '-i', pngFile,
+      '-vf', "scale='min(1600,iw)':-2", '-frames:v', '1',
+      '-c:v', 'mjpeg', '-q:v', String(quality), '-f', 'image2pipe', 'pipe:1',
+    ], { windowsHide: true, timeout: 15000, maxBuffer: 4 * 1024 * 1024, encoding: 'buffer' });
+    return stdout;
+  };
+  let jpeg = await encode(5);
+  if (jpeg.length > 1.3 * 1024 * 1024) {
+    const smaller = await encode(9);
+    if (smaller.length > 2 && smaller.readUInt16BE() === 0xffd8) jpeg = smaller;
+  }
+  if (jpeg.length <= 2 || jpeg.readUInt16BE() !== 0xffd8) {
+    throw new Error('Failed to encode preview JPEG');
+  }
+  return jpeg.toString('base64');
+}
+
 export async function callProjectTool(readProject, tool, args = {}) {
-  const project = await readProject();
-  if (tool === 'validate_plan') return previewPlan(project, args.plan).result;
-  const { input } = project;
+  const loaded = await readProject();
+  if (tool === 'validate_plan') return previewPlan(loaded, args.plan).result;
+  const { input } = loaded;
+  const sanitizeTracks = (rawTracks = []) => rawTracks.map((track) => {
+    const outTrack = { ...track };
+    if (outTrack.captions && !safeRelative(outTrack.captions)) delete outTrack.captions;
+    outTrack.clips = (outTrack.clips ?? []).map((clip) => {
+      const out = { ...clip };
+      if (!safeFilmSrc(out.src)) delete out.src;
+      else out.src = (loaded.publicText?.(out.src) ?? out.src).replace(/\\/g, '/');
+      if (!isClipId(out.id)) delete out.id;
+      delete out.name;
+      return out;
+    });
+    return outTrack;
+  });
+  if (tool === 'get_visual_preview') {
+    const mode = args.mode ?? 'timeline';
+    if (!['timeline', 'assets'].includes(mode)) {
+      return { ok: false, errors: ['mode 仅支持 timeline 或 assets。'] };
+    }
+    if (!input.projectFolder) {
+      return { ok: false, errors: ['当前会话未绑定工程目录，无法生成视觉预览。'] };
+    }
+    if (mode === 'timeline') {
+      const count = Math.min(24, Math.max(1, Math.round(Number(args.frames) || 12)));
+      const res = await generatePreviewSheet(input.projectFolder, { count });
+      const base64 = await encodePreviewPngToJpegBase64(res.file);
+      const note = sanitizePreviewNote(loaded.publicText ? loaded.publicText(res.note) : res.note);
+      return {
+        ok: true,
+        mode: 'timeline',
+        frameCount: res.frameCount,
+        note,
+        _images: [{ mimeType: 'image/jpeg', data: base64 }],
+      };
+    }
+    const assetId = typeof args.asset === 'string' && args.asset.trim() ? args.asset.trim() : undefined;
+    const imgs = await sampleVideos(
+      { folder: input.projectFolder, verifyInputs() {} },
+      input,
+      AbortSignal.timeout(25000),
+      { assetId },
+    );
+    return {
+      ok: true,
+      mode: 'assets',
+      count: imgs.length,
+      sheets: imgs.map(({ asset: id, seconds, grid }, i) => ({
+        image: i + 1,
+        asset: id,
+        grid,
+        timestamps: seconds,
+      })),
+      _images: imgs.map((i) => ({ mimeType: 'image/jpeg', data: i.data })),
+    };
+  }
   const snap = snapshotOf(input);
   if (tool === 'get_project_summary') {
-    const { project, name, rev, stage, fps, duration, assets, assetsOmitted, tracks } = snap;
+    const { project, name, rev, stage, fps, duration, assets, assetsOmitted, tracks: rawTracks } = snap;
+    const tracks = sanitizeTracks(rawTracks);
     const capabilities = capabilitiesOf({
       openfilmVersion: readOpenfilmVersion(),
       hasTextAsset: input.hasTextAsset ?? true,
@@ -499,10 +583,10 @@ export async function callProjectTool(readProject, tool, args = {}) {
       hasAudioLibrary: Boolean(input.hasAudioLibrary),
       audioCatalogCounts: input.audioCatalogCounts ?? null,
     });
-    const instructions = '每轮先读 get_timeline。按用户最新要求设计剪辑，保留未要求更改的部分。用户改口时以新要求为准。示例不限定成片时长、素材数量、画幅或轨数。仅在实际收到预览图时描述画面。'
+    const instructions = 'get_project_summary 已内联当前时间线 tracks（首次读取一次即可同时获得工程、素材、时间线与能力清单；后续需要单独刷新时间线可调 get_timeline）。submit_plan 成功后会直接返回最新 rev、trackCount、clipCount 与 duration，可直接用于下一轮规划。按需可调 get_visual_preview 查看合成成片拼图（mode 为 timeline）或素材抽帧雪碧图（mode 为 assets）。按用户最新要求设计剪辑，保留未要求更改的部分。用户改口时以新要求为准。示例不限定成片时长、素材数量、画幅或轨数。仅在实际收到预览图时描述画面。'
       + '由你生成并预检方案，无需用户编写操作。validate_plan 的 plan 参数是 JSON 字符串，包含 openfilm_plan:1、本次 project、rev、创意说明 summary 和操作数组 ops。'
       + '请先查阅 capabilities 了解全部可用操作、字段（含 fit、fade、volumeKeys、reverse、box、size、style）、转场类型、文字动画预设、audioLibrary 内置免费音效与配乐库（5792 种 CC0 音效 + 1239 首 CC0 配乐）以及 codePages 代码动效页面能力。'
-      + '【内置音效与配乐库（audioLibrary）】本机已开放 OpenFilm 内置免费音效与配乐目录（约 5792 种 CC0 音效 + 1239 首 CC0 配乐）。你可以直接使用 capabilities.audioLibrary.sfxPresets / musicPresets 中的现成 cid，也可以在 validate_plan 中单独提交 op 为 library（kind 填 sfx 或 music，query 填中英文关键词）来搜索查看候选列表（libraryMatches 会返回最优项及最多 8 个备选 cid 与精确 dur，不会修改时间线）；放置音效可直接用 op 为 sfx 一步到位（传 cid 如 sound/whoosh 或 query 如 cinematic impact boom，指定 at、volume、newTrack/track），背景配乐可先用 library 声明别名再用 insert 挂载，submit_plan 会自动导入工程副本。'
+      + '【内置音效与配乐库（audioLibrary）】本机已开放 OpenFilm 内置免费音效与配乐目录（约 5792 种 CC0 音效 + 1239 首 CC0 配乐）。你可以直接使用 capabilities.audioLibrary.sfxPresets / musicPresets 中的现成 cid，也可以在 validate_plan 中单独提交 op 为 library（kind 填 sfx 或 music，query 填中英文关键词）来搜索查看候选列表（libraryMatches 会返回最优项及最多 8 个备选 cid 与精确 dur，不会修改时间线）；放置音效可直接用 op 为 sfx 一步到位（传 cid 如 sound/whoosh 或 query 如 cinematic impact boom，指定 at、volume、newTrack/track），背景配乐可先用 library 声明别名再用 insert 挂载，submit_plan 会自动导入工程。'
       + '【重要：支持任意编写 HTML/Web/DOM/SVG/Canvas 2D/WebGL 代码动效】当用户需要自定义 MG 动效、DOM 标题、光学转场、粒子/流光/色散或叠加滤镜时，请在同一 plan 的 ops 中先用 op 为 page（传入 path 如 scenes/xxx.html 与完整 html 代码字符串；配套模块可写 shared/*.js、shared/*.css、shared/*.svg）写入代码页面，再用 op 为 insert（src 填 scenes/xxx.html，time 填 [0, 时长]，style 可填 mix-blend-mode: screen，newTrack: 0）叠到上层轨道。'
       + 'HTML 页面须离线自包含（禁止外部 http/https CDN），透明叠层设 html,body{margin:0;height:100%;overflow:hidden;background:transparent}，并在脚本中暴露 window.film = { duration?, ready?, width?, height?, frame(t) { /* 画面仅由 t 秒决定 */ } }。已有自定义代码文件会随 codeFiles 返回，可直接修改覆盖或设 delete:true 删除。'
       + '下方 opExamples 仅演示单项写法，请按实际要求选镜和定时。用 assets 的 id（或刚用 page 写入的 path）作为 src，新片段 id 唯一，以英文字母开头，只用英文字母、数字、短横线和下划线。'
@@ -528,23 +612,17 @@ export async function callProjectTool(readProject, tool, args = {}) {
       {op:'remove',clip:'<片段id>'},
     );
     const codeFiles = Array.isArray(input.codeFiles) ? input.codeFiles : [];
-    return { project, name, rev, stage, fps, duration, assets, assetsOmitted, ...(codeFiles.length ? { codeFiles } : {}), capabilities, instructions, opExamples, trackCount: tracks.length,
-      clipCount: tracks.reduce((n, track) => n + (track.clips?.length ?? 0), 0) };
+    return {
+      project, name, rev, stage, fps, duration, assets, assetsOmitted, tracks,
+      ...(codeFiles.length ? { codeFiles } : {}),
+      capabilities, instructions, opExamples,
+      trackCount: tracks.length,
+      clipCount: tracks.reduce((n, track) => n + (track.clips?.length ?? 0), 0),
+    };
   }
   if (tool === 'get_timeline') {
     const { assets, assetsOmitted, ...timeline } = snap;
-    for (const track of timeline.tracks) {
-      if (track.captions && !safeRelative(track.captions)) delete track.captions;
-      for (const clip of track.clips ?? []) {
-        if (!safeFilmSrc(clip.src)) delete clip.src;
-        else {
-          clip.src = project.publicText?.(clip.src) ?? clip.src;
-          clip.src = clip.src.replace(/\\/g, '/');
-        }
-        if (!isClipId(clip.id)) delete clip.id;
-        delete clip.name;
-      }
-    }
+    timeline.tracks = sanitizeTracks(timeline.tracks);
     if (Array.isArray(input.codeFiles) && input.codeFiles.length) {
       timeline.codeFiles = input.codeFiles;
     }

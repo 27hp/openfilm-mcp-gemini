@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { linkSync, statSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { WORKBENCH_ROOT } from '../src/config.mjs';
-import { projectCopyInfo, sessionRoot } from '../src/project-copy.mjs';
-import { makeMedia } from './helpers.mjs';
+import { makeMedia, runLauncher } from './helpers.mjs';
 
-test('stdio bridge exposes workbench tools and keeps source project untouched', { timeout: 60000 }, async (t) => {
+test('stdio bridge binds in-place project, inlines tracks, serves visual preview, and applies edits directly', { timeout: 90000 }, async (t) => {
   const root = join(WORKBENCH_ROOT, 'tests', '.tmp');
   mkdirSync(root, { recursive: true });
   const project = mkdtempSync(join(root, 'ofc-stdio-source-'));
+  const wbData = mkdtempSync(join(root, 'ofc-stdio-wb-'));
   makeMedia(project);
   const code = 'export const optics = 42;\n';
   const auxFiles = {
@@ -36,6 +36,7 @@ test('stdio bridge exposes workbench tools and keeps source project untouched', 
   const before = createHash('sha256').update(readFileSync(filmPath)).digest('hex');
   const child = spawn(process.execPath, ['scripts/ofc.mjs', 'mcp', '--project', project], {
     cwd: WORKBENCH_ROOT,
+    env: { ...process.env, OPENFILM_DESKTOP_HOME: 'none', OPENFILM_WORKBENCH_DATA: wbData },
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -43,7 +44,9 @@ test('stdio bridge exposes workbench tools and keeps source project untouched', 
   t.after(async () => {
     if (child.exitCode === null) child.kill();
     await exited;
-    rmSync(project, { recursive: true, force: true });
+    try { runLauncher(['stop'], { data: wbData }); } catch { /* ignore */ }
+    rmSync(project, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+    rmSync(wbData, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
   });
   let stderr = '';
   child.stderr.setEncoding('utf8');
@@ -68,22 +71,39 @@ test('stdio bridge exposes workbench tools and keeps source project untouched', 
   assert.equal(initialized.result.protocolVersion, '2025-11-25');
   child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
   const listed = await request({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  assert.deepEqual(listed.result.tools.map(tool => tool.name), ['get_project_summary', 'get_timeline', 'validate_plan', 'submit_plan']);
+  assert.deepEqual(
+    listed.result.tools.map(tool => tool.name),
+    ['get_project_summary', 'get_timeline', 'validate_plan', 'get_visual_preview', 'submit_plan'],
+  );
   const call = async (id, name, args = {}) => request({
     jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args },
   });
   const summaryReply = await call(3, 'get_project_summary');
   const summary = JSON.parse(summaryReply.result.content[0].text);
+  assert.equal(summary.tracks[0].clips[0].id, 'base-shot');
   assert.equal(summary.codeFiles.find(file => file.path === 'lib/ink-volume-feature.js')?.content, code);
   assert.equal(summary.codeFiles.find(file => file.path === 'tools/ink-blender.py')?.content, auxFiles['tools/ink-blender.py']);
   assert.equal(summary.codeFiles.find(file => file.path === 'tools/make-sound.mjs')?.content, auxFiles['tools/make-sound.mjs']);
   const clip = summary.assets.find(asset => asset.path === 'assets/clip-b.mp4');
   assert.ok(clip, 'project summary includes clip-b');
+
+  // Visual preview over stdio (assets mode) returns text + image with zero local paths
+  const previewReply = await call(30, 'get_visual_preview', { mode: 'assets', asset: clip.id });
+  assert.equal(previewReply.result.structuredContent, undefined);
+  assert.equal(previewReply.result.content.length, 2);
+  assert.equal(previewReply.result.content[1].type, 'image');
+  assert.equal(previewReply.result.content[1].mimeType, 'image/jpeg');
+  const previewMeta = JSON.parse(previewReply.result.content[0].text);
+  assert.equal(previewMeta.ok, true);
+  assert.equal(previewMeta.mode, 'assets');
+  assert.equal(previewMeta.count, 1);
+  assert.doesNotMatch(previewReply.result.content[0].text, /[a-z]:[\\/]|ofc-stdio-source/i);
+
   const plan = JSON.stringify({
     openfilm_plan: 1,
     project: summary.project,
     rev: summary.rev,
-    summary: '在隔离副本末尾添加一个镜头',
+    summary: '原地工程末尾添加一个镜头',
     ops: [{ op: 'insert', track: 0, at: summary.duration, clip: { id: 'stdio-shot', src: clip.id, time: [0, 1] } }],
   });
   const earlySubmitReply = await call(4, 'submit_plan', { plan });
@@ -103,24 +123,15 @@ test('stdio bridge exposes workbench tools and keeps source project untouched', 
   const submitReply = await call(7, 'submit_plan', { plan });
   const submitted = JSON.parse(submitReply.result.content[0].text);
   assert.equal(submitted.ok, true, JSON.stringify(submitted.errors));
-  assert.equal(submitted.status, 'applied_to_copy');
-  const copyId = readdirSync(sessionRoot).find(id => {
-    try { return projectCopyInfo(id).name === project.split(/[\\/]/).at(-1); } catch { return false; }
-  });
-  assert.ok(copyId, 'stdio bridge created an isolated project copy');
-  const copy = projectCopyInfo(copyId);
-  assert.equal(readFileSync(join(copy.folder, 'lib/ink-volume-feature.js'), 'utf8'), code);
-  assert.equal(statSync(join(copy.folder, 'lib/ink-volume-feature.js')).nlink, 1);
-  const inputs = JSON.parse(readFileSync(join(copy.paths.data, 'inputs.json'), 'utf8')).files;
-  assert.ok(inputs.some(file => file.rel === 'lib/ink-volume-feature.js'));
-  assert.ok(inputs.some(file => file.rel === 'optics-source.js'));
-  assert.ok(!inputs.some(file => file.rel === copy.name + '.mp4'));
-  for (const [rel, content] of Object.entries(auxFiles)) {
-    assert.equal(readFileSync(join(copy.folder, rel), 'utf8'), content);
-    assert.equal(statSync(join(copy.folder, rel)).nlink, 1);
-    assert.ok(inputs.some(file => file.rel === rel), rel);
-  }
-  assert.notEqual(readFileSync(join(copy.folder, 'film.html'), 'utf8'), readFileSync(filmPath, 'utf8'), 'submitted plan updates the isolated copy');
+  assert.equal(submitted.status, 'applied');
+  assert.equal(submitted.rev, submitted.appliedRev);
+  assert.notEqual(submitted.rev, summary.rev);
+  assert.equal(submitted.trackCount, 1);
+  assert.equal(submitted.clipCount, 2);
+  assert.equal(submitted.duration, 3);
+
+  assert.notEqual(createHash('sha256').update(readFileSync(filmPath)).digest('hex'), before, 'submitted plan updates project film.html in place');
+  assert.match(readFileSync(filmPath, 'utf8'), /stdio-shot/);
+  assert.equal(readFileSync(join(project, 'lib/ink-volume-feature.js'), 'utf8'), code);
   assert.ok(lines.every(line => JSON.parse(line).jsonrpc === '2.0'), 'stdout contains only JSON-RPC lines');
-  assert.equal(createHash('sha256').update(readFileSync(filmPath)).digest('hex'), before);
 });

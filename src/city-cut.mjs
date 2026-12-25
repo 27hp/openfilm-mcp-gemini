@@ -1,19 +1,19 @@
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { isInside, OPENFILM_DIR, WORKBENCH_ROOT, runtimes } from './config.mjs';
+import { isInside, OPENFILM_DIR, WORKBENCH_ROOT } from './config.mjs';
 import { MEDIA_LINKS } from './media-links.mjs';
-import { cleanupProjectCopies, prepareProjectCopyAsync, processStartedAt, projectCopyInfo, sessionRoot } from './project-copy.mjs';
+import { projectCopyInfo, sessionRoot } from './project-copy.mjs';
 import { lastProject, canResumeWorkbenchGrant } from './project-grant.mjs';
 import { serve } from './gemini-assistant.mjs';
 import { projectController } from './project-assistant.mjs';
-import { inspectStudio, pidAlive, stopStudio } from './studio.mjs';
 import { openBrowser } from './browser.mjs';
 
 const run = promisify(execFile);
+const isCopyId = (value) => typeof value === 'string' && /^review-[a-zA-Z0-9_-]{6}$/.test(value);
 
 async function defaultProjectsDir() {
   try {
@@ -25,7 +25,7 @@ async function defaultProjectsDir() {
   }
 }
 
-const hasProjectMarker = folder => ['film.html', '.openfilm/id', MEDIA_LINKS].some(rel => existsSync(join(folder, rel)));
+const hasProjectMarker = (folder) => ['film.html', '.openfilm/id', MEDIA_LINKS].some((rel) => existsSync(join(folder, rel)));
 
 function scanProjects(root) {
   if (!root || !existsSync(root)) return [];
@@ -98,11 +98,11 @@ async function chooseFolder(initialDir = '') {
     '  }',
     '} finally { $dialog.Dispose(); $owner.Dispose() }',
   ].join('\n');
-  const {stdout} = await run(join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-    ['-NoProfile','-STA','-Command',script], {
-      windowsHide:false,
-      encoding:'utf8',
-      env:{...process.env, OPENFILM_PICK_AT: startAt},
+  const { stdout } = await run(join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+    ['-NoProfile', '-STA', '-Command', script], {
+      windowsHide: false,
+      encoding: 'utf8',
+      env: { ...process.env, OPENFILM_PICK_AT: startAt },
     });
   return stdout.trim();
 }
@@ -132,15 +132,22 @@ export function resolveProjectTarget(rawInput) {
   } else if (!st.isDirectory()) {
     throw Error('所填路径不是有效的工程文件夹。');
   }
-  // If the user copied an existing workbench copy path (e.g. from OpenFilm Desktop's "Show in Explorer"),
-  // recognize `data/sessions/review-xxxxxx/...` and reuse that copy directly instead of failing!
+  // If the user pasted a legacy workbench copy path (e.g. data/sessions/review-xxxxxx/...),
+  // locate its inner project folder containing film.html directly in place.
   if (isInside(sessionRoot, target) && resolve(target) !== resolve(sessionRoot)) {
-    const seg = relative(sessionRoot, target).split(/[\\/]/)[0];
-    if (/^review-[a-zA-Z0-9_-]{6}$/.test(seg)) {
-      const info = projectCopyInfo(seg);
-      return { kind: 'copy', copyId: seg, folder: info.folder, name: info.name };
+    if (hasProjectMarker(target)) {
+      return { kind: 'source', folder: target, name: basename(target) };
     }
-    throw Error('请选择具体的工程副本目录（如 data\\sessions\\review-xxxxxx）或独立原工程。');
+    const seg = relative(sessionRoot, target).split(/[\\/]/)[0];
+    if (isCopyId(seg)) {
+      try {
+        const info = projectCopyInfo(seg);
+        if (hasProjectMarker(info.folder)) {
+          return { kind: 'source', folder: info.folder, name: info.name };
+        }
+      } catch { /* fall through */ }
+    }
+    throw Error('请选择具体的 OpenFilm 工程文件夹。');
   }
   if (isInside(target, sessionRoot)) {
     throw Error('请选择具体的一个 OpenFilm 工程文件夹，不能选择工作台外层父目录。');
@@ -154,48 +161,36 @@ export function resolveProjectTarget(rawInput) {
 export const resolveProjectFolder = (rawInput) => resolveProjectTarget(rawInput).folder;
 
 // Folder selection stays on the local process. Neither HTTP nor MCP accepts a path.
-export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, project, copyId, autoApply=!worker, autoConnect=!worker, openFolder, onQuit, projectsRoot} = {}) {
-  if (project && copyId) throw Error('请选择原工程或已有副本。');
-  let source = project, selectedCopy = null, current, picker, preparing, closed = false;
+export async function startCityCut(port = 0, {
+  selectFolder = chooseFolder,
+  worker,
+  project,
+  copyId,
+  autoApply = !worker,
+  autoConnect = !worker,
+  openFolder,
+  onQuit,
+  projectsRoot,
+} = {}) {
+  if (project && copyId) throw Error('请选择一个 OpenFilm 工程目录。');
+  let source = project ? resolve(project) : undefined;
+  let current;
+  let picker;
+  let preparing;
+  let closed = false;
   let selection = randomUUID();
   let quitScheduled = false;
-  let copyProgress = null;
-  let cleanupResult = null;
   const projectsDir = projectsRoot !== undefined ? projectsRoot : await defaultProjectsDir();
 
   function applyTarget(target) {
-    if (target.kind === 'copy') {
-      selectedCopy = target;
-      source = undefined;
-    } else {
-      source = target.folder;
-      selectedCopy = null;
-    }
+    source = target.folder;
     selection = randomUUID();
-  }
-
-  const ownerFileOf = (copy) => join(copy.paths.data, 'assistant-owner.json');
-  function hasLiveAssistantOwner(copy) {
-    try {
-      const raw = JSON.parse(readFileSync(ownerFileOf(copy), 'utf8'));
-      return Number.isInteger(raw?.pid) && raw.pid !== process.pid && pidAlive(raw.pid);
-    } catch {
-      return false;
-    }
   }
 
   async function release() {
     if (!current) return;
-    const {assistant, copy, owner} = current;
+    const { assistant } = current;
     await assistant?.close();
-    rmSync(ownerFileOf(copy), { force: true });
-    const state = await inspectStudio(copy.paths);
-    if (state.running) {
-      if (owner && (state.run.pid !== owner.pid || state.run.key !== owner.key || state.run.origin !== owner.origin))
-        throw Error('副本工作台已重启，请在本机核对。');
-      const result = await stopStudio(copy.paths);
-      if (!result.stopped && result.reason !== 'not-running') throw Error('副本工作台正在使用，请稍后再结束。');
-    }
     current = undefined;
     selection = randomUUID();
   }
@@ -216,88 +211,49 @@ export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, p
     }, 80);
   }
 
-  async function prepare(previews, resume, existingId=resume?.id, {allowAutoConnect=true}={}) {
-    copyProgress = existingId ? null : { done: 0, total: 0, current: '' };
+  async function prepare(previews, resume, existingTarget = resume?.folder || resume?.id, { allowAutoConnect = true } = {}) {
+    const folder = existingTarget
+      ? (isCopyId(existingTarget) && !existsSync(existingTarget) ? projectCopyInfo(existingTarget).folder : resolve(existingTarget))
+      : resolve(source);
+    current = { folder };
     try {
-      const copy = existingId
-        ? projectCopyInfo(existingId)
-        : await prepareProjectCopyAsync(source, {
-          onProgress: (event) => {
-            if (!event) return;
-            copyProgress = { ...event };
+      const control = await projectController(folder, worker, true, {
+        pickerUrl: picker.url,
+        projectLibrary: projectsDir || undefined,
+        previews,
+        autoApply: resume
+          ? (typeof resume.autoApply === 'boolean' ? resume.autoApply : true)
+          : Boolean(autoApply),
+        onQuit: requestQuit,
+        ...(openFolder ? { openFolder } : {}),
+      });
+      current.control = control;
+      current.assistant = await serve(control, 0, true);
+      const reconnect = allowAutoConnect && autoConnect && canResumeWorkbenchGrant();
+      if ((resume || reconnect) && control.tunnelReady()) {
+        if (resume && lastProject()?.binding !== resume.binding) throw Error('工程授权已变化，请重新选择工程。');
+        await control.command({
+          action: 'connect',
+          run: control.snapshot().run,
+          value: {
+            continuous: true,
+            previews,
+            autoApply: control.snapshot().info.autoApply,
           },
         });
-      if (existingId && hasLiveAssistantOwner(copy)) {
-        throw Error('此副本已经打开，请回到原连接助手。');
       }
-      if (existingId) rmSync(ownerFileOf(copy), { force: true });
-      current = {copy};
-      try {
-        writeFileSync(ownerFileOf(copy), JSON.stringify({ pid: process.pid, startedAt: processStartedAt(process.pid) ?? Date.now(), ownerNonce: randomUUID() }), { flag: 'wx' });
-        // If a previous cmd.exe window was closed with `X`, its detached Studio may still be alive;
-        // `launcher.mjs start --no-open` is idempotent and adopts/verifies our exact copy Studio.
-        await run(runtimes().node ?? process.execPath, [join(WORKBENCH_ROOT,'src/launcher.mjs'),'start','--no-open'],
-          {env:{...process.env,OPENFILM_WORKBENCH_DATA:copy.paths.data},windowsHide:true,timeout:60000});
-        const state = await inspectStudio(copy.paths);
-        if (!state.running) throw Error('副本工作台启动失败。');
-        current.owner = state.run;
-        const control = await projectController(basename(copy.paths.data), worker, true, {
-          pickerUrl:picker.url,
-          projectLibrary:projectsDir || undefined,
-          previews,
-          autoApply: resume
-            ? (typeof resume.autoApply === 'boolean' ? resume.autoApply : true)
-            : Boolean(autoApply),
-          onOwnerChange: (nextOwner) => { if (current) current.owner = nextOwner; },
-          onQuit: requestQuit,
-          ...(openFolder ? { openFolder } : {}),
-        });
-        current.control = control;
-        current.assistant = await serve(control, 0, true);
-        const reconnect = allowAutoConnect && autoConnect && canResumeWorkbenchGrant();
-        if ((resume || reconnect) && control.tunnelReady()) {
-          if (resume && lastProject()?.binding!==resume.binding) throw Error('副本授权已变化，请重新选择工程。');
-          await control.command({action:'connect',run:control.snapshot().run,
-            value:{continuous:true,previews,
-              autoApply:control.snapshot().info.autoApply}});
-        }
-      } catch (error) {
-        await release();
-        throw error;
-      }
-    } finally {
-      copyProgress = null;
+    } catch (error) {
+      await release();
+      throw error;
     }
   }
 
-  async function command({action,run:expected,value}) {
+  async function command({ action, run: expected, value }) {
     if (action === 'quitWorkbench') {
       requestQuit();
       return;
     }
     if (closed || preparing || expected !== selection) throw Error('操作进行中或页面已过期，请刷新。');
-    if (action === 'cleanupCopies') {
-      cleanupResult = null;
-      preparing = (async () => {
-        const report = await cleanupProjectCopies({
-          currentId: current?.copy ? basename(current.copy.paths.data) : null,
-          keepIds: selectedCopy ? [selectedCopy.copyId] : [],
-        });
-        cleanupResult = {
-          scanned: report.scanned,
-          deletedCount: report.deletedIds.length,
-          freedBytes: report.freedBytes,
-          keptCount: report.kept.length,
-          errorCount: report.errors.length,
-        };
-      })();
-      try { await preparing; }
-      catch (error) {
-        if (/^[\u4e00-\u9fff]/.test(error?.message ?? '')) throw error;
-        throw Error('清理历史副本失败，请检查磁盘权限。');
-      } finally { preparing = undefined; }
-      return;
-    }
     if (action === 'finish' && current) {
       if (current.control?.snapshot().active) throw Error('请在连接助手中先断开连接或结束待审。');
       preparing = release();
@@ -305,20 +261,19 @@ export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, p
       preparing = (async () => {
         const control = current.control;
         if (control?.snapshot().active) {
-          await control.command({action:'stop',run:control.snapshot().run});
+          await control.command({ action: 'stop', run: control.snapshot().run });
         }
         await release();
         source = undefined;
-        selectedCopy = null;
       })();
     } else if (current) {
-      throw Error('请先结束当前副本工作台。');
+      throw Error('请先结束当前工程工作台。');
     } else if (action === 'resume') {
-      const last=lastProject();
-      if (!last || value!==last.id) throw Error('上次授权已变化，请刷新本机选择页。');
-      preparing=prepare(last.previews,last);
+      const last = lastProject();
+      if (!last || (value !== last.id && value !== last.folder)) throw Error('上次授权已变化，请刷新本机选择页。');
+      preparing = prepare(last.previews, last, last.folder || last.id);
     } else if (action === 'choose') {
-      preparing = selectFolder(selectedCopy?.folder || source || '').then(folder => {
+      preparing = selectFolder(source || '').then((folder) => {
         if (folder) applyTarget(resolveProjectTarget(folder));
       });
     } else if (action === 'setPath') {
@@ -331,12 +286,10 @@ export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, p
       if (typedPath) {
         applyTarget(resolveProjectTarget(typedPath));
       }
-      if (selectedCopy) {
+      if (source) {
         const last = lastProject();
-        const matchedLast = autoConnect && last && last.id === selectedCopy.copyId ? last : undefined;
-        preparing = prepare(matchedLast ? matchedLast.previews : previews, matchedLast, selectedCopy.copyId);
-      } else if (source) {
-        preparing = prepare(previews);
+        const matchedLast = autoConnect && last && (last.folder === source || last.id === source) ? last : undefined;
+        preparing = prepare(matchedLast ? matchedLast.previews : previews, matchedLast, source);
       } else {
         throw Error('请先选择或输入 OpenFilm 工程路径。');
       }
@@ -345,23 +298,34 @@ export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, p
     }
     try { await preparing; }
     catch (error) {
-      if (error.code === 'ENOSPC') throw Error('磁盘空间不足，无法建立工程副本。');
+      if (error.code === 'ENOSPC') throw Error('磁盘空间不足，无法准备工程。');
       if (/^[\u4e00-\u9fff]/.test(error.message)) throw error;
-      throw Error('无法准备工程。请核对工程文件、OpenFilm 版本与磁盘空间。');
+      throw Error('无法准备工程。请核对工程文件、OpenFilm 版本与磁盘权限。');
     } finally { preparing = undefined; }
   }
 
   picker = await serve({
     snapshot: () => {
-      const last=!current && lastProject();
-      const displayName = selectedCopy ? `${selectedCopy.name}（已有副本）` : (source && basename(source));
-      const displayPath = selectedCopy ? selectedCopy.folder : (source || '');
-      return {run:selection, name:displayName, path:displayPath, url:current?.assistant?.url,
+      const last = !current && lastProject();
+      return {
+        run: selection,
+        name: source && basename(source),
+        path: source || '',
+        url: current?.assistant?.url,
         projects: scanProjects(projectsDir),
-        last:last && {id:last.id,name:last.name,previews:last.previews,
-          ...(typeof last.autoApply === 'boolean' ? {autoApply:last.autoApply} : {})},
-        folder:current?.copy.folder,busy:!!preparing, active:!!current?.control?.snapshot().active,
-        progress:copyProgress?{...copyProgress}:null, cleanup:cleanupResult?{...cleanupResult}:null};
+        last: last && {
+          id: last.id || last.folder,
+          folder: last.folder,
+          name: last.name,
+          previews: last.previews,
+          ...(typeof last.autoApply === 'boolean' ? { autoApply: last.autoApply } : {}),
+        },
+        folder: current?.folder,
+        busy: !!preparing,
+        active: !!current?.control?.snapshot().active,
+        progress: null,
+        cleanup: null,
+      };
     },
     command,
     async close() {
@@ -370,20 +334,23 @@ export async function startCityCut(port=0, {selectFolder=chooseFolder, worker, p
       await release();
     },
   }, port, 'picker');
+
   // Only an explicit local startup argument can skip the native picker.
   // The assistant still starts offline, without thumbnail consent.
   if (project || copyId) {
     try {
-      preparing = prepare(false, undefined, copyId, {allowAutoConnect:false});
+      preparing = prepare(false, undefined, copyId || project, { allowAutoConnect: false });
       try { await preparing; } finally { preparing = undefined; }
+    } catch (error) {
+      await picker.close();
+      throw error;
     }
-    catch (error) { await picker.close(); throw error; }
   }
-  return {...picker, close: closePicker, assistantUrl:current?.assistant?.url};
+  return { ...picker, close: closePicker, assistantUrl: current?.assistant?.url };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const {values} = parseArgs({options:{project:{type:'string'},copy:{type:'string'},'no-open':{type:'boolean'},background:{type:'boolean'}}});
+  const { values } = parseArgs({ options: { project: { type: 'string' }, copy: { type: 'string' }, 'no-open': { type: 'boolean' }, background: { type: 'boolean' } } });
   if (values.background && !process.env.OPENFILM_CITY_BACKGROUND) {
     // Detach from the console window so the .cmd launcher can close immediately.
     const args = process.argv.slice(2).filter((arg) => arg !== '--background');
@@ -392,9 +359,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         detached: true, stdio: 'ignore', windowsHide: true, cwd: WORKBENCH_ROOT,
         env: { ...process.env, OPENFILM_CITY_BACKGROUND: '1' },
       });
-      await new Promise((resolve, reject) => {
-        child.once('spawn', resolve);
-        child.once('error', reject);
+      await new Promise((resolveSpawn, rejectSpawn) => {
+        child.once('spawn', resolveSpawn);
+        child.once('error', rejectSpawn);
       });
       child.unref();
       process.exit(0);
@@ -403,13 +370,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.exit(1);
     }
   }
-  const picker = await startCityCut(0, {project:values.project,copyId:values.copy,onQuit:() => process.exit(0)});
+  const picker = await startCityCut(0, { project: values.project, copyId: values.copy, onQuit: () => process.exit(0) });
   console.log('OpenFilmCut 本机工程选择页 ' + picker.url);
   if (picker.assistantUrl) console.log('OpenFilmCut 本机工程助手 ' + picker.assistantUrl);
-  console.log('请保留此窗口。按 Ctrl+C 结束本次连接及副本工作台。');
+  console.log('请保留此窗口。按 Ctrl+C 结束本次连接。');
   const closePicker = () => picker.close();
-  for (const signal of ['SIGINT','SIGTERM']) process.once(signal, () => {
-    closePicker().catch(() => { console.error('副本工作台未能正常退出，请核对本机任务。'); process.exitCode = 1; });
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
+    closePicker().catch(() => { console.error('工程工作台未能正常退出，请核对本机任务。'); process.exitCode = 1; });
   });
   if (!values['no-open']) await openBrowser(picker.assistantUrl ?? picker.url);
 }

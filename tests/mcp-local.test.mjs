@@ -42,7 +42,7 @@ test('loopback MCP against a real isolated OpenFilm project', async (t) => {
     return read(options);
   });
   t.after(() => server.close());
-  await assert.rejects(bindProject(join(data, 'outside'), paths), /Projects/);
+  await assert.rejects(bindProject(join(data, 'outside'), paths), /ENOENT|工程/);
   const alias = join(paths.library, 'Junction');
   symlinkSync(folder, alias, 'junction');
   await assert.rejects(bindProject(alias, paths), /目录联接/);
@@ -72,12 +72,15 @@ test('loopback MCP against a real isolated OpenFilm project', async (t) => {
   assert.equal((await fetch(url, { headers: { accept: 'text/event-stream' } })).status, 405);
   assert.equal((await request('{}', { headers: { 'mcp-protocol-version': '1900-01-01' } })).status, 400);
   const { tools } = (await rpc('tools/list')).result;
-  assert.deepEqual(tools.map((tool) => tool.name), ['get_project_summary', 'get_timeline', 'validate_plan']);
+  assert.deepEqual(tools.map((tool) => tool.name), ['get_project_summary', 'get_timeline', 'validate_plan', 'get_visual_preview']);
   assert.ok(tools.every((tool) => tool.annotations.readOnlyHint));
   assert.equal((await rpc('tools/call', { name: 'apply_plan' })).error.code, -32602);
   assert.equal((await rpc('tools/call', { name: 'undo_plan' })).error.code, -32602);
   assert.equal((await rpc('tools/call', { name: 'submit_plan' })).error.code, -32602);
   assert.equal((await rpc('tools/call', { name: 'get_timeline', arguments: { project: otherProject.id } })).error.code, -32602);
+  assert.equal((await rpc('tools/call', { name: 'get_visual_preview', arguments: { mode: 'invalid' } })).error.code, -32602);
+  assert.equal((await rpc('tools/call', { name: 'get_visual_preview', arguments: { frames: 99 } })).error.code, -32602);
+  assert.equal((await rpc('tools/call', { name: 'get_visual_preview', arguments: { extra: 1 } })).error.code, -32602);
   assert.equal((await request('{}', { headers: { Origin: 'https://example.test' } })).status, 403);
   assert.equal((await request('{}', { url: new URL('/mcp/wrong', url) })).status, 404);
   assert.equal((await request('x'.repeat(1_100_000))).status, 413);
@@ -87,6 +90,7 @@ test('loopback MCP against a real isolated OpenFilm project', async (t) => {
   assert.equal(summary.project, id);
   assert.equal(summary.rev, first.rev);
   assert.equal(summary.clipCount, 1);
+  assert.equal(summary.tracks[0].clips[0].id, 'already');
   assert.ok(summary.opExamples.some(op => op.op === 'props' && op.edits[0].prop === 'volume'));
   assert.equal(summary.assets.length, 4);
   const assetsByPath = new Map(summary.assets.map((asset) => [asset.path, asset]));
@@ -204,26 +208,26 @@ test('loopback MCP against a real isolated OpenFilm project', async (t) => {
     claims = good;
     assert.equal((await (await send('initialize', { protocolVersion: '2025-11-25' }, token)).json()).result.protocolVersion, '2025-11-25');
     const allowed = (await (await send('tools/list', {}, token)).json()).result.tools.map((tool) => tool.name);
-    assert.deepEqual(allowed, ['get_project_summary', 'get_timeline', 'validate_plan']);
+    assert.deepEqual(allowed, ['get_project_summary', 'get_timeline', 'validate_plan', 'get_visual_preview']);
     for (const name of ['submit_plan', 'approve_plan', 'apply_plan', 'undo_plan']) {
       const response = await send('tools/call', { name }, token);
       assert.equal((await response.json()).error.code, -32602);
     }
     for (const name of allowed) {
-      const args = name === 'validate_plan' ? { plan: JSON.stringify(plan) } : {};
+      const args = name === 'validate_plan' ? { plan: JSON.stringify(plan) } : name === 'get_visual_preview' ? { mode: 'assets' } : {};
       const response = await send('tools/call', { name, arguments: args }, token);
       const result = (await response.json()).result;
-      assert.equal(result.structuredContent.project, id);
+      if (name === 'get_visual_preview') { assert.equal(result.structuredContent, undefined); assert.equal(JSON.parse(result.content[0].text).ok, true); assert.equal(result.content[1].type, 'image'); } else assert.equal(result.structuredContent.project, id);
       assert.equal(Boolean(result.isError), false);
       assertPrivate(result);
     }
-    assert.equal(reads, 3);
+    assert.equal(reads, 4);
     assert.deepEqual(readFileSync(path), before);
     assert.deepEqual(events.map(({ method, tool }) => tool ?? method), ['initialize', 'tools/list', ...allowed]);
     assert.ok(events.every((event) => Object.keys(event).every((key) => ['at', 'outcome', 'method', 'tool'].includes(key))));
     claims = { active: false };
     assert.equal((await send('tools/call', { name: 'get_timeline' }, token)).status, 401);
-    assert.equal(reads, 3);
+    assert.equal(reads, 4);
     const expiring = await startLocalMcp(read, { oauth, ttlMs: 50 });
     await once(expiring.server, 'close');
     assert.equal(expiring.server.listening, false);
