@@ -10,6 +10,9 @@ let lastManualOAuthSignature = '';
 let workspaceTab = 'precut';
 let stage2PeekConnect = false;
 let previewFrames = 12;
+let currentHelpChapter = 'connect';
+let lastLightboxTrigger = null;
+let activeLightboxCaptionKey = '';
 
 const CORE_MCP_TOOLS = ['get_project_summary', 'validate_plan', 'submit_plan'];
 const ON_DEMAND_MCP_TOOLS = ['get_timeline', 'get_visual_preview'];
@@ -479,6 +482,7 @@ function render(s) {
     updateLocaleButtons(s.locale);
     updateKfSummary();
     updatePreviewFrameButtons();
+    syncGuideImageAlts();
     if (!s.info.pickerUrl && $('prompt')) $('prompt').textContent = promptFor(s.info);
     if ($('tutorialPromptText')) $('tutorialPromptText').value = tutorialPromptFor(s.info);
   }
@@ -807,6 +811,15 @@ function render(s) {
   renderPreviewSheet(s);
   renderNgrok(s);
   renderFlowchart(s, { stage2, stage25, stage3, appliedCount });
+  const hasKfOutput = !s.keyframes?.running && !s.keyframes?.error && Array.isArray(s.keyframes?.files) && s.keyframes.files.length > 0;
+  currentHelpChapter = !stage3
+    ? 'connect'
+    : waitingSubmitApproval
+      ? 'edit'
+      : workspaceTab === 'postcut'
+        ? 'visual'
+        : (hasKfOutput || appliedCount > 0) ? 'edit' : 'visual';
+  if (!$('helpDrawer')?.hidden) highlightHelpChapter();
   $('quitWorkbench').disabled = false;
 }
 
@@ -845,8 +858,65 @@ async function sync(action, value) {
   }
 }
 
-// Help Drawer controller
+// Guide Lightbox & Help Drawer controllers
+function syncGuideImageAlts() {
+  for (const btn of document.querySelectorAll('.guide-shot-btn[data-guide-caption-key]')) {
+    const caption = tr(btn.dataset.guideCaptionKey);
+    const img = btn.querySelector('.guide-thumb');
+    if (img) img.alt = caption;
+  }
+  if (activeLightboxCaptionKey && $('guideLightbox') && !$('guideLightbox').hidden) {
+    const caption = tr(activeLightboxCaptionKey);
+    if ($('guideLightboxCaption')) $('guideLightboxCaption').textContent = caption;
+    if ($('guideLightboxImg')) $('guideLightboxImg').alt = caption;
+  }
+}
+
+function openGuideLightbox(btn) {
+  const lightbox = $('guideLightbox');
+  const img = $('guideLightboxImg');
+  const captionEl = $('guideLightboxCaption');
+  if (!lightbox || !img || !captionEl) return;
+  const src = btn.dataset.guideSrc || '';
+  if (!src) return;
+  const captionKey = btn.dataset.guideCaptionKey || '';
+  const caption = captionKey ? tr(captionKey) : '';
+  lastLightboxTrigger = btn;
+  activeLightboxCaptionKey = captionKey;
+  img.src = src;
+  img.alt = caption;
+  captionEl.textContent = caption;
+  lightbox.hidden = false;
+  document.body.classList.add('lightbox-open');
+  $('guideLightboxClose')?.focus();
+}
+
+function closeGuideLightbox() {
+  const lightbox = $('guideLightbox');
+  if (!lightbox || lightbox.hidden) return;
+  lightbox.hidden = true;
+  document.body.classList.remove('lightbox-open');
+  $('guideLightboxImg')?.removeAttribute('src');
+  activeLightboxCaptionKey = '';
+  const trigger = lastLightboxTrigger;
+  lastLightboxTrigger = null;
+  if (trigger && trigger.isConnected) trigger.focus();
+}
+
+for (const btn of document.querySelectorAll('.guide-shot-btn')) {
+  btn.addEventListener('click', () => openGuideLightbox(btn));
+}
+$('guideLightboxClose')?.addEventListener('click', closeGuideLightbox);
+$('guideLightboxBackdrop')?.addEventListener('click', closeGuideLightbox);
+
+function highlightHelpChapter() {
+  for (const box of document.querySelectorAll('#helpDrawer .tut-box[data-help-chapter]')) {
+    box.classList.toggle('is-current', box.dataset.helpChapter === currentHelpChapter);
+  }
+}
+
 function setHelpDrawerOpen(open) {
+  if (open) highlightHelpChapter();
   $('helpDrawer').hidden = !open;
   $('helpBackdrop').hidden = !open;
   $('navTutorialBtn')?.setAttribute('aria-expanded', String(open));
@@ -856,7 +926,12 @@ $('navTutorialBtn')?.addEventListener('click', () => setHelpDrawerOpen($('helpDr
 $('closeHelpBtn')?.addEventListener('click', () => setHelpDrawerOpen(false));
 $('helpBackdrop')?.addEventListener('click', () => setHelpDrawerOpen(false));
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !$('helpDrawer').hidden) setHelpDrawerOpen(false);
+  if (event.key !== 'Escape') return;
+  if ($('guideLightbox') && !$('guideLightbox').hidden) {
+    closeGuideLightbox();
+    return;
+  }
+  if ($('helpDrawer') && !$('helpDrawer').hidden) setHelpDrawerOpen(false);
 });
 
 // Dual-capsule workspace tab switcher
@@ -914,6 +989,7 @@ for (const btn of document.querySelectorAll('.lang-btn[data-locale]')) {
 applyDomI18n(document, lang());
 updateLocaleButtons(lang());
 updatePreviewFrameButtons();
+syncGuideImageAlts();
 
 function triggerConnectOrStop() {
   if (!state) return;

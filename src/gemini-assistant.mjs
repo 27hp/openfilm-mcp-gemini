@@ -5,7 +5,7 @@ import { verifiedCloudflared } from './cloudflared.mjs';
 import { fork } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
-import { readFileSync, existsSync, realpathSync } from 'node:fs';
+import { readFileSync, existsSync, lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WORKBENCH_ROOT, isSupportedHostPlatform, oidcRuntimeEntry, readOpenfilmVersion, SUPPORTED_OPENFILM_VERSIONS, runtimes } from './config.mjs';
@@ -224,6 +224,8 @@ export function controller(spawnWorker = launch, save = () => {}, storage = {for
   return { command, snapshot: () => ({ ...state, ngrokReady:hasNgrok(), stored:isSupportedHostPlatform() && storage.hasGrants(), active: !!child }), async close() { stop(); await exited; } };
 }
 
+const GUIDE_ASSET_RE = /^\/guide\/([a-z0-9-]+\.(?:webp|png))$/;
+
 export async function serve(control, listenPort = port, projectPage = false, { settingsDir } = {}) {
   const key = randomBytes(24).toString('hex');
   const dir = join(WORKBENCH_ROOT, 'src');
@@ -243,6 +245,22 @@ export async function serve(control, listenPort = port, projectPage = false, { s
     const reply = (code, obj) => res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' }).end(JSON.stringify(obj));
     if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== 'http://' + host)) return reply(403, {});
     const locale = resolveLocale({ acceptLanguage: req.headers['accept-language'], settingsDir });
+    const guideMatch = req.method === 'GET' && typeof req.url === 'string' ? GUIDE_ASSET_RE.exec(req.url) : null;
+    if (guideMatch) {
+      const filename = guideMatch[1];
+      const assetPath = join(dir, 'guide-assets', filename);
+      try {
+        if (!lstatSync(assetPath, { throwIfNoEntry: false })?.isFile()) return reply(404, {});
+        const body = readFileSync(assetPath);
+        const contentType = filename.endsWith('.webp') ? 'image/webp' : 'image/png';
+        return res.writeHead(200, {
+          'content-type': contentType,
+          'cache-control': 'public, max-age=3600',
+        }).end(body);
+      } catch {
+        return reply(404, {});
+      }
+    }
     const file = files.get(req.url);
     if (file && req.method === 'GET') {
       if (req.url === '/i18n.js') {
@@ -262,9 +280,12 @@ export async function serve(control, listenPort = port, projectPage = false, { s
       if (state.errorCode) return { ...state, error: t(state.errorCode, state.errorParams, activeLocale), locale: activeLocale };
       return { ...state, locale: activeLocale };
     }
+    const isStatus = req.method === 'GET' && req.url === '/status';
+    const isControl = req.method === 'POST' && req.url === '/control';
+    if (!isStatus && !isControl) return reply(404, {});
     if (req.headers['x-local-key'] !== key) return reply(403, {});
-    if (req.method === 'GET' && req.url === '/status') return reply(200, status(locale));
-    if (req.method !== 'POST' || req.url !== '/control') return reply(404, {});
+    if (isStatus) return reply(200, status(locale));
+
     if (req.headers.origin !== 'http://' + host || req.headers['content-type'] !== 'application/json') return reply(403, {});
     try {
       let raw = '';

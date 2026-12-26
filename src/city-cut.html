@@ -79,6 +79,28 @@
 
     <p id="message" role="status"></p>
   </section>
+
+  <details class="step-guide step-guide-picker" id="guidePicker">
+    <summary data-i18n="guide.pickerSummary">查看本页指南：如何选择 OpenFilm 工程</summary>
+    <div class="guide-body">
+      <div class="guide-grid guide-grid-2">
+        <div class="guide-card guide-card-text">
+          <span class="guide-num">1</span>
+          <div class="guide-text-block">
+            <b data-i18n="guide.pickerStep1Title">点击已识别工程卡片秒开</b>
+            <span data-i18n="guide.pickerStep1Desc">零拷贝原地直连真实工程，全程受 OpenFilm 自动版本历史与 Ctrl+Z 一键撤销保护。</span>
+          </div>
+        </div>
+        <div class="guide-card guide-card-text">
+          <span class="guide-num">2</span>
+          <div class="guide-text-block">
+            <b data-i18n="guide.pickerStep2Title">手动浏览或粘贴工程路径</b>
+            <span data-i18n="guide.pickerStep2Desc">若列表未显示，点击「浏览文件夹…」或直接粘贴包含 film.html 的工程目录路径即可。</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </details>
 </main>
 
 <div class="drawer-backdrop" id="helpBackdrop" hidden></div>
@@ -136,7 +158,7 @@
       </svg>
     </div>
     <div class="tut-grid">
-      <div class="tut-box">
+      <div class="tut-box" data-help-chapter="connect">
         <h3><span class="tut-tag" data-i18n="help.tut1Tag">教程 1</span><span data-i18n="help.tut1Title">首次连接与 30 天免绑复连（自动注册）</span></h3>
         <ul class="tut-list">
           <li data-i18n="help.tut1Item1"></li>
@@ -144,7 +166,7 @@
           <li data-i18n="help.tut1Item3"></li>
         </ul>
       </div>
-      <div class="tut-box">
+      <div class="tut-box" data-help-chapter="visual">
         <h3><span class="tut-tag" data-i18n="help.tut2Tag">教程 2</span><span data-i18n="help.tut2Title">双通道视觉：MCP 原生看图 + 高清导出</span></h3>
         <ul class="tut-list">
           <li data-i18n="help.tut2Item1"></li>
@@ -152,14 +174,14 @@
           <li data-i18n="help.tut2Item3"></li>
         </ul>
       </div>
-      <div class="tut-box">
+      <div class="tut-box" data-help-chapter="edit">
         <h3><span class="tut-tag" data-i18n="help.tut3Tag">教程 3</span><span data-i18n="help.tut3Title">发起剪辑与 submit_plan 授权</span></h3>
         <ul class="tut-list">
           <li data-i18n="help.tut3Item1"></li>
           <li data-i18n="help.tut3Item2"></li>
         </ul>
       </div>
-      <div class="tut-box">
+      <div class="tut-box" data-help-chapter="safety">
         <h3><span class="tut-tag" data-i18n="help.tut4Tag">教程 4</span><span data-i18n="help.tut4Title">原地直连无损保护与本地免隧道 MCP</span></h3>
         <ul class="tut-list">
           <li data-i18n="help.tut4Item1"></li>

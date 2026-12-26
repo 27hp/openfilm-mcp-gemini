@@ -1,22 +1,23 @@
 # HANDOFF — OpenFilm AI 剪辑工作台
 
-## 当前交接 · 2026-12-25 · `v0.4.0` 接力进度快照
+## 当前交接 · 2026-12-26 · `v0.4.0` 接力进度快照
 
-- **当前 Git 基线**：`main` 与 `origin/main` 在 `ba9d728` 基础上完成本轮「极简线性工作台重构 + DCR 多回调自动注册 201 修复 + 13 项真机 QA 打磨」收口提交并同步推送（`https://github.com/27hp/openfilm-mcp-gemini`）。
+- **当前 Git 基线**：`main` 与 `origin/main` 在 `88298b3` 基础上完成本轮「工作台 6 处分页内嵌图文教程 + 灯箱放大预览 + 中英双语快速上手图文同步」收口提交并同步推送（`https://github.com/27hp/openfilm-mcp-gemini`）。
 - **已完成交付**：
   - `990570a`：原地直连剪辑（`src/in-place-session.mjs`）、放行 NTFS 硬链接、单 Studio 绑定、MCP 单次摘要内联 `tracks`、`submit_plan` 直返最新 `rev`、新增 `get_visual_preview` 原生看图；
   - `aa893a2`：零依赖五语种 `src/i18n/`、`WorkbenchError` 结构化错误码与 `tests/i18n.test.mjs`；
   - `957f13c`：深浅双主题桌面伴侣 UI（严格 CSP 零内联 `style=` + `? Help` 侧滑双语 SVG 抽屉）、纯 ASCII 启动器 `OpenFilmCut.cmd/.command`、中英双语文档门面并升级版本至 `0.4.0`；
   - `c0289a1`：旧版 `review-*` 30 天 OAuth 授权自动迁入 `global-v1` + 确定性 DCR 客户端兜底 + 令牌失效重连入口修复；
   - `ba9d728`：`lazyDesktop` 零阻塞秒开工程 + `ngrok`/preflight 并行 + 自动续连与 `Sync schema` 直达入口；
-  - **本轮收口提交（DCR 多回调修复 + 13 项真机实测打磨 + 线性极简 UI 重构）**：
-    - 新用户真机实测 13 项体验与容错修复（`onboard` 引导、ngrok 纯 Token 指引与一键直达 `Your Authtoken`、手动 `Client ID: openfilm-project` 显式诊断与 400/409 自动展开兼容面板等，同步中英双语 README / QUICKSTART / i18n）；
-    - RFC 7591 DCR `redirect_uris` 白名单校验上限放宽至 16（适配 Google 连接器一次注册 6 条区域回调地址），真机实测 Gemini `+ Custom` 全留空 `自动注册 201` 一次全绿通关；
-    - 「峨眉峰」风格居中单栏线性极简工作台重构（选择页与工作台双页统一 700px 单栏流式卡片、顶部状态胶囊 + 单行进度条、高级/兼容设置默认折叠），通过 **41/41** 核心单元/集成回归与深浅双主题 **5 视图**零报错视觉验收；
-    - `.gitignore` 已新增屏蔽 `docs/tutorial-assets/`，防止未脱敏截图入库。
+  - `88298b3`：DCR 多回调自动注册 `201` 修复（上限放宽至 16）、13 项新用户真机实测体验与容错打磨、居中单栏线性极简工作台重构及 `.gitignore` 屏蔽 `docs/tutorial-assets/`；
+  - **本轮收口提交（工作台分页内嵌图文教程 + 灯箱放大 + 中英双语文档同源复用）**：
+    - 工作台 6 处分页内嵌图文教程（选择页与工作台各阶段按需就地挂载，默认收起不打扰老用户，支持点击截图灯箱放大预览、`Esc`/遮罩关闭焦点回落，以及顶部 `? 帮助` 抽屉与当前阶段章节高亮联动，双语 `en` / `zh-CN` 完整对齐且零内联 `style=`）；
+    - 9 张完全脱敏的高清 WebP 步骤截图资产落盘于 `src/guide-assets/`（总计约 308.3 KB），绝不包含真实账号、域名、Token 或本机隐私路径；
+    - `src/gemini-assistant.mjs` 新增 `/guide/*.webp`（兼容 `.png`）只读安全同源静态路由（严格文件名白名单 `[a-z0-9-]+` + `lstatSync.isFile()` 防软链/穿越 + `nosniff` 与严格 CSP，`tests/guide-assets.test.mjs` 全覆盖），同时 `scripts/package.mjs` 显式排除 `docs/tutorial-assets` 确保发行包零未脱敏原图泄露；
+    - 中英文 `docs/QUICKSTART.md`、`docs/QUICKSTART.en.md`、`README.md`、`README.zh-CN.md` 同步复用 `src/guide-assets/*.webp` 同批脱敏图文教程；通过 Playwright 真实展开与灯箱零报错视觉验收及 **43/43** 核心单元/集成回归。
 - **下一步候选**：
-  1. 讨论并编写面向新用户的精简 4 步图文安装教程（使用完全脱敏截图）；
-  2. 可选升版打 tag（如 `v0.4.0` / `v0.4.1`）并执行 `npm run package` 产出发行压缩包；
+  1. 可选升版打 tag（如 `v0.4.0` / `v0.4.1`）并执行 `npm run package` 产出发行压缩包；
+  2. 按需推进 `docs/V2-PLAN.md` 后续可选音频鼓点/高潮或镜头运动增强能力；
   3. 所有后续开发继续严格遵循用户 5 条总指挥运作铁律（主对话纯指挥、Antigravity 按需分档派单、务实止损、只用成熟轮子、子代理最小喂料一事一弃）。
 
 ## 历史交接 · 2026-12-22 北京时间

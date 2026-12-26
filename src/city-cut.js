@@ -171,7 +171,13 @@ async function sync(action, valueOverride) {
 }
 
 // Help Drawer
+function highlightHelpChapter() {
+  for (const box of document.querySelectorAll('#helpDrawer .tut-box[data-help-chapter]')) {
+    box.classList.toggle('is-current', box.dataset.helpChapter === 'safety');
+  }
+}
 function setHelpDrawerOpen(open) {
+  if (open) highlightHelpChapter();
   $('helpDrawer').hidden = !open;
   $('helpBackdrop').hidden = !open;
   $('navTutorialBtn')?.setAttribute('aria-expanded', String(open));
