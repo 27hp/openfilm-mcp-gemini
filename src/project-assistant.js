@@ -13,6 +13,9 @@ let previewFrames = 12;
 let currentHelpChapter = 'connect';
 let lastLightboxTrigger = null;
 let activeLightboxCaptionKey = '';
+let lastContactTrigger = null;
+let starToastTimer = null;
+let starToastShown = false;
 
 const CORE_MCP_TOOLS = ['get_project_summary', 'validate_plan', 'submit_plan'];
 const ON_DEMAND_MCP_TOOLS = ['get_timeline', 'get_visual_preview'];
@@ -20,6 +23,7 @@ const ON_DEMAND_MCP_TOOLS = ['get_timeline', 'get_visual_preview'];
 const lang = () => document.documentElement.lang || 'en';
 const tr = (k, params) => t(k, params, lang());
 const approvalStorageKey = 'openfilm.pendingApproval';
+const starPromptStorageKey = 'openfilm.starPrompt.dismissed';
 
 function consumeApprovalHash() {
   const linkedApproval = /^#approve=([a-f0-9]{16})$/.exec(location.hash)?.[1];
@@ -820,6 +824,7 @@ function render(s) {
         ? 'visual'
         : (hasKfOutput || appliedCount > 0) ? 'edit' : 'visual';
   if (!$('helpDrawer')?.hidden) highlightHelpChapter();
+  maybeScheduleStarToast(s);
   $('quitWorkbench').disabled = false;
 }
 
@@ -857,6 +862,72 @@ async function sync(action, value) {
     if (action) busy = false;
   }
 }
+
+// Contact Modal & Post-Cut Star Toast
+function setContactModalOpen(open) {
+  const modal = $('contactModal');
+  if (!modal) return;
+  if (open) {
+    lastContactTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : $('contactBtn');
+    modal.hidden = false;
+    $('contactBtn')?.setAttribute('aria-expanded', 'true');
+    $('closeContactBtn')?.focus();
+  } else {
+    if (modal.hidden) return;
+    modal.hidden = true;
+    $('contactBtn')?.setAttribute('aria-expanded', 'false');
+    const trigger = lastContactTrigger;
+    lastContactTrigger = null;
+    if (trigger && trigger.isConnected) trigger.focus();
+  }
+}
+$('contactBtn')?.addEventListener('click', () => setContactModalOpen($('contactModal')?.hidden));
+$('closeContactBtn')?.addEventListener('click', () => setContactModalOpen(false));
+$('contactBackdrop')?.addEventListener('click', () => setContactModalOpen(false));
+
+function isStarPromptDismissed() {
+  try {
+    return localStorage.getItem(starPromptStorageKey) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function dismissStarToast() {
+  if (starToastTimer) {
+    clearTimeout(starToastTimer);
+    starToastTimer = null;
+  }
+  starToastShown = true;
+  try {
+    localStorage.setItem(starPromptStorageKey, '1');
+  } catch {}
+  const toast = $('starToast');
+  if (toast) toast.hidden = true;
+}
+
+function maybeScheduleStarToast(s) {
+  const toast = $('starToast');
+  if (!toast || starToastShown || starToastTimer) return;
+  if (!(s?.autoApply?.appliedCount > 0)) return;
+  if (isStarPromptDismissed()) {
+    starToastShown = true;
+    return;
+  }
+  starToastTimer = setTimeout(() => {
+    starToastTimer = null;
+    if (isStarPromptDismissed()) {
+      starToastShown = true;
+      return;
+    }
+    starToastShown = true;
+    toast.hidden = false;
+  }, 800);
+}
+
+$('starToastAction')?.addEventListener('click', dismissStarToast);
+$('starToastDismiss')?.addEventListener('click', dismissStarToast);
+$('starToastClose')?.addEventListener('click', dismissStarToast);
 
 // Guide Lightbox & Help Drawer controllers
 function syncGuideImageAlts() {
@@ -929,6 +1000,10 @@ document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
   if ($('guideLightbox') && !$('guideLightbox').hidden) {
     closeGuideLightbox();
+    return;
+  }
+  if ($('contactModal') && !$('contactModal').hidden) {
+    setContactModalOpen(false);
     return;
   }
   if ($('helpDrawer') && !$('helpDrawer').hidden) setHelpDrawerOpen(false);

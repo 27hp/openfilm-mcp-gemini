@@ -188,6 +188,17 @@ header{
 }
 .topbar-btn:hover:not(:disabled){background:var(--bg-trough);border-color:var(--border-strong)}
 
+.contact-btn{
+  color:var(--accent-text);
+  border-color:var(--accent-border);
+  background:var(--accent-soft);
+}
+.contact-btn:hover:not(:disabled){
+  background:var(--accent-soft);
+  border-color:var(--accent);
+  box-shadow:var(--seg-active-shadow);
+}
+
 .quit-btn{
   padding-block:5px;padding-inline:12px;
   font-size:12.5px;border-radius:980px;
@@ -869,6 +880,139 @@ body.lightbox-open{overflow:hidden}
   background:var(--surface);
 }
 
+/* Help Drawer Footer GitHub Row */
+.drawer-contact-bar{
+  margin-top:16px;
+  padding-top:14px;
+  border-top:1px solid var(--border);
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  font-size:12.5px;color:var(--muted);
+}
+.drawer-contact-label{font-weight:600;color:var(--text)}
+.drawer-contact-links{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.drawer-contact-links a{font-size:12.5px;font-weight:600;color:var(--accent-text)}
+.drawer-contact-sep{color:var(--border-strong);user-select:none}
+
+/* Centered Minimalist GitHub Contact Modal */
+.contact-modal{
+  position:fixed;inset:0;z-index:55;
+  display:grid;place-items:center;
+  padding:20px;
+}
+.contact-modal-backdrop{
+  position:fixed;inset:0;
+  background:var(--backdrop);
+  backdrop-filter:blur(6px);
+  -webkit-backdrop-filter:blur(6px);
+}
+.contact-modal-dialog{
+  position:relative;z-index:1;
+  width:min(440px,100%);
+  background:var(--surface);
+  border:1px solid var(--accent-border);
+  border-radius:18px;
+  box-shadow:var(--shadow-lg);
+  padding:20px;
+  display:flex;flex-direction:column;gap:16px;
+}
+.contact-modal-head{
+  display:flex;align-items:flex-start;justify-content:space-between;gap:12px;
+}
+.contact-modal-title-wrap{display:flex;flex-direction:column;gap:4px;min-width:0}
+.contact-modal-sub{margin:0;font-size:12.5px;line-height:1.5;color:var(--muted)}
+.contact-modal-close{flex:none}
+.contact-links{display:flex;flex-direction:column;gap:10px}
+.contact-link-item{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:12px 14px;
+  border-radius:13px;
+  border:1px solid var(--border);
+  background:var(--surface-subtle);
+  color:var(--text);
+  text-decoration:none;
+  transition:border-color .15s,background .15s,box-shadow .15s,transform .12s;
+}
+.contact-link-item:hover{
+  border-color:var(--accent-border);
+  background:var(--accent-soft);
+  box-shadow:var(--seg-active-shadow);
+  text-decoration:none;
+  transform:translateY(-1px);
+}
+.contact-link-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
+.contact-link-copy b{font-size:13px;font-weight:600;color:var(--text-strong);line-height:1.35}
+.contact-link-url{
+  font-size:11.5px;font-weight:500;color:var(--muted);
+  font-family:var(--font-mono);overflow-wrap:anywhere;
+}
+.contact-link-arrow{
+  flex:none;font-size:14px;font-weight:700;color:var(--accent-text);
+}
+
+/* Post-Cut GitHub Star Gentle Toast */
+@keyframes starToastIn{
+  from{opacity:0;transform:translateY(10px)}
+  to{opacity:1;transform:translateY(0)}
+}
+.star-toast{
+  position:fixed;
+  right:20px;
+  bottom:20px;
+  z-index:35;
+  width:min(340px,calc(100vw - 32px));
+  border-radius:16px;
+  padding:16px 18px;
+  background:var(--surface-glass);
+  backdrop-filter:blur(16px);
+  -webkit-backdrop-filter:blur(16px);
+  border:1px solid var(--accent-border);
+  box-shadow:var(--shadow-md);
+  display:flex;flex-direction:column;gap:8px;
+  animation:starToastIn .28s ease-out both;
+}
+@media (prefers-reduced-motion:reduce){
+  .star-toast{animation:none}
+}
+.star-toast-close{
+  position:absolute;top:10px;inset-inline-end:10px;
+  width:26px;height:26px;padding:0;
+  display:grid;place-items:center;
+  border:0;border-radius:980px;
+  background:transparent;color:var(--muted);
+  font-size:16px;line-height:1;
+}
+.star-toast-close:hover:not(:disabled){
+  background:var(--bg-trough);color:var(--text-strong);
+}
+.star-toast-head{
+  display:flex;align-items:center;gap:7px;
+  padding-inline-end:24px;
+}
+.star-toast-badge{
+  display:inline-grid;place-items:center;
+  width:20px;height:20px;border-radius:980px;
+  background:var(--accent-soft);color:var(--accent-text);
+  font-size:11px;flex:none;
+}
+.star-toast-title{font-size:13.5px;font-weight:700;color:var(--text-strong);line-height:1.35}
+.star-toast-body{margin:0;font-size:12.5px;line-height:1.5;color:var(--muted)}
+.star-toast-actions{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  margin-top:4px;
+}
+.star-toast-action{
+  display:inline-flex;align-items:center;justify-content:center;
+  padding:7px 14px;
+  font-size:12.5px;font-weight:600;
+  color:var(--accent-fg);
+  text-decoration:none;
+}
+.star-toast-action:hover{
+  color:var(--accent-fg);
+  text-decoration:none;
+}
+.star-toast-dismiss{font-size:12px}
+
 [hidden]{display:none!important}
 
 /* Responsive */
@@ -885,6 +1029,8 @@ body.lightbox-open{overflow:hidden}
   .project-cards{grid-template-columns:1fr}
   .guide-grid-3,.guide-grid-2,.guide-grid-1 .guide-card{grid-template-columns:1fr}
   .guide-lightbox{padding:12px}
+  .contact-modal{padding:12px}
+  .star-toast{right:16px;bottom:16px}
   .line input{flex-basis:100%}
   .seg-switch{width:100%}
   .seg-btn{flex:1;justify-content:center}
@@ -893,8 +1039,8 @@ body.lightbox-open{overflow:hidden}
 
 /* Windows High Contrast */
 @media (forced-colors:active){
-  button,input,select,textarea,.card,.flow-step,.tut-box,.project-card,.help-drawer,.seg-switch,.status-banner,.step-guide,.guide-card,.guide-shot-btn,.guide-lightbox-dialog{border:1px solid ButtonText}
+  button,input,select,textarea,.card,.flow-step,.tut-box,.project-card,.help-drawer,.seg-switch,.status-banner,.step-guide,.guide-card,.guide-shot-btn,.guide-lightbox-dialog,.contact-modal-dialog,.contact-link-item,.star-toast{border:1px solid ButtonText}
   button:disabled{color:GrayText}
-  .pill,#progress,.tut-tag,.adv-badge,.guide-num,.guide-zoom-badge{border:1px solid ButtonText;forced-color-adjust:none}
+  .pill,#progress,.tut-tag,.adv-badge,.guide-num,.guide-zoom-badge,.star-toast-badge{border:1px solid ButtonText;forced-color-adjust:none}
   a{color:LinkText}
 }

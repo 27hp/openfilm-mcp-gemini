@@ -119,6 +119,12 @@ npm run package
 | `scripts/onboard.mjs` / `scripts/package.mjs` | Environment check/onboarding & zero-dependency UTF-8 ZIP packager |
 | `docs/` | 4-step illustrated quick start guides (`QUICKSTART.en.md`, `QUICKSTART.md`), protocol docs, prompts |
 
+## Contact
+
+- **Repository (Star to Support)**: [https://github.com/27hp/openfilm-mcp-gemini](https://github.com/27hp/openfilm-mcp-gemini)
+- **Bug Reports & Feature Requests**: [https://github.com/27hp/openfilm-mcp-gemini/issues](https://github.com/27hp/openfilm-mcp-gemini/issues)
+- **Author**: [@27hp](https://github.com/27hp)
+
 ## License
 
 MIT

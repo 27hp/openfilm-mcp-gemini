@@ -19,6 +19,7 @@
         <button type="button" class="lang-btn" data-locale="zh-CN" aria-pressed="true">中文</button>
       </div>
       <button type="button" class="topbar-btn" id="navTutorialBtn" aria-controls="helpDrawer" aria-expanded="false" data-i18n="help.nav">? 帮助</button>
+      <button type="button" class="topbar-btn contact-btn" id="contactBtn" aria-controls="contactModal" aria-expanded="false" data-i18n="contact.nav">联系作者</button>
       <button type="button" id="quitWorkbench" class="quit-btn" data-i18n="ui.quit">退出工作台</button>
     </div>
   </div>
@@ -551,8 +552,67 @@
         </ul>
       </div>
     </div>
+    <div class="drawer-contact-bar">
+      <span class="drawer-contact-label" data-i18n="contact.drawerLabel">开源与反馈：</span>
+      <div class="drawer-contact-links">
+        <a href="https://github.com/27hp/openfilm-mcp-gemini" target="_blank" rel="noopener noreferrer" data-i18n="contact.drawerRepo">GitHub 仓库</a>
+        <span class="drawer-contact-sep" aria-hidden="true">·</span>
+        <a href="https://github.com/27hp/openfilm-mcp-gemini/issues" target="_blank" rel="noopener noreferrer" data-i18n="contact.drawerIssues">问题反馈 Issues</a>
+        <span class="drawer-contact-sep" aria-hidden="true">·</span>
+        <a href="https://github.com/27hp" target="_blank" rel="noopener noreferrer">@27hp</a>
+      </div>
+    </div>
   </div>
 </aside>
+
+<div class="contact-modal" id="contactModal" role="dialog" aria-modal="true" aria-labelledby="contactModalTitle" hidden>
+  <div class="contact-modal-backdrop" id="contactBackdrop"></div>
+  <div class="contact-modal-dialog">
+    <div class="contact-modal-head">
+      <div class="contact-modal-title-wrap">
+        <h2 id="contactModalTitle" data-i18n="contact.title">联系作者 · GitHub</h2>
+        <p class="contact-modal-sub" data-i18n="contact.subtitle">OpenFilmCut 开源免费，欢迎 Star、反馈问题或交流建议。</p>
+      </div>
+      <button type="button" class="topbar-btn contact-modal-close" id="closeContactBtn" data-i18n-aria-label="contact.closeAria" data-i18n="contact.close">关闭</button>
+    </div>
+    <div class="contact-links">
+      <a class="contact-link-item" href="https://github.com/27hp/openfilm-mcp-gemini" target="_blank" rel="noopener noreferrer">
+        <span class="contact-link-copy">
+          <b data-i18n="contact.repoTitle">开源仓库（点 Star 支持）</b>
+          <span class="contact-link-url">github.com/27hp/openfilm-mcp-gemini</span>
+        </span>
+        <span class="contact-link-arrow" aria-hidden="true">↗</span>
+      </a>
+      <a class="contact-link-item" href="https://github.com/27hp/openfilm-mcp-gemini/issues" target="_blank" rel="noopener noreferrer">
+        <span class="contact-link-copy">
+          <b data-i18n="contact.issuesTitle">问题反馈与建议（GitHub Issues）</b>
+          <span class="contact-link-url">github.com/27hp/openfilm-mcp-gemini/issues</span>
+        </span>
+        <span class="contact-link-arrow" aria-hidden="true">↗</span>
+      </a>
+      <a class="contact-link-item" href="https://github.com/27hp" target="_blank" rel="noopener noreferrer">
+        <span class="contact-link-copy">
+          <b data-i18n="contact.authorTitle">作者 GitHub 主页（@27hp）</b>
+          <span class="contact-link-url">github.com/27hp</span>
+        </span>
+        <span class="contact-link-arrow" aria-hidden="true">↗</span>
+      </a>
+    </div>
+  </div>
+</div>
+
+<div class="star-toast" id="starToast" role="status" aria-live="polite" hidden>
+  <button type="button" class="star-toast-close" id="starToastClose" data-i18n-aria-label="starToast.closeAria" aria-label="关闭 Star 提示">×</button>
+  <div class="star-toast-head">
+    <span class="star-toast-badge" aria-hidden="true">★</span>
+    <b class="star-toast-title" data-i18n="starToast.title">剪辑已跑通，觉得好用吗？</b>
+  </div>
+  <p class="star-toast-body" data-i18n="starToast.body">OpenFilmCut 免费开源，如果帮到了你，欢迎去 GitHub 点个 Star 支持一下。</p>
+  <div class="star-toast-actions">
+    <a class="btn-primary star-toast-action" id="starToastAction" href="https://github.com/27hp/openfilm-mcp-gemini" target="_blank" rel="noopener noreferrer" data-i18n="starToast.action">去 GitHub 点 Star ★</a>
+    <button type="button" class="link-btn star-toast-dismiss" id="starToastDismiss" data-i18n="starToast.dismiss">不再提示</button>
+  </div>
+</div>
 
 <div id="guideLightbox" class="guide-lightbox" hidden role="dialog" aria-modal="true" aria-labelledby="guideLightboxCaption">
   <div class="guide-lightbox-backdrop" id="guideLightboxBackdrop"></div>

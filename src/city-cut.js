@@ -165,10 +165,33 @@ async function sync(action, valueOverride) {
     showError(error instanceof TypeError ? tr('ui.pickerOffline') : String(error?.message || tr('ui.refreshPage')));
   } finally {
     if (action && !quitting) {
-      for (const el of document.querySelectorAll('.lang-btn,#navTutorialBtn,#closeHelpBtn')) el.disabled = false;
+      for (const el of document.querySelectorAll('.lang-btn,#navTutorialBtn,#closeHelpBtn,#contactBtn,#closeContactBtn')) el.disabled = false;
     }
   }
 }
+
+// Contact Modal
+let lastContactTrigger = null;
+function setContactModalOpen(open) {
+  const modal = $('contactModal');
+  if (!modal) return;
+  if (open) {
+    lastContactTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : $('contactBtn');
+    modal.hidden = false;
+    $('contactBtn')?.setAttribute('aria-expanded', 'true');
+    $('closeContactBtn')?.focus();
+  } else {
+    if (modal.hidden) return;
+    modal.hidden = true;
+    $('contactBtn')?.setAttribute('aria-expanded', 'false');
+    const trigger = lastContactTrigger;
+    lastContactTrigger = null;
+    if (trigger && trigger.isConnected) trigger.focus();
+  }
+}
+$('contactBtn')?.addEventListener('click', () => setContactModalOpen($('contactModal')?.hidden));
+$('closeContactBtn')?.addEventListener('click', () => setContactModalOpen(false));
+$('contactBackdrop')?.addEventListener('click', () => setContactModalOpen(false));
 
 // Help Drawer
 function highlightHelpChapter() {
@@ -187,7 +210,12 @@ $('navTutorialBtn')?.addEventListener('click', () => setHelpDrawerOpen($('helpDr
 $('closeHelpBtn')?.addEventListener('click', () => setHelpDrawerOpen(false));
 $('helpBackdrop')?.addEventListener('click', () => setHelpDrawerOpen(false));
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !$('helpDrawer').hidden) setHelpDrawerOpen(false);
+  if (event.key !== 'Escape') return;
+  if ($('contactModal') && !$('contactModal').hidden) {
+    setContactModalOpen(false);
+    return;
+  }
+  if (!$('helpDrawer').hidden) setHelpDrawerOpen(false);
 });
 
 // Language switcher

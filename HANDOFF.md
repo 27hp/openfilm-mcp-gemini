@@ -2,7 +2,7 @@
 
 ## 当前交接 · 2026-12-26 · `v0.4.0` 接力进度快照
 
-- **当前 Git 基线**：`main` 与 `origin/main` 在 `88298b3` 基础上完成本轮「工作台 6 处分页内嵌图文教程 + 灯箱放大预览 + 中英双语快速上手图文同步」收口提交并同步推送（`https://github.com/27hp/openfilm-mcp-gemini`）。
+- **当前 Git 基线**：`main` 在 `ff235e3` 基础上完成本轮「顶栏联系作者 GitHub 弹窗 + `? 帮助`/README 联系入口 + 剪辑跑通单次 GitHub Star 弱弹窗」收口提交（`https://github.com/27hp/openfilm-mcp-gemini`）。
 - **已完成交付**：
   - `990570a`：原地直连剪辑（`src/in-place-session.mjs`）、放行 NTFS 硬链接、单 Studio 绑定、MCP 单次摘要内联 `tracks`、`submit_plan` 直返最新 `rev`、新增 `get_visual_preview` 原生看图；
   - `aa893a2`：零依赖五语种 `src/i18n/`、`WorkbenchError` 结构化错误码与 `tests/i18n.test.mjs`；
@@ -10,11 +10,11 @@
   - `c0289a1`：旧版 `review-*` 30 天 OAuth 授权自动迁入 `global-v1` + 确定性 DCR 客户端兜底 + 令牌失效重连入口修复；
   - `ba9d728`：`lazyDesktop` 零阻塞秒开工程 + `ngrok`/preflight 并行 + 自动续连与 `Sync schema` 直达入口；
   - `88298b3`：DCR 多回调自动注册 `201` 修复（上限放宽至 16）、13 项新用户真机实测体验与容错打磨、居中单栏线性极简工作台重构及 `.gitignore` 屏蔽 `docs/tutorial-assets/`；
-  - **本轮收口提交（工作台分页内嵌图文教程 + 灯箱放大 + 中英双语文档同源复用）**：
-    - 工作台 6 处分页内嵌图文教程（选择页与工作台各阶段按需就地挂载，默认收起不打扰老用户，支持点击截图灯箱放大预览、`Esc`/遮罩关闭焦点回落，以及顶部 `? 帮助` 抽屉与当前阶段章节高亮联动，双语 `en` / `zh-CN` 完整对齐且零内联 `style=`）；
-    - 9 张完全脱敏的高清 WebP 步骤截图资产落盘于 `src/guide-assets/`（总计约 308.3 KB），绝不包含真实账号、域名、Token 或本机隐私路径；
-    - `src/gemini-assistant.mjs` 新增 `/guide/*.webp`（兼容 `.png`）只读安全同源静态路由（严格文件名白名单 `[a-z0-9-]+` + `lstatSync.isFile()` 防软链/穿越 + `nosniff` 与严格 CSP，`tests/guide-assets.test.mjs` 全覆盖），同时 `scripts/package.mjs` 显式排除 `docs/tutorial-assets` 确保发行包零未脱敏原图泄露；
-    - 中英文 `docs/QUICKSTART.md`、`docs/QUICKSTART.en.md`、`README.md`、`README.zh-CN.md` 同步复用 `src/guide-assets/*.webp` 同批脱敏图文教程；通过 Playwright 真实展开与灯箱零报错视觉验收及 **43/43** 核心单元/集成回归。
+  - `ff235e3`：工作台 6 处分页内嵌图文教程 + 灯箱放大预览、9 张脱敏 WebP 步骤截图同源只读路由（`/guide/*.webp`）及中英双语 `QUICKSTART` / `README` 图文复用；
+  - **本轮收口提交（联系作者 GitHub 弹窗 + 多入口开源反馈 + 剪辑跑通单次 Star 弱提示）**：
+    - 顶栏新增洋红细描边「联系作者」（`#contactBtn`）按钮与居中极简 GitHub 弹窗（`#contactModal`，含开源仓库 `github.com/27hp/openfilm-mcp-gemini`、问题反馈 `Issues`、作者主页 `@27hp` 三条直达入口，支持遮罩/`Esc`/关闭按钮与焦点回落，覆盖工程选择页 `city-cut` 与工程工作台 `project-assistant`）；
+    - `? 帮助` 侧滑抽屉底部新增开源与反馈快捷栏，中英文 `README.md` / `README.zh-CN.md` 同步补充联系作者与仓库/Issues/`@27hp` 章节，双语 `en` / `zh-CN` 词条对齐且严格 CSP 零内联 `style=`；
+    - 工程工作台在成功跑通剪辑（`autoApply.appliedCount > 0`）后延迟约 800ms 于右下角柔和浮现单次 GitHub Star 弱弹窗（`#starToast`），点击操作或「不再提示」立即隐藏并持久化记录 `localStorage['openfilm.starPrompt.dismissed'] = '1'`，永不重复打扰；通过 Playwright 1280×820 浅色真实渲染验收（0 console error、0 pageerror、无横向溢出）。
 - **下一步候选**：
   1. 可选升版打 tag（如 `v0.4.0` / `v0.4.1`）并执行 `npm run package` 产出发行压缩包；
   2. 按需推进 `docs/V2-PLAN.md` 后续可选音频鼓点/高潮或镜头运动增强能力；

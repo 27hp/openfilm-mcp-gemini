@@ -115,6 +115,12 @@ npm run package
 | `scripts/onboard.mjs` / `scripts/package.mjs` | 首次部署/自检工具与零依赖 ZIP 打包器 |
 | `docs/` | 中英文 4 步图文实战上手指南（`QUICKSTART.md` / `QUICKSTART.en.md`）、协议说明与提示词模板 |
 
+## 联系作者
+
+- **开源仓库（欢迎点 Star 支持）**：[https://github.com/27hp/openfilm-mcp-gemini](https://github.com/27hp/openfilm-mcp-gemini)
+- **问题反馈与建议（GitHub Issues）**：[https://github.com/27hp/openfilm-mcp-gemini/issues](https://github.com/27hp/openfilm-mcp-gemini/issues)
+- **作者 GitHub 主页**：[@27hp](https://github.com/27hp)
+
 ## 许可证
 
 MIT
